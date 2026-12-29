@@ -9,6 +9,20 @@ import { applyPackedMask } from '../../core/dense/mvs.js'
 import { keptPhotoBytes } from '../../core/dense/memBudget.js'
 import { SparsePoints } from '../../core/sfm/sparsePoints.js'
 
+// Which plane reads are asked to go outside the tab's buffer pool (`local`), as they are.
+const reads = vi.hoisted(() => [])
+vi.mock('../../core/dense/depthFileReader.js', async (importOriginal) => {
+  const real = await importOriginal()
+  const recorded =
+    (name) =>
+    (entry, ...rest) => {
+      reads.push({ name, local: rest.at(-1)?.local === true })
+      return real[name](entry, ...rest)
+    }
+  const names = ['readDepthOnly', 'readDepthAndCost', 'readDepthPlanes']
+  return { ...real, ...Object.fromEntries(names.map((name) => [name, recorded(name)])) }
+})
+
 // The preview PNG needs a canvas, which Node lacks: a stand-in that encodes nothing.
 beforeAll(async () => {
   const wasm = new URL('../../wasm/reconstruction/reconstruction_bg.wasm', import.meta.url)
@@ -245,26 +259,29 @@ describe('the fill of a clipped surface over saved maps', () => {
     const refs = entries.map((_, i) => i)
     const calls = apart ? refs.map((i) => [i]) : [refs]
     const written = new Map()
+    const peaks = []
     const emit = (ev, [a]) => ev === 'filled' && written.set(a.uuid, a)
     const each = async (key, extra, out) => {
       for (const own of calls) {
         const { result } = await ops.fillDepthMaps([{ maps: entries, settings, refs: own, ...rest, ...extra }], {
           emit,
         })
+        if (result.peakPlaneBytes != null) peaks.push(result.peakPlaneBytes)
         // The write call answers with a count; the others list their maps.
         for (const m of out ? result[key] : []) out[m.index] = { ...out[m.index], ...m }
       }
       return out
     }
     const found = await each('found', {}, [])
-    const judged = await each('judged', { found }, [])
+    // As the run sends it: which maps hold pixels an earlier run filled.
+    const judged = await each('judged', { found, filled: found.map((m) => (m.filled ? 1 : 0)) }, [])
     for (const [i, m] of judged.entries()) if (m) m.filled = found[i].filled
     await each('written', { judged }, null)
     for (const entry of entries) {
       const event = written.get(entry.uuid)
       for (const key of ['depth', 'cost', 'nrm']) if (event?.[key]) entry.files[key] = new Blob([event[key]])
     }
-    return { entries, written, found }
+    return { entries, written, found, peaks }
   }
 
   it('gives it the plane around it, marked as not matched, however the maps are split', async () => {
@@ -306,6 +323,18 @@ describe('the fill of a clipped surface over saved maps', () => {
     expect(found.map((m) => m.filled > 0)).toEqual([false, true])
     for (const [i, entry] of entries.entries())
       expect((await planesOf(entry)).depth.filter((d, k) => d > 0 && inSquare(i, k)).length).toBeLessThan(200)
+  })
+
+  it.each([
+    ['none, where the maps are too large for it: one plane at a time', 0, 1],
+    ['as many as the bytes it is given take', 2 * 4 * W * H, 2],
+  ])('keeps of the other maps %s', async (_, cacheBytes, planes) => {
+    reads.length = 0
+    const maps = [wall(0), wall(0.5), wall(1), wall(1.5)]
+    const { peaks } = await fill(maps, { cacheBytes })
+    expect(peaks).toEqual([planes * 4 * W * H])
+    expect(reads.length).toBeGreaterThan(4)
+    expect(reads.filter((r) => !r.local)).toEqual([])
   })
 
   it('leaves the masked pixels of a photo empty, at the size its map was made at', async () => {

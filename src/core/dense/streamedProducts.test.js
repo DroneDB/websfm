@@ -1,7 +1,7 @@
 import { msg } from '../i18n/msg.js'
 import { setBigArrayCaps } from '../bigArray.js'
 import { DENSIFY_CELL_BYTES, formatBytes, maxFusionTileCells } from './memBudget.js'
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { fuseDepthMaps, fuseDepthMapsStreamed, finishFusion, mergeFusionCounters } from './mvs.js'
 import { orthorectify, orthorectifyStreamed, orthorectifyTiled } from '../products/ortho.js'
 import { resampleSurface, resampledGeometry } from '../products/surface.js'
@@ -17,7 +17,7 @@ import {
   cropMapPlanes,
 } from './depthFileReader.js'
 import { fusionPrepassSteps, planReadBytes } from './fusionPlan.js'
-import { checkBands } from './fusion.js'
+import { checkBands, comparisonView } from './fusion.js'
 import { joinCloudParts } from './cloudParts.js'
 import { pixelReach, pixelUnprojector } from './denseGeometry.js'
 import { createVoxelAccumulator } from './voxelAccumulator.js'
@@ -927,6 +927,18 @@ describe('bounded map loading', () => {
     expect([...streamed.syn]).toEqual([...fused.syn])
     // And filled pixels stand where nothing measured agrees with them.
     expect(fuseDepthMaps(ms.map(filled), opts).length).toBeGreaterThan(0)
+  })
+
+  it('compares with a filled map by its camera and measured depths alone, with no second plane in memory', () => {
+    const [measured, other] = maps()
+    const filled = { ...other, cost: other.cost.map((c, i) => (i % 2 ? FILLED_COST : c)) }
+    const view = comparisonView(filled)
+    expect(['cost', 'rgb', 'normals'].filter((key) => key in view)).toEqual([])
+    expect([view.depth[1], view.depth[2]]).toEqual([0, filled.depth[2]])
+    const copied = vi.spyOn(Float32Array.prototype, 'slice')
+    fuseDepthMaps([measured, filled], { minViews: 1, minTriAngleDeg: 0 })
+    expect(copied.mock.contexts).not.toContain(filled.depth)
+    copied.mockRestore()
   })
 
   it('refuses when even the cloud itself does not fit', () => {

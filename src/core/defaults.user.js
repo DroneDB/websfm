@@ -348,6 +348,12 @@ export const DEPTHMAP_DEFAULTS = {
   // block one view let ~12 % of the extra points sit far off the surface (no aerial
   // ground truth to settle it, 2026-10-26).
   minConsistent: null,
+  // Ground that only two photos see (core/dense/geomFilter.js): 'all' keeps what the other
+  // photo confirms; 'joined' keeps it where it joins ground that more photos confirm, so two
+  // photos cannot put a patch of their own in the air (on Aukerman 7,599 points more than
+  // 15 m up fell to 160, for 0.27 ha less mapped at the edge); 'none' keeps only what
+  // "Consistent views" asks for (2026-12-29).
+  twoPhotoDepths: 'joined',
   minGeomAngleDeg: 3.0, // a view only counts if it sees the point at ≥ this parallax (COLMAP's
   // filter_min_triangulation_angle) — near-duplicate views can't vouch for sky
   minNcc: 0.1, // absolute per-pixel ZNCC floor (drops cost > 1 − minNcc)

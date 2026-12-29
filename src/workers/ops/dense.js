@@ -4,6 +4,7 @@ import {
   readDepthAndCost,
   readDepthCostMap,
   readDepthCrop,
+  readDepthPlanes,
 } from '../../core/dense/depthFileReader.js'
 import {
   depthRunViews,
@@ -18,6 +19,7 @@ import {
   autoBestK,
   filterSettings,
   depthMapSettings,
+  createPlaneCache,
 } from '../../core/dense/mvs.js'
 import {
   writeFilledPlanes,
@@ -773,7 +775,7 @@ export function makeDenseOps({ rasterize }) {
       const tFilt = performance.now()
       filterDepthMapsGeometric(
         maps,
-        { maxGeomCost, minConsistent, minNcc, minGeomAngleDeg },
+        { maxGeomCost, minConsistent, minNcc, minGeomAngleDeg, twoPhotoDepths: input.settings?.twoPhotoDepths },
         (m, l, c) => emit('log', [m, l, c]),
         {
           onProgress: (d, t, lbl) =>
@@ -786,18 +788,27 @@ export function makeDenseOps({ rasterize }) {
         },
       )
       if (fillApplies(input.settings)) {
-        const counts = emptyFillCounts()
-        const found = maps.map((m) => findFlatFills(m, masks.get(m.uuid)))
-        const fills = found.map((f) => f.fills)
-        // Every map is judged before any is filled: the depths judged against are measured.
-        const judged = []
-        for (let i = 0; i < maps.length; i++)
-          judged.push(await judgeFlatFills(i, maps, fills, (ci) => maps[ci].depth, input.settings))
-        for (let i = 0; i < maps.length; i++) {
-          applyFlatFills(maps[i], judged[i].fills)
-          addFillCounts(counts, { ...judged[i], refused: found[i].refused })
+        // The maps are computed: a fill that fails is left out and they are kept.
+        try {
+          const counts = emptyFillCounts()
+          const found = maps.map((m) => findFlatFills(m, masks.get(m.uuid)))
+          const fills = found.map((f) => f.fills)
+          // Every map is judged before any is filled: the depths judged against are measured.
+          const judged = []
+          for (let i = 0; i < maps.length; i++)
+            judged.push(await judgeFlatFills(i, maps, fills, (ci) => maps[ci].depth, input.settings))
+          for (let i = 0; i < maps.length; i++) {
+            applyFlatFills(maps[i], judged[i].fills)
+            addFillCounts(counts, { ...judged[i], refused: found[i].refused })
+          }
+          logFlatFill((msg_, level) => emit('log', [msg_, level, 'Dense']), counts)
+        } catch (err) {
+          emit('log', [
+            `Fill clipped surfaces left out, the depth maps are kept: ${err?.message ?? err}`,
+            'warn',
+            'Dense',
+          ])
         }
-        logFlatFill((msg_, level) => emit('log', [msg_, level, 'Dense']), counts)
       }
       const marginal = maps.filter((m) => (m.filterStats?.considered ?? 0) > 0 && m.filterStats.keptPct < 1)
       if (marginal.length) {
@@ -887,14 +898,16 @@ export function makeDenseOps({ rasterize }) {
   }
 
   // The fill of flat regions over saved maps (core/dense/flatFill.js), in three calls, so that
-  // each map's fill is judged with every map's at hand, and no map is rewritten while another
-  // call still reads its planes. `refs`: the maps the call takes.
+  // each map's fill is judged with its neighbours' at hand, and no map is rewritten while
+  // another call still reads its planes. `refs`: the maps the call takes.
   //   find  (neither `found` nor `judged`) → { found: [{ index, fills, refused, filled }] };
   //         `filled`: the pixels an earlier run filled, which are not measured.
-  //   judge (`found`: per map, by index) → { judged: [{ index, fills, dropped }] }: the fills
-  //         that the measured depths of the other maps allow.
-  //   write (`judged`: per map, by index) → emits 'filled' { uuid, depth, cost, nrm, coverage }
-  //         for each ref whose planes change.
+  //   judge (`found`: per map the refs or their neighbours, by index; `filled`: per map, 1
+  //         where an earlier run filled pixels; `cacheBytes`: measured planes kept for the
+  //         next ref) → { judged: [{ index, fills, dropped }] }: the fills that the measured
+  //         depths of the other maps allow.
+  //   write (`judged`: per map of the refs, by index) → emits 'filled' { uuid, depth, cost,
+  //         nrm, coverage } for each ref whose planes change.
   // Where the fill does not apply (switched off, an object capture) none is found, so that
   // what an earlier run filled goes.
   async function fillDepthMaps([input], { emit }) {
@@ -922,26 +935,25 @@ export function makeDenseOps({ rasterize }) {
     }
     if (found) {
       const cameras = entries.map(({ files: _files, ...meta }) => meta)
-      // Measured planes of the maps a fill is judged against, the last used kept.
-      const planes = new Map()
-      const measured = async (i) => {
-        let plane = planes.get(i)
-        if (plane) planes.delete(i)
-        else if (found[i]?.filled) {
-          const stored = await readDepthAndCost(entries[i])
-          plane = measuredDepth(stored.depth, stored.cost).depth
-        } else plane = (await readDepthOnly(entries[i])).depth
-        planes.set(i, plane)
-        if (planes.size > 2 * DENSE_TUNING.filterMaxViews) planes.delete(planes.keys().next().value)
-        return plane
-      }
-      const fills = found.map((m) => m?.fills ?? [])
+      // The measured planes of the maps a fill is judged against, read into wasm memory
+      // (depthFileReader.js `local`), outside the tab's buffer pool.
+      const planes = createPlaneCache({
+        bytes: input.cacheBytes ?? 0,
+        sizeOf: (i) => 4 * cameras[i].width * cameras[i].height,
+        load: async (i) => {
+          if (!input.filled?.[i]) return (await readDepthOnly(entries[i], { local: true })).depth
+          const stored = await readDepthAndCost(entries[i], { local: true })
+          return measuredDepth(stored.depth, stored.cost).depth
+        },
+      })
+      const fills = cameras.map((_, i) => found[i]?.fills ?? [])
       const result = []
       for (let k = 0; k < refs.length; k++) {
-        result.push({ index: refs[k], ...(await judgeFlatFills(refs[k], cameras, fills, measured, settings)) })
+        const judgedMap = await judgeFlatFills(refs[k], cameras, fills, (i) => planes.get(i), settings)
+        result.push({ index: refs[k], ...judgedMap })
         step(k + 1)
       }
-      return { result: { judged: result }, transfer: fillArrays(result) }
+      return { result: { judged: result, peakPlaneBytes: planes.peak }, transfer: fillArrays(result) }
     }
     // The records of the photos that have a mask (`images`), whose masked pixels stay empty.
     const masked = new Map((input.images ?? []).map((im) => [im.uuid, im]))
@@ -967,7 +979,8 @@ export function makeDenseOps({ rasterize }) {
         refused = {}
       if (fillApplies(settings)) {
         const { width, height, K } = entry
-        const map = { width, height, K, depth, rgb: new Uint8Array(await entry.files.rgb.arrayBuffer()) }
+        const { rgb } = await readDepthPlanes(entry, { depth: false, rgb: true, local: true })
+        const map = { width, height, K, depth, rgb }
         ;({ fills, refused } = findFlatFills(map))
         if (fills.length && masked.has(entry.uuid)) ({ fills, refused } = findFlatFills(map, await maskOf(entry)))
       }

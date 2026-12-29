@@ -1538,6 +1538,12 @@ export const DENSE_TUNING = {
   // sawtooth roof, which is no plane, was refused (2026-12-29). The 65 regions filled on
   // Waterbury were all building roofs and pale road, of grey 253–255.
   flatFillGreyMin: 250,
+  // The long side (px) of the maps on which the fill's sizes in pixels were measured: the
+  // smallest region and the longest stretch beside it go with a map's long side from there,
+  // down to half. Lower makes both larger.
+  //
+  // Medium depth maps of 4,896 px photos (Waterbury, Aukerman, zoo).
+  flatFillRefLong: 1224,
   // The least grey (0–255) of a pixel whose depth may carry a region's plane: the depth must
   // lie on the bright surface itself, not on the darker ground or wall beside it. Lower takes
   // more of the depths around a region.
@@ -1548,8 +1554,9 @@ export const DENSE_TUNING = {
   // plane. A longer one is another surface beside the region, a lower annex or a balcony, and
   // the region is left empty. Higher accepts more of what stands next to a surface.
   //
-  // Waterbury: the genuine roofs' longest stretches were 0–24 px; a house whose lower end
-  // section took the main roof's plane had 84 px, a roof under an overhanging tree 97 px.
+  // Waterbury at Medium (maps 1224 px long): the genuine roofs' longest stretches were
+  // 0–24 px; a house whose lower end section took the main roof's plane had 84 px, a roof
+  // under an overhanging tree 97 px.
   flatFillStepPx: 32,
   // The relative depth within which the nearest depth at a region's edge lies on its plane, for
   // the stretch above. Lower refuses more regions.
@@ -1593,6 +1600,11 @@ export const DENSE_TUNING = {
   // time, depthSplit.js filterSplit): with ~50 overlapping views a map on a 58-scan film
   // block at High, that was 5.4 GB per worker and 25 min on the one worker it allowed.
   filterMaxViews: 12,
+  // Ground seen by two photos (all, joined or none), as the Depth Maps setting of that name:
+  // set here it holds whatever the dialog says.
+  //
+  // The dialog's own value (defaults.user.js twoPhotoDepths) is used while no flag is set.
+  twoPhotoDepths: 'joined',
   // Where only two photos see the ground, the depth filter keeps a depth that the other
   // photo confirms, even when Consistent views asks for two: there is no third photo to
   // ask. Turn it off to keep only ground that three or more photos see.

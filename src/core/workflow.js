@@ -351,6 +351,7 @@ export const WORKFLOW_BLOCKS = [
       { key: 'filterRelTol', type: 'number' },
       { key: 'maxGeomCost', type: 'number' },
       { key: 'minConsistent', type: 'number', auto: true },
+      { key: 'twoPhotoDepths', type: 'select', options: ['all', 'joined', 'none'] },
       { key: 'minGeomAngleDeg', type: 'number' },
       { key: 'minNcc', type: 'number' },
     ].map((f) =>

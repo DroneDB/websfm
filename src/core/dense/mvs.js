@@ -53,6 +53,7 @@ export {
   geomFilterLoopShare,
   filterDepthMapsGeometric,
   filterDepthMapsGeometricStreamed,
+  createPlaneCache,
   logFilterCache,
   applyPackedMask,
   filterSettings,

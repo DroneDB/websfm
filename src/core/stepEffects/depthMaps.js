@@ -5,7 +5,9 @@
 // core/i18n/<lang>/depthMaps.js.
 import { qualityToMaxDim } from '../dense/depthMap.js'
 import { autoMinConsistent } from '../dense/geomFilter.js'
+import { flatFillOn } from '../dense/flatFill.js'
 import { DENSE_TUNING } from '../tuning.js'
+import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
 import { msg, scoped } from '../i18n/msg.js'
 
 const D = scoped('depthMaps')
@@ -65,7 +67,11 @@ export function depthMapEffects(s, { registered = 0, nativeLong = 0, sceneType =
         cost: s.maxGeomCost,
         angle: s.minGeomAngleDeg > 0 ? D('effect.angle', { deg: s.minGeomAngleDeg }) : '',
         ncc: s.minNcc,
-        twoPhoto: views > 1 && DENSE_TUNING.filterTwoPhotoStereo ? D('effect.twoPhoto') : '',
+        twoPhoto:
+          views > 1 && DENSE_TUNING.filterTwoPhotoStereo
+            ? D('effect.twoPhoto', { mode: s.twoPhotoDepths ?? DEPTHMAP_DEFAULTS.twoPhotoDepths })
+            : '',
+        fill: flatFillOn({ ...s, sceneType }) ? D('effect.fill') : '',
       })
     : D('effect.crossView.off')
 

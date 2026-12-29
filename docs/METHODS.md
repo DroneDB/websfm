@@ -2094,8 +2094,13 @@ plus an absolute `minNcc` floor.
   where it connects to one that the views asked for keep: within 4 px of a kept depth at most
   2 % off its own, directly or through other such depths. A map whose surer depths are under a
   quarter of those it keeps is left as it is, since there is little to connect to (a single
-  strip with little overlap), and so is a map that overlaps one other map alone, which asks
-  for one view anyway.
+  strip with little overlap; the run says how many), and so is a map that overlaps one other
+  map alone, which asks for one view anyway. A map left as it is still loses, in the cloud,
+  points that its partner's map no longer holds. The rule applies where a map asks for two
+  views at most: where it asks for three, ground that exactly two other photos see is dropped
+  beside the two-photo ground, which would then have nothing to connect to. Depth Maps ▸
+  Ground seen by two photos switches both parts: keep all (the exception alone), where joined
+  (with this rule, the default) or none (no exception in the filter).
 
 - **The angle gate**: at ~0° parallax the round trip is vacuous: a source beside the
   reference looks down the same ray, so any depth, a sky pixel at an arbitrary distance
@@ -2111,7 +2116,8 @@ plus an absolute `minNcc` floor.
   every candidate plane is resident while a reference is judged, so the cap bounds memory.
   Where one worker cannot hold them (very large maps: `filterSplit`), a reference takes its
   candidates one at a time (`judgeByView`): per pixel it counts the views that agree, that
-  agree at too little parallax and that see it, at 3 B/px, and decides at the end. The
+  agree at too little parallax, that see it and that see past it, at 4 B/px, and decides at
+  the end. The
   verdict depends only on those counts, never on the views' order, so the masks are the
   same; a worker then holds one candidate plane beside the reference.
 - **Free space** (Merrell et al. 2007's visibility test): a source whose own depth at the
@@ -2124,19 +2130,21 @@ plus an absolute `minNcc` floor.
 - **Clipped surfaces** (`core/dense/flatFill.js`, Depth Maps ▸ Fill clipped surfaces; off by
   default in object captures, where planes fitted to the backdrop floated in space the other
   photos see into): a surface clipped to white in the photos has no depth, as no window on it
-  can be matched. After the filter, each connected region of 500 px or more of pixels without
-  depth whose 7×7 window has a mean grey of 250 or more and a standard deviation under 0.5
+  can be matched. After the filter, each connected region of pixels without depth whose 7×7 window has a mean grey of 250 or more and a standard deviation under 0.5
   gets a plane when bright pixels with a depth lie along at least half of its edge, 80 % of
   those depths agree with one plane to 0.3 % (RANSAC on inverse depth, which is linear on a
   plane, then least squares), and no connected stretch of the edge longer than 32 px has its
-  nearest depth off that plane (a lower annex or a terrace beside a roof). After the plane
+  nearest depth off that plane (a lower annex or a terrace beside a roof). The region's
+  smallest size (500 px) and that stretch are for a map 1224 px long, a Medium map of a
+  4,896 px photo, and go with the map's long side, never below half. After the plane
   fitting of textureless regions in TAPA-MVS (Romanoni and Matteucci 2019). A region that
   reaches the map's border is left empty (its edge is not all seen, and it is often the unused
   part of an undistorted photo), as is a masked pixel.
   Each filled pixel is then judged as a measured one against the measured depths of the other
-  maps (`geomFilter.js` `judgeFilledDepths`): where one of them has a depth at its point, it
-  needs the same number of agreeing views and no more views seeing past it than agreeing.
-  Where none has one, the filled depth of at least one other map must agree with it, so that
+  maps (`geomFilter.js` `judgeFilledDepths`): where, at enough parallax, one of them agrees
+  with it or sees past it, it needs the same number of agreeing views and no more views seeing
+  past it than agreeing. Where none does (nothing measured, or only something nearer in front
+  of it), the filled depth of at least one other map must agree with it, so that
   the planes of two photos say the same; a point only one photo has anything for is dropped.
   A filled depth is never evidence for another depth: fusion leaves filled pixels out of what
   it compares with, and asks no agreeing view of a filled pixel, which was judged here. A
@@ -2144,10 +2152,14 @@ plus an absolute `minNcc` floor.
   keep it, and fusion marks a point made of filled pixels alone (`synthetic`). The
   orthophoto's blends take a filled depth as any other depth. Coverage figures count filled
   pixels as pixels with a depth.
-  A fill is made from the measured depths alone and judged with every map's at hand, so it
-  does not depend on the order or number of workers, and it is made again or taken out on
-  saved maps without computing them again (kept maps have it taken out before new maps are
-  matched and filtered against them).
+  A fill is made from the measured depths alone and judged with every neighbour's at hand, so
+  it does not depend on the order or number of workers, and it is made again or taken out on
+  saved maps without computing them again (kept maps have it taken out, by its marks, before
+  new maps are matched and filtered against them). The other maps are asked one at a time,
+  and their measured planes are kept only within a byte bound (`fillPlan`); a fill that does
+  not fit the memory budget, or fails, is left out with a notice and the maps are kept. While
+  saved maps are being rewritten the index says so (`fill`), and the next run makes the fill
+  again.
 - **Order independence**: all maps are judged against the *unfiltered* planes (rejections
   staged in per-map masks, applied afterwards), as COLMAP filters against the pass-1 maps;
   filtering in place would cascade drops in map order.

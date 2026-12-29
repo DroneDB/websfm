@@ -21,6 +21,7 @@ import { checkNumberFields } from '../../../utils/numberFields.js'
 import { depthMapEffects, keepMapsEffect } from '../../../core/stepEffects/depthMaps.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps } from '../../../core/dense/depthReuse.js'
 import { flatFillOn } from '../../../core/dense/flatFill.js'
+import { TWO_PHOTO_DEPTHS } from '../../../core/dense/geomFilter.js'
 import { expectedDepthMethod } from '../../../stores/reconstruction/depthChoice.js'
 import { depthRunSettings } from '../../../core/runSettings.js'
 import { t, tx } from '../../../composables/useI18n.js'
@@ -425,7 +426,7 @@ function run() {
       :title="t('depthMaps.step.crossView')"
       :effect="effects.crossView"
       :inactive="!settings.geomConsistency"
-      :more="settings.geomConsistency ? 4 : 0"
+      :more="settings.geomConsistency ? 5 : 0"
     >
       <SettingsField :hint="t('depthMaps.field.geomConsistency.hint')">
         <template #label
@@ -501,6 +502,27 @@ function run() {
             :placeholder="t('common.auto')"
             class="field-input"
           />
+        </SettingsField>
+
+        <SettingsField
+          v-if="settings.geomConsistency"
+          label-for="twoPhotoDepths"
+          :hint="t('depthMaps.field.twoPhotoDepths.hint')"
+        >
+          <template #label
+            ><FieldHelp
+              op="depth-maps"
+              param="twoPhotoDepths"
+              :value="settings.twoPhotoDepths"
+              :default-value="DEPTHMAP_DEFAULTS.twoPhotoDepths"
+              >{{ t('depthMaps.field.twoPhotoDepths.label') }}</FieldHelp
+            ></template
+          >
+          <select id="twoPhotoDepths" v-model="settings.twoPhotoDepths" class="field-input field-select">
+            <option v-for="id in TWO_PHOTO_DEPTHS" :key="id" :value="id">
+              {{ t(`depthMaps.field.twoPhotoDepths.${id}`) }}
+            </option>
+          </select>
         </SettingsField>
 
         <SettingsField

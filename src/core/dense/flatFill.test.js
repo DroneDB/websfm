@@ -4,6 +4,10 @@ import {
   applyFlatFills,
   judgeFlatFills,
   flatFillOn,
+  fillPlan,
+  fillNeighbours,
+  flatFillBytes,
+  fillJudgeBytes,
   emptyFillCounts,
   addFillCounts,
   logFlatFill,
@@ -21,9 +25,10 @@ function flatRoof({
   depthOf = null,
   surface = (u, v) => 236 + ((u * 37 + v * 91) % 15),
   inside = 255,
+  focal = 100,
 } = {}) {
   const [width, height] = size
-  const K = { fx: 100, fy: 100, cx: width / 2, cy: height / 2 }
+  const K = { fx: focal, fy: focal, cx: width / 2, cy: height / 2 }
   const planeDepth = (u) => 10 / (1 + (0.1 * (u - K.cx)) / K.fx)
   const depth = new Float32Array(width * height),
     rgb = new Uint8Array(3 * width * height)
@@ -93,6 +98,26 @@ describe('a clipped surface without depth', () => {
       flatRoof({ ...large, depthOf: (u, v, plane) => (u < 30 && v >= 80 && v < 96 ? 1.03 * plane(u) : plane(u)) }),
     )
     expect(found.fills).toHaveLength(1)
+  })
+
+  // The same roof, photographed at `k` times the size: its map 1224 k long, as far as the
+  // sizes in pixels were measured on.
+  const roofAt = (k, { side = null, annex = 0 }) =>
+    findFlatFills(
+      flatRoof({
+        size: [1224 * k, 120 * k],
+        focal: 2000 * k,
+        square: (u, v) => u >= 100 * k && u < (100 + (side ?? 300)) * k && v >= 20 * k && v < (20 + (side ?? 80)) * k,
+        depthOf: (u, v, plane) => (u < 100 * k && v >= 30 * k && v < (30 + annex) * k ? 1.03 * plane(u) : plane(u)),
+      }),
+    )
+
+  it.each([
+    ['a stretch of 24 px at the smaller size', { annex: 24 }, 1],
+    ['a stretch of 44 px at the smaller size', { annex: 44 }, 0],
+    ['a surface of 19 px square', { side: 25 }, 0],
+  ])('is judged alike at each size of its map: %s', (_, roof, filled) => {
+    for (const k of [1, 2]) expect(roofAt(k, roof).fills.length, `at ${k}`).toBe(filled)
   })
 
   it.each([
@@ -207,6 +232,24 @@ describe('a filled depth against the other maps', () => {
     expect((await judged(maps))[0]).toBeLessThan(0.1)
   })
 
+  it('is not held against by what stands nearer in front of it', async () => {
+    // Three photos see the patch clipped; a fourth measured something 10 % nearer there.
+    const shares = await judged([
+      { x: -0.75, fill: 10 },
+      { x: 0, fill: 10 },
+      { x: 0.75, fill: 10 },
+      { x: 1.5, patch: 9 },
+    ])
+    expect(shares[1]).toBeGreaterThan(0.9)
+  })
+
+  it('asks a worker only for the fills of the maps that can see it', () => {
+    const metas = [meta(0), meta(0.75), meta(40), meta(1.5)]
+    const found = [fillOf(0, 10), fillOf(0.75, 10), fillOf(0, 10), []]
+    // The third map stands far off; the fourth has no fill.
+    expect(fillNeighbours([0], metas, found)).toEqual([0, 1])
+  })
+
   it('needs no other fill where the other photos measured its depth', async () => {
     const [a] = await judged([
       { x: -0.75, fill: 10 },
@@ -214,5 +257,27 @@ describe('a filled depth against the other maps', () => {
       { x: 0.75, patch: 10 },
     ])
     expect(a).toBeGreaterThan(0.9)
+  })
+})
+
+describe('the memory of the fill over saved maps', () => {
+  const pixels = 1e6,
+    fixed = Math.max(flatFillBytes(pixels), fillJudgeBytes(pixels)),
+    plan = (over) => fillPlan({ n: 64, pixels, views: 12, poolSize: 8, mapsPerWorker: 16, ...over })
+
+  it.each([
+    ['keeps the planes of the others where they fit', { budget: 1e9 }, { workers: 4, cacheBytes: 48e6 }],
+    ['keeps fewer planes before it takes fewer workers', { budget: 4 * fixed + 4e6 }, { workers: 4, cacheBytes: 1e6 }],
+    ['keeps none for maps too large for the filter', { budget: 1e9, byView: true }, { workers: 4, cacheBytes: 0 }],
+    ['counts the fills the page and each worker hold', { budget: 4 * fixed + 4e6, fillBytes: 1e6 }, { workers: 3 }],
+  ])('%s', (_, over, want) => {
+    const got = plan(over)
+    expect(got).toMatchObject(want)
+    expect(got.bytes).toBeLessThanOrEqual(over.budget)
+  })
+
+  it('is none where not one worker fits', () => {
+    expect(plan({ budget: fixed - 1 })).toBeNull()
+    expect(plan({ budget: fixed, fillBytes: 1e6 })).toBeNull()
   })
 })

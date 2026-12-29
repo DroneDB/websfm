@@ -227,6 +227,48 @@ export function filterDepthMapsGeometric(maps, opts = {}, onLog = () => {}, hook
 }
 
 /**
+ * Depth planes by map index, the last used kept for the next reader: before a read, planes
+ * outside `keep` are evicted, least recently used first, until the incoming one fits, so no
+ * more than max(`bytes`, the planes `keep` names) is ever held. (Evicting only after all of a
+ * reference's candidates were read let the previous reference's planes sit on top of them: up
+ * to ~2× the bound.) `load(i)` reads map i's plane, a Float32Array; `sizeOf(i)` its bytes,
+ * before the read.
+ * → { get(i, keep), loads, hits, peak (bytes) }
+ */
+export function createPlaneCache({ bytes, load, sizeOf }) {
+  const planes = new Map() // i → depth plane, in use order (least recently used first)
+  let held = 0
+  const cache = {
+    loads: 0,
+    hits: 0,
+    peak: 0,
+    async get(i, keep = new Set([i])) {
+      const hit = planes.get(i)
+      if (hit) {
+        cache.hits++
+        planes.delete(i)
+        planes.set(i, hit)
+        return hit
+      }
+      const incoming = sizeOf(i)
+      for (const [k, plane] of planes) {
+        if (held + incoming <= bytes) break
+        if (keep.has(k)) continue
+        planes.delete(k)
+        held -= plane.byteLength
+      }
+      const plane = await load(i)
+      cache.loads++
+      planes.set(i, plane)
+      held += plane.byteLength
+      if (held > cache.peak) cache.peak = held
+      return plane
+    },
+  }
+  return cache
+}
+
+/**
  * The same cross-view filter over maps that are NOT all in memory — the path that
  * lets Stage A scale past the number of maps one worker can hold.
  * Verdicts are identical to filterDepthMapsGeometric: the per-reference kernel is
@@ -261,38 +303,12 @@ export async function filterDepthMapsGeometricStreamed(metas, io, opts = {}, onL
   const checkViews = nMaps >= 2 && cfg.minConsistent > 0
   const params = metas.map(camParams)
   const centres = metas.map((m) => cameraCenter(m))
-  const cache = new Map() // ci → depth plane, in use order (LRU at the front)
-  let cached = 0,
-    peakCached = 0,
-    loads = 0,
-    hits = 0
-  // Evict least-recently-used planes outside `keep` until `incoming` more bytes fit.
-  const evict = (keep, incoming) => {
-    for (const [ci, plane] of cache) {
-      if (cached + incoming <= cacheBytes) break
-      if (keep.has(ci)) continue
-      cache.delete(ci)
-      cached -= plane.byteLength
-    }
-  }
-  // A candidate's depth plane (Float32, width × height — the size the eviction makes
-  // room for before the read).
-  const depthOf = async (ci, keep) => {
-    const hit = cache.get(ci)
-    if (hit) {
-      hits++
-      cache.delete(ci)
-      cache.set(ci, hit)
-      return hit
-    }
-    evict(keep, 4 * metas[ci].width * metas[ci].height)
-    const plane = await io.loadDepth(ci)
-    loads++
-    cache.set(ci, plane)
-    cached += plane.byteLength
-    if (cached > peakCached) peakCached = cached
-    return plane
-  }
+  // A candidate's depth plane is Float32, width × height.
+  const cache = createPlaneCache({
+    bytes: cacheBytes,
+    load: (ci) => io.loadDepth(ci),
+    sizeOf: (ci) => 4 * metas[ci].width * metas[ci].height,
+  })
   const masks = new Array(nMaps),
     stats = new Array(nMaps)
   const totals = emptyFilterTotals()
@@ -313,7 +329,7 @@ export async function filterDepthMapsGeometricStreamed(metas, io, opts = {}, onL
     if (opts.byView && checkViews) {
       const judge = judgeByView(mi, ref, cand, lists, cfg, need)
       for (let j = 0; j < cand.length; j++) {
-        judge.add(cand[j], await depthOf(cand[j], new Set([cand[j]])), metas, params, centres)
+        judge.add(cand[j], await cache.get(cand[j]), metas, params, centres)
         onProgress?.(k + (j + 1) / (cand.length + 1), refs.length, label)
       }
       stats[mi] = judge.finish(mask, totals)
@@ -323,7 +339,7 @@ export async function filterDepthMapsGeometricStreamed(metas, io, opts = {}, onL
     }
     const depths = new Array(nMaps),
       keep = new Set(cand)
-    for (const ci of cand) depths[ci] = await depthOf(ci, keep)
+    for (const ci of cand) depths[ci] = await cache.get(ci, keep)
     stats[mi] = judgeReference(
       mi,
       ref,
@@ -344,10 +360,11 @@ export async function filterDepthMapsGeometricStreamed(metas, io, opts = {}, onL
     masks[mi] = packBits(mask)
   }
   if (opts.summaryLogs !== false) {
-    if (checkViews) logFilterCache(onLog, { nMaps, nCand, loads, hits, cacheBytes, cull: cfg.cull })
+    if (checkViews)
+      logFilterCache(onLog, { nMaps, nCand, loads: cache.loads, hits: cache.hits, cacheBytes, cull: cfg.cull })
     logFilterTotals(onLog, totals, nMaps, cfg)
   }
-  return { masks, stats, totals, loads, hits, nCand, peakCached }
+  return { masks, stats, totals, loads: cache.loads, hits: cache.hits, nCand, peakCached: cache.peak }
 }
 
 // The streamed filter's candidate/cache line, for one run or the merge of several.
@@ -379,6 +396,9 @@ export function autoMinConsistent(sceneType) {
   return DEPTHMAP_MIN_CONSISTENT_AUTO[sceneType] ?? DEPTHMAP_MIN_CONSISTENT_AUTO.aerial
 }
 
+// The values of "Ground seen by two photos" (DEPTHMAP_DEFAULTS.twoPhotoDepths).
+export const TWO_PHOTO_DEPTHS = ['all', 'joined', 'none']
+
 // The cross-view filter's knobs from the depth-map settings (DEPTHMAP_DEFAULTS for the
 // unset, blank or out-of-range ones) — shared by the worker op and the store that merges
 // a split run. minConsistent 0 is the documented "off" (NCC floor only); blank is auto,
@@ -389,26 +409,30 @@ export function filterSettings(settings = {}) {
     minConsistent: numOpt(settings.minConsistent, autoMinConsistent(settings.sceneType), { int: true, min: 0 }),
     minNcc: numOpt(settings.minNcc, DEPTHMAP_DEFAULTS.minNcc, { min: -1, max: 1 }),
     minGeomAngleDeg: numOpt(settings.minGeomAngleDeg, DEPTHMAP_DEFAULTS.minGeomAngleDeg, { min: 0, max: 90 }),
+    twoPhotoDepths: TWO_PHOTO_DEPTHS.includes(settings.twoPhotoDepths)
+      ? settings.twoPhotoDepths
+      : DEPTHMAP_DEFAULTS.twoPhotoDepths,
   }
 }
 
 export function filterConfig(opts = {}) {
-  const { minNcc, maxGeomCost, minConsistent, minGeomAngleDeg } = filterSettings(opts)
+  const { minNcc, maxGeomCost, minConsistent, minGeomAngleDeg, twoPhotoDepths } = filterSettings(opts)
   const cull = boolOpt(opts.cull, true)
   // At most this many candidate views per reference, the nearest cameras first (0 =
   // every view that overlaps it): see DENSE_TUNING.filterMaxViews.
   const maxViews = numOpt(opts.maxViews, DENSE_TUNING.filterMaxViews, { int: true, min: 0 })
   // Where only one other view sees a pixel at all, one agreeing view is enough
   // (DENSE_TUNING.filterTwoPhotoStereo).
-  const twoPhotoStereo = boolOpt(opts.twoPhotoStereo, DENSE_TUNING.filterTwoPhotoStereo)
+  const twoPhotoStereo = twoPhotoDepths !== 'none' && boolOpt(opts.twoPhotoStereo, DENSE_TUNING.filterTwoPhotoStereo)
   // What one agreeing view keeps stays only where it connects to surer ground (keepConnected).
-  const connect = twoPhotoStereo
-    ? {
-        reach: DENSE_TUNING.filterTwoPhotoReachPx,
-        step: DENSE_TUNING.filterTwoPhotoStep,
-        minConfirmed: DENSE_TUNING.filterTwoPhotoMinConfirmed,
-      }
-    : null
+  const connect =
+    twoPhotoStereo && twoPhotoDepths === 'joined'
+      ? {
+          reach: DENSE_TUNING.filterTwoPhotoReachPx,
+          step: DENSE_TUNING.filterTwoPhotoStep,
+          minConfirmed: DENSE_TUNING.filterTwoPhotoMinConfirmed,
+        }
+      : null
   // A pixel more views see through than confirm is dropped (DENSE_TUNING.filterFreeSpace).
   const freeSpace = boolOpt(opts.freeSpace, DENSE_TUNING.filterFreeSpace)
   return {
@@ -440,6 +464,7 @@ export function emptyFilterTotals() {
     lowParallax: 0,
     freeSpace: 0,
     unconnected: 0,
+    spared: 0,
     clampedMaps: 0,
   }
 }
@@ -498,13 +523,18 @@ export const nearSquare = (limit) => limit * limit * (1 - 1e-12)
 // In a map's mask: kept, but only because one agreeing view is enough where one other photo
 // sees the point (the two-photo rule below).
 const TWO_PHOTOS = 2
+// The rule applies where a map asks for two views at most. Where it asks for more, ground that
+// exactly two other photos see is dropped beside the two-photo ground, which would then have
+// nothing left to connect to.
+const connectionFor = (cfg, minConsistent) => (minConsistent <= 2 ? cfg.connect : null)
 
 // Of the pixels of a map marked TWO_PHOTOS, those that do not connect to a pixel kept by the
 // views the map asks for are dropped (mask 1), the others kept (mask 0). Connected: within
 // `reach` px of a kept pixel whose depth is within `step` of its own, directly or through other
 // such pixels. A map whose surer pixels are less than `minConfirmed` of those it keeps is left
-// as it is: two photos alone cover most of it, and there is little to connect to. → the
-// number of pixels dropped. The result does not depend on the order the pixels are walked in.
+// as it is: two photos alone cover most of it, and there is little to connect to.
+// → { dropped (pixels), spared (1 where the map was left as it is, else 0) }. The result does
+// not depend on the order the pixels are walked in.
 function keepConnected({ width: w, height: h, depth }, mask, { reach, step, minConfirmed }) {
   let weak = 0,
     confirmed = 0
@@ -512,7 +542,7 @@ function keepConnected({ width: w, height: h, depth }, mask, { reach, step, minC
     if (mask[i] === TWO_PHOTOS) weak++
     else if (!mask[i] && depth[i] > 0) confirmed++
   }
-  if (!weak) return 0
+  if (!weak) return { dropped: 0, spared: 0 }
   const spare = confirmed < minConfirmed * (confirmed + weak)
   if (!spare) {
     const [queue] = localArrays([[Int32Array, weak]])
@@ -541,6 +571,17 @@ function keepConnected({ width: w, height: h, depth }, mask, { reach, step, minC
       mask[i] = spare ? 0 : 1
       if (!spare) dropped++
     }
+  return { dropped, spared: spare ? 1 : 0 }
+}
+
+// The connection rule over one judged map: applied to its mask and counted into `totals`.
+// → the pixels it dropped.
+function connectMap(map, mask, connect, totals) {
+  if (!connect) return 0
+  const { dropped, spared } = keepConnected(map, mask, connect)
+  totals.kept -= dropped
+  totals.unconnected += dropped
+  totals.spared += spared
   return dropped
 }
 
@@ -554,12 +595,15 @@ function keepConnected({ width: w, height: h, depth }, mask, { reach, step, minC
 // decides each pixel from its counts. The verdict depends only on those counts, never on
 // the views' order (the loop there stops early only on a kept pixel), so the masks, stats
 // and totals are the same. The counts saturate at 255, past any requirement.
+// `witness` (Uint8Array, or null) is set where a view says something about the depth: at
+// enough parallax it agrees, or it sees past.
 // → { add(ci, plane, others, params, centres), finish(mask, totals) → stats }
-function judgeByView(mi, ref, cand, plan, cfg, minConsistent) {
+function judgeByView(mi, ref, cand, plan, cfg, minConsistent, witness = null) {
   const { width: w, height: h, depth, cost } = ref
   const { maxCostGate, maxGeomCost, angleOn, cosMinAngle, twoPhotoStereo, freeSpace, freeSpaceRatio } = cfg
-  const { connect } = cfg
-  const bw = plan ? plan.bw : 1
+  const connect = connectionFor(cfg, minConsistent)
+  // Without block lists every block has all the views.
+  const bw = plan ? plan.bw : Math.ceil(w / FILTER_BLOCK)
   const lists = plan ? plan.lists : null
   const flatList = lists ? null : Int32Array.from(cand)
   const near = nearSquare(maxGeomCost)
@@ -664,11 +708,15 @@ function judgeByView(mi, ref, cand, plan, cfg, minConsistent) {
               const qy = mR10 * Qx + mR11 * Qy + mR12 * Qz + mt1
               if (fartherThan(mfx * (qx / qz) + mcx - u, mfy * (qy / qz) + mcy - v, maxGeomCost, near)) {
                 if (freeSpace && od > zc * freeSpaceRatio && free[idx] < 255) free[idx]++
+                if (witness && !lowParallax && od > zc * freeSpaceRatio) witness[idx] = 1
                 continue
               }
               if (lowParallax) {
                 if (flat[idx] < 255) flat[idx]++
-              } else if (agree[idx] < 255) agree[idx]++
+              } else {
+                if (agree[idx] < 255) agree[idx]++
+                if (witness) witness[idx] = 1
+              }
             }
         }
     },
@@ -709,9 +757,7 @@ function judgeByView(mi, ref, cand, plan, cfg, minConsistent) {
         if (connect && agree[idx] < minConsistent) mask[idx] = TWO_PHOTOS
         totals.kept++
       }
-      const unconnected = connect ? keepConnected(ref, mask, connect) : 0
-      totals.kept -= unconnected
-      totals.unconnected += unconnected
+      const unconnected = connectMap(ref, mask, connect, totals)
       const kept = considered - lowNcc - inconsistent - lowParallax - seenThrough - unconnected
       return {
         unconnected,
@@ -742,12 +788,10 @@ function judgeReference(
   mask,
   totals,
   onTick,
-  // Set to 1 where some view has a depth at the pixel's point, whatever it says.
-  witness = null,
 ) {
   const { width: w, height: h, depth, cost } = ref
   const { maxCostGate, maxGeomCost, angleOn, cosMinAngle, twoPhotoStereo, freeSpace, freeSpaceRatio } = cfg
-  const { connect } = cfg
+  const connect = connectionFor(cfg, minConsistent)
   const bw = plan ? plan.bw : 1
   const lists = plan ? plan.lists : null
   const flatList = lists ? null : Int32Array.from(cand)
@@ -866,7 +910,6 @@ function judgeReference(
         const dm = depths[ci]
         let od = dm[cv * c.width + cu]
         if (!(od > 0)) continue // source has no depth here — no evidence either way
-        if (witness) witness[idx] = 1
         // Its depth at (fu, fv): bilinear in inverse depth (linear across a plane, as
         // fusion.js depthAt) where the four neighbours have one, else the nearest pixel's.
         {
@@ -939,9 +982,7 @@ function judgeReference(
       totals.kept++
     }
   }
-  const unconnected = connect ? keepConnected(ref, mask, connect) : 0
-  totals.kept -= unconnected
-  totals.unconnected += unconnected
+  const unconnected = connectMap(ref, mask, connect, totals)
   let considered = 0
   for (let k = 0; k < depth.length; k++) if (depth[k] > 0) considered++
   const kept = considered - mapLowNcc - mapInconsistent - mapLowParallax - mapFreeSpace - unconnected
@@ -960,9 +1001,13 @@ function judgeReference(
 /**
  * The filled depths of map `mi` (flatFill.js) that the other maps do not allow. A filled depth
  * passes the judgement of a measured one, against the measured depths of the other maps. Where
- * no other map has a measured depth at its point, it stays where the filled depths of another
- * map agree with it, so that the planes of two photos say the same; a point that only one photo
- * has anything for is dropped. A filled depth is never evidence for a measured one.
+ * no other map says anything about it (at enough parallax none agrees with it or sees past it),
+ * it stays where the filled depths of another map agree with it, so that the planes of two
+ * photos say the same; a point that only one photo has anything for is dropped. A filled depth
+ * is never evidence for a measured one.
+ *
+ * The other maps are asked one at a time, so one measured plane of theirs is in use beside this
+ * map's own, whatever their number (fillJudgeBytes, flatFill.js).
  *
  * `metas`: the cameras of all maps; `filled`: map mi's filled depths, 0 elsewhere;
  * `io.measured(i)` → map i's measured depth plane (may be a promise); `io.filled(i)` → map i's
@@ -980,48 +1025,25 @@ export async function judgeFilledDepths(mi, metas, filled, io, opts = {}) {
   const params = metas.map(camParams),
     centres = metas.map((m) => cameraCenter(m))
   // A filled depth has no correlation, so the correlation floor does not apply to it.
-  const ref = { ...meta, depth: filled, cost: new Float32Array(pixels) }
+  const ref = { ...meta, depth: filled, cost: new Uint8Array(pixels) }
   const { cand, lists, need } = referencePlan(ref, mi, metas, centres, cfg, true)
-  const judge = (map, views, blocks, settings, count, planes, mask, witness) =>
-    judgeReference(
-      mi,
-      map,
-      views,
-      blocks,
-      metas,
-      params,
-      centres,
-      settings,
-      count,
-      true,
-      planes,
-      mask,
-      emptyFilterTotals(),
-      () => {},
-      witness,
-    )
-  const measured = new Array(metas.length)
-  for (const ci of cand) measured[ci] = await io.measured(ci)
-  const witness = new Uint8Array(pixels)
-  judge(ref, cand, lists, cfg, need, measured, drop, witness)
-  // Where nothing is measured: one other map's filled depth agreeing is enough.
-  const open = filled.map((d, i) => (witness[i] ? 0 : d))
-  if (!open.some((d) => d > 0)) return drop
-  for (let i = 0; i < pixels; i++) if (open[i] > 0) drop[i] = 1
+  const witness = new Uint8Array(pixels),
+    agreed = new Uint8Array(pixels)
+  const measured = judgeByView(mi, ref, cand, lists, cfg, need, witness)
   const agreement = { ...cfg, freeSpace: false }
   for (const ci of cand) {
+    measured.add(ci, await io.measured(ci), metas, params, centres)
     const other = io.filled(ci)
     if (!other) continue
-    const planes = new Array(metas.length)
-    planes[ci] = other
+    // Whether this map's fill agrees, pixel by pixel.
     const mask = new Uint8Array(pixels)
-    judge({ ...ref, depth: open }, [ci], null, agreement, 1, planes, mask, null)
-    for (let i = 0; i < pixels; i++)
-      if (open[i] > 0 && !mask[i]) {
-        drop[i] = 0
-        open[i] = 0
-      }
+    const judge = judgeByView(mi, ref, [ci], null, agreement, 1)
+    judge.add(ci, other, metas, params, centres)
+    judge.finish(mask, emptyFilterTotals())
+    for (let i = 0; i < pixels; i++) if (filled[i] > 0 && !mask[i]) agreed[i] = 1
   }
+  measured.finish(drop, emptyFilterTotals())
+  for (let i = 0; i < pixels; i++) if (filled[i] > 0 && !witness[i]) drop[i] = agreed[i] ? 0 : 1
   return drop
 }
 
@@ -1053,6 +1075,14 @@ export function logFilterTotals(onLog, t, nMaps, cfg) {
     onLog(
       `Depth filter: ${t.clampedMaps} of ${pluralize(nMaps, 'map')} ${t.clampedMaps === 1 ? 'overlaps' : 'overlap'} fewer than ${cfg.minConsistent} other views — ` +
         'Consistent views lowered to the number they overlap (at least 1) for those maps',
+      'info',
+      'Dense',
+    )
+  }
+  if (t.spared > 0) {
+    onLog(
+      `Depth filter: ${t.spared} of ${pluralize(nMaps, 'map')} ${t.spared === 1 ? 'keeps' : 'keep'} every depth two photos ` +
+        'agree on, as two photos alone cover most of its ground',
       'info',
       'Dense',
     )

@@ -99,11 +99,15 @@ slightly off (scanned film) and the check removes most of every map.
 <!-- param: minConsistent  default: auto (1 object capture, 2 aerial / mapping) -->
 How many other views must confirm a pixel. Blank follows the project type: 1 for an
 object capture (fills more of walls and plain surfaces), 2 for aerial (removes glints
-on water and stray points in the sky). Ground that only two photos see, as along a film
-strip, needs only the other one, and there a depth stays only where it joins ground that more
-photos confirm, so that two photos cannot put a patch of their own in the air; a photo whose
-ground is mostly seen by two keeps all of it. Raise it for a cleaner, sparser result; 0 turns the
-check off, leaving only the Minimum NCC.
+on water and stray points in the sky). Ground that only two photos see has its own setting, below. Raise it for a cleaner,
+sparser result; 0 turns the check off, leaving only the Minimum NCC.
+
+## Ground seen by two photos
+<!-- param: twoPhotoDepths  default: where joined -->
+Where only one other photo sees a point, its agreement is all there is. **Where joined** keeps
+such ground next to ground that more photos confirm, so two photos cannot put a patch of their
+own in the air; a depth map that two photos mostly cover keeps all of its ground. **Keep all**
+also keeps separate surfaces, such as a high roof; **None** asks for Consistent views everywhere.
 
 ## Minimum parallax
 <!-- param: minGeomAngleDeg  default: 3° -->
@@ -119,20 +123,11 @@ weak-texture surfaces such as water and plain roofs, so raise it in small steps.
 
 ## Fill clipped surfaces
 <!-- param: flatFill  default: on (off for an object capture) -->
-A surface clipped to white in the photos, such as a white roof, has no texture and so no
-depth. Where the depths around it lie on one plane, it is filled with that plane after the
-cross-view check, so the orthophoto, the DEM and the cloud have it. It was not measured: the
-dense cloud carries a `synthetic` attribute for the points made only of filled pixels,
-which LAS and LAZ exports write as the synthetic flag.
-
-Each filled pixel is checked against the depths the other photos measured and removed where
-they do not allow it; a filled pixel never confirms another. A region stays empty when it is
-not clipped bright (a dark courtyard or shaft), when a stretch of its edge has another
-surface beside it (a lower annex, a terrace), when its edges lie on no one plane (a sawtooth
-roof) or when it reaches the photo's border. Turning it off keeps only measured depths;
-on saved maps the change only makes or removes the fill, without computing them again. It
-needs Cross-view consistency, and is off for an object capture, whose flat regions are often
-the backdrop.
+A white roof clipped by the exposure has no depth. Where the depths around it lie on one
+plane, it is filled with that plane and checked against the other photos; the cloud marks
+such points synthetic. A region stays empty when it is darker, stands beside another surface,
+is not flat or reaches the photo's border. Changing it on saved maps only makes or removes the
+fill. Off for object captures, whose flat regions are often the backdrop.
 
 ## Compute and memory
 With WebGPU (Settings ▸ Compute), the graphics card computes the maps; otherwise they

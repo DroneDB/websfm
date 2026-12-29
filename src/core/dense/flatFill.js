@@ -14,6 +14,7 @@ import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
 import { boolOpt } from './denseOptions.js'
 import { FILLED_COST } from './depthMapCodec.js'
 import { filterSettings, judgeFilledDepths } from './geomFilter.js'
+import { sliceMisses, unprojectPixel } from './denseGeometry.js'
 import { isOct, encodeOctNormals } from './octNormals.js'
 import { localArray } from '../bigArray.js'
 import { pluralize } from '../textFormat.js'
@@ -43,6 +44,33 @@ export const fillApplies = (settings = {}) => flatFillOn(settings) && settings.g
 // Bytes finding the fill of one map holds: its planes as read (depth 4, colours 3, cost 4)
 // and the search (grey 1, state 1, queue 4, rim marks 4).
 export const flatFillBytes = (pixels) => 21 * pixels
+
+// Bytes judging the fill of one map holds beside the measured planes kept for later: its
+// filled depths (4), costs, verdicts, witnesses and agreements (4), the counts of a view at a
+// time (4), one other map's measured and filled planes (8) and the counts of its fill (5).
+export const fillJudgeBytes = (pixels) => 25 * pixels
+
+/**
+ * How the fill over saved maps fits the memory. `n` maps, `pixels` those of the largest,
+ * `views` the maps one may be judged against, `fillBytes` what the found fills take once (0
+ * before they are found). A worker holds the planes of the map it finds or judges and, unless
+ * the maps are too large for that (`byView`), measured planes of others for the next map; the
+ * page holds the fills, and each worker a copy of its share.
+ * → { workers, cacheBytes (per worker), bytes (of the run) }, or null where one worker does
+ * not fit `budget`.
+ */
+export function fillPlan({ n, pixels, views, budget, poolSize, byView = false, fillBytes = 0, mapsPerWorker = 16 }) {
+  const fixed = Math.max(flatFillBytes(pixels), fillJudgeBytes(pixels))
+  const wanted = byView ? 0 : Math.max(0, views) * 4 * pixels
+  for (let workers = Math.max(1, Math.min(poolSize, Math.floor(n / mapsPerWorker))); workers >= 1; workers--) {
+    const data = (1 + workers) * fillBytes
+    const each = (budget - data) / workers
+    if (each < fixed) continue
+    const cacheBytes = Math.floor(Math.min(wanted, each - fixed))
+    return { workers, cacheBytes, bytes: workers * (fixed + cacheBytes) + data }
+  }
+  return null
+}
 
 // The grey of a colour plane, and the pixels without a depth whose window is bright and has a
 // grey spread under `maxSd`, from running column sums: integers, so the same on every run.
@@ -197,13 +225,19 @@ const noRefusals = () => ({ cut: 0, bare: 0, uneven: 0, step: 0, range: 0 })
  * least flatFillEdge of its edge (within flatFillReachPx), at least flatFillInliers of their
  * depths agree with one plane to flatFillDepthTol, and no connected stretch of the edge longer
  * than flatFillStepPx has another surface beside it.
+ * The two sizes in pixels are for a map flatFillRefLong long and go with its long side.
  * → { fills: [{ pixels: Int32Array, depths: Float32Array, normal: [x, y, z] }], refused: the
  * regions left empty, by reason }, a normal in the camera frame, facing the camera; depths
  * only within the map's own range.
  */
 export function findFlatFills({ width: w, height: h, K, depth, rgb }, excluded = null) {
   const { flatFillMinPx, flatFillReachPx: reach, flatFillDepthTol, flatFillInliers, flatFillEdge } = DENSE_TUNING
-  const { flatFillRimGreyMin, flatFillStepPx, flatFillStepTol } = DENSE_TUNING
+  const { flatFillRimGreyMin, flatFillStepPx, flatFillStepTol, flatFillRefLong } = DENSE_TUNING
+  // The sizes in pixels go with the map's long side, so that a region is the same share of
+  // its photo at every quality; never below half of the sizes they were measured at.
+  const scale = Math.max(0.5, Math.max(w, h) / flatFillRefLong)
+  const minPx = flatFillMinPx * scale * scale,
+    stepPx = flatFillStepPx * scale
   const n = w * h
   let near = Infinity,
     far = 0
@@ -244,7 +278,7 @@ export function findFlatFills({ width: w, height: h, K, depth, rgb }, excluded =
           queue[tail++] = j
         }
     }
-    if (tail < flatFillMinPx) continue
+    if (tail < minPx) continue
     // A region that reaches the border of the map is not all seen: its edge says nothing of
     // the far side, and it is often the part of an undistorted photo or a film frame that
     // holds no picture.
@@ -290,7 +324,7 @@ export function findFlatFills({ width: w, height: h, K, depth, rgb }, excluded =
       continue
     }
     const off = offPlane(edge, { depth, w, h, K }, plane, reach, flatFillStepTol)
-    if (longestStretch(off, w) > flatFillStepPx) {
+    if (longestStretch(off, w) > stepPx) {
       refused.step++
       continue
     }
@@ -331,6 +365,42 @@ function fillPlane(fills, pixels) {
   const out = new Float32Array(pixels)
   for (const f of fills) for (let k = 0; k < f.pixels.length; k++) out[f.pixels[k]] = f.depths[k]
   return out
+}
+
+// The corners of the frustum slice that a map's fills span (denseGeometry.js sliceCorners,
+// for the filled depths alone).
+function fillCorners(meta, fills) {
+  const low = [Infinity, Infinity, Infinity],
+    high = [-Infinity, -Infinity, -Infinity]
+  for (const { pixels, depths } of fills)
+    for (let k = 0; k < pixels.length; k++) {
+      const u = pixels[k] % meta.width
+      const at = [u, (pixels[k] - u) / meta.width, depths[k]]
+      for (let j = 0; j < 3; j++) {
+        low[j] = Math.min(low[j], at[j])
+        high[j] = Math.max(high[j], at[j])
+      }
+    }
+  const corners = []
+  for (const d of [low[2], high[2]])
+    for (const u of [low[0], high[0]]) for (const v of [low[1], high[1]]) corners.push(unprojectPixel(meta, u, v, d))
+  return corners
+}
+
+/**
+ * The maps whose fills judging the maps `refs` may ask for: themselves, and those with a fill
+ * whose camera can see the slice a ref's fills span. `found[i]`: map i's fills, or none.
+ * → map indices.
+ */
+export function fillNeighbours(refs, metas, found) {
+  const needed = new Set(refs)
+  for (const r of refs) {
+    if (!found[r]?.length) continue
+    const corners = fillCorners(metas[r], found[r])
+    for (let i = 0; i < metas.length; i++)
+      if (found[i]?.length && !needed.has(i) && !sliceMisses(corners, metas[i])) needed.add(i)
+  }
+  return [...needed]
 }
 
 /**

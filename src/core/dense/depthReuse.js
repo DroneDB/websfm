@@ -11,6 +11,7 @@
 // did not have. A map saved without its sources is kept only when no camera changed at
 // all. The kept maps are filtered again with the new ones.
 import { journalKey } from '../runJournal.js'
+import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
 import { BUDGET_KEYS } from '../memLedger.js'
 import { qualityToMaxDim } from './depthMap.js'
 import { isDepthIndexStale } from './depthMapCodec.js'
@@ -48,7 +49,9 @@ export function depthRunShape(
 // the maps are computed.
 export function depthMapsKey(shape) {
   const out = {}
-  for (const [k, v] of Object.entries(shape ?? {})) if (!MACHINE.has(k) && v != null) out[k] = v
+  for (const [k, v] of Object.entries(shape ?? {}))
+    // The default of a setting added later is left out, so maps saved without it are kept.
+    if (!MACHINE.has(k) && v != null && !(k === 'twoPhotoDepths' && v === DEPTHMAP_DEFAULTS.twoPhotoDepths)) out[k] = v
   return journalKey(out)
 }
 

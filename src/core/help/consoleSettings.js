@@ -98,8 +98,10 @@ export const TUNING_GROUPS = {
       'minAngleDeg',
       'priorMaxCost',
       'priorIterations',
-      // Read by flatFill.js (flatFillOn); also the dialog's switch.
+      // Read by flatFill.js (flatFillOn) and geomFilter.js (filterSettings); also the
+      // dialog's settings.
       'flatFill',
+      'twoPhotoDepths',
     ],
   },
   fuse: {
@@ -153,6 +155,7 @@ export const TUNING_CHOICES = {
   'detect.siftCapRule': ['coarse-first', 'response'], // core/features/keypointCap.js
   'sfm.baPreFilterLoss': ['huber', 'cauchy', 'geman-mcclure'], // bundleSession.js
   'sfm.trackStore': ['typed', 'map'], // singleModel.js
+  'depth.twoPhotoDepths': ['all', 'joined', 'none'], // geomFilter.js TWO_PHOTO_DEPTHS
   'sfm.baSolver.direct': [true, false, 'implicit'], // reconstruction.js solver options
   'match.bridgeVerifier': ['ransac', 'magsac'], // features/verify.js
   // stores/stepDecision.js, one for each step it decides.

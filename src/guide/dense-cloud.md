@@ -31,7 +31,9 @@ resolution, not at fusion.
 With Auto off: how many other depth maps must see the same depth for a pixel to become
 a point. Raise it for a cleaner, sparser cloud. On a close-range object, 1 gives a
 somewhat more complete cloud at slightly lower accuracy. Ground that only two photos see,
-such as block edges and much of a film block, needs only the other one.
+such as block edges and much of a film block, needs only the other one. Pixels filled from a
+plane (Depth Maps ▸ Fill clipped surfaces) were judged as they were made and do not follow
+this setting.
 
 ## Depth agreement tolerance
 <!-- param: depthTolPct default: 1.0% -->

@@ -30,7 +30,14 @@ import {
   logFilterTotals,
   emptyFilterTotals,
 } from '../../core/dense/mvs.js'
-import { fillApplies, flatFillBytes, emptyFillCounts, addFillCounts, logFlatFill } from '../../core/dense/flatFill.js'
+import {
+  fillApplies,
+  fillPlan,
+  fillNeighbours,
+  emptyFillCounts,
+  addFillCounts,
+  logFlatFill,
+} from '../../core/dense/flatFill.js'
 import { isFiducialCalibrated } from '../../core/sfm/fiducialModel.js'
 import { packSparseForDense, sparseInputTransfer } from '../../core/dense/sparseInput.js'
 import {
@@ -48,6 +55,7 @@ import {
   filterDepthMaps as workerFilterDepthMaps,
   fillDepthMaps as workerFillDepthMaps,
   throwIfCancelled,
+  isAbort,
 } from '../../workers/computeClient.js'
 import * as opfs from '../../utils/opfs.js'
 import { serializeDepthMap } from '../../core/dense/depthMapCodec.js'
@@ -128,6 +136,7 @@ export function createDepthRun({
   images,
   imagesStore,
   isPersisting,
+  loadDepthIndexIntoMeta,
   log,
   mainSparseCloud,
   persistDepthMaps,
@@ -863,18 +872,22 @@ export function createDepthRun({
       const expected = await choose(null)
       const planned = planFor(expected.method, expected.backend === GPU)
       const whole = keptFor(expected.method, planned)
-      // Every map is kept, but their fill is not the one asked for (Fill clipped surfaces
-      // switched, or maps saved without it): only the fill runs.
-      if (whole.length === nMaps && !!savedIndex.fill !== fillApplies(planned.resolved)) {
-        await fillKeptMaps(whole, planned.resolved, onProgress, {
-          mapsKey: mapsKeyOf(expected.method, planned.resolved, planned.vramTilePx),
-          cameraKeys,
-          region,
-          fill: fillApplies(planned.resolved),
+      // Every map is kept, but what they hold of the fill is not what is asked for (Fill
+      // clipped surfaces switched, maps saved without it, a fill that stopped or was left
+      // out): only the fill runs.
+      const wantsFill = fillApplies(planned.resolved)
+      if (whole.length === nMaps && savedIndex.fill !== wantsFill) {
+        const changed = await fillKeptMaps(whole, planned.resolved, onProgress, {
+          saved: savedIndex,
           masked: inputImages.filter((im) => im.mask),
+          index: {
+            mapsKey: mapsKeyOf(expected.method, planned.resolved, planned.vramTilePx),
+            cameraKeys,
+            region,
+          },
         })
         reconStatus.value = 'done'
-        return {}
+        return changed ? {} : { unchanged: true }
       }
       if (allKept(whole)) return { unchanged: true }
       const canMeasure = matches && mapped.some((i) => views.get(i).length)
@@ -991,12 +1004,13 @@ export function createDepthRun({
       }
       // The saved index lists only the kept maps from here on: the run overwrites the
       // planes of the others, and a run that stops must not leave an index naming them.
-      // A kept map's fill is taken out first, so that the new maps are matched and filtered
-      // against measured depths only; the fill is made again after the filter.
-      if (run && kept.length && savedIndex && (kept.length < savedIndex.maps.length || savedIndex.fill)) {
-        if (savedIndex.fill) await fillSavedDepthMaps(run, { ...settings, flatFill: false }, onProgress)
-        const { fill: _fill, ...index } = savedIndex
-        await run.saveOrMove(() => opfs.commitDepthIndex(run.projectId, { ...index, maps: run.metas }))
+      // A kept map's filled pixels are taken out first, by their marks and whatever the index
+      // says, so that the new maps are matched and filtered against measured depths only; the
+      // fill is made again after the filter, and until then the index says the maps are in
+      // between.
+      if (run && kept.length && savedIndex) {
+        await run.saveOrMove(() => opfs.commitDepthIndex(run.projectId, { ...savedIndex, maps: kept, fill: 'partial' }))
+        await fillSavedDepthMaps(run, { ...settings, flatFill: false }, onProgress)
       }
       // A streamed run keeps a journal while it runs, so a tab that dies (closed, crashed,
       // killed for memory) leaves enough to continue: the maps saved so far and the
@@ -1424,14 +1438,17 @@ export function createDepthRun({
         }
         // Every map, kept or new, is judged against the measured depths of the others; a run
         // that stops here runs the fill again from the measured maps.
-        const fill = fillApplies(settings)
-        if (fill && run.metas.length)
-          await fillSavedDepthMaps(
+        let fill = fillApplies(settings)
+        if (fill && run.metas.length) {
+          const { complete } = await fillSavedDepthMaps(
             run,
             settings,
             withPhase(onProgress, 'filter'),
             inputImages.filter((im) => im.mask),
           )
+          // Left out: the next run tries again.
+          if (!complete) fill = 'partial'
+        }
         await run.commit(settings, { mapsKey: mapsKeyOf(method, resolved, vramTilePx), cameraKeys, region, fill })
         await writer.settled()
         await opfs.deleteRunJournal(run.projectId, 'depth').catch(() => {})
@@ -1635,7 +1652,12 @@ export function createDepthRun({
   // stops at any moment leaves no filled depth unmarked, and the next one makes the fill again
   // from the measured depths. Where the fill does not apply (`flatFill` off) an earlier one
   // goes. `masked`: the records of the photos that have a mask, whose masked pixels stay empty.
+  // The maps are computed by now, so a fill that does not fit the memory, or fails, is left
+  // out with a notice and the maps are kept; taking a fill out is not, as the run's next maps
+  // are matched against what stays. → { complete (false: left out), changed (a map was
+  // rewritten) }
   async function fillSavedDepthMaps(run, settings, onProgress, masked = []) {
+    const wanted = fillApplies(settings)
     const metaByUuid = new Map(run.metas.map((m) => [m.uuid, m]))
     const nameByUuid = new Map(images.value.map((im) => [im.uuid, im.name]))
     const entries = (await opfs.loadDepthFiles(run.projectId, run.metas)).map((e) => ({
@@ -1643,27 +1665,41 @@ export function createDepthRun({
       name: nameByUuid.get(e.uuid),
     }))
     const n = entries.length
-    const planeBytes = run.metas.reduce((m, x) => Math.max(m, 4 * x.width * x.height), 0)
+    const pixels = run.metas.reduce((m, x) => Math.max(m, x.width * x.height), 0)
     const poolBudget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     const budget = bigArrayCaps().wasm && settings.ramBudgetBytes > 0 ? settings.ramBudgetBytes : poolBudget
     const views = DENSE_TUNING.filterMaxViews > 0 ? Math.min(n - 1, DENSE_TUNING.filterMaxViews) : n - 1
-    const split = filterSplit({
-      n,
-      views,
-      planeBytes,
-      budget,
-      poolSize: POOL_SIZE,
-      mapsPerWorker: DENSE_TUNING.filterMapsPerWorker,
-    })
-    reserveFor({ step: 'depth', bytes: split.workers * Math.max(split.perWorker, flatFillBytes(planeBytes / 4)) })
+    const sizes = { n, views, budget, poolSize: POOL_SIZE, mapsPerWorker: DENSE_TUNING.filterMapsPerWorker }
+    // Where the filter takes the views one at a time, no measured plane is kept here either.
+    const { byView } = filterSplit({ ...sizes, planeBytes: 4 * pixels })
+    let split = null
+    // The plan with `fillBytes` of found fills, reserved; false: it does not fit.
+    const planned = (fillBytes) => {
+      split = fillPlan({ ...sizes, pixels, byView, fillBytes })
+      if (!wanted) split ??= { workers: 1, cacheBytes: 0, bytes: 0 }
+      return !!split && (!wanted || reserveFor({ step: 'depth', bytes: split.bytes }))
+    }
+    let changed = false,
+      writeFailure = null
+    const leftOut = (reason) => {
+      log(`Fill clipped surfaces left out, the depth maps are kept: ${reason}`, 'warn', 'Dense')
+      showToast(msg('depthMaps.notice.fillLeftOut.title'), {
+        detail: msg('depthMaps.notice.fillLeftOut.message'),
+        kind: 'info',
+        ms: NOTICE_MS,
+      })
+      return { complete: false, changed }
+    }
+    const tooLarge = () => leftOut(`it does not fit the memory budget (${formatBytes(budget)})`)
     // One call of the fill over the maps `refs`, split over the workers; → its parts.
-    const call = (refs, input, onEvent) => {
+    const call = (refs, inputOf, onEvent) => {
       const done = []
       const chunks = contiguousChunks(refs.length, Math.min(split.workers, Math.max(1, refs.length)))
       return Promise.all(
-        chunks.map((chunk, w) =>
-          workerFillDepthMaps(
-            { maps: entries, settings, refs: chunk.map((k) => refs[k]), ...input },
+        chunks.map((chunk, w) => {
+          const own = chunk.map((k) => refs[k])
+          return workerFillDepthMaps(
+            { maps: entries, settings, refs: own, ...inputOf(own) },
             {
               worker: w,
               onEvent,
@@ -1673,59 +1709,104 @@ export function createDepthRun({
                 onProgress?.(sum, refs.length, msg('progress.label.fillingSurfaces'))
               },
             },
-          ),
-        ),
+          )
+        }),
       )
     }
-    const counts = emptyFillCounts()
-    const found = new Array(n).fill(null)
-    const all = entries.map((_, i) => i)
-    for (const part of await call(all, { images: masked }))
-      for (const map of part.found) {
-        found[map.index] = map
-        addFillCounts(counts, { refused: map.refused })
+    try {
+      if (!planned(0)) return tooLarge()
+      const counts = emptyFillCounts()
+      const found = new Array(n).fill(null)
+      const all = entries.map((_, i) => i)
+      for (const part of await call(all, () => ({ images: masked })))
+        for (const map of part.found) {
+          found[map.index] = map
+          addFillCounts(counts, { refused: map.refused })
+        }
+      const fills = found.map((m) => m.fills)
+      // A filled pixel is held as its place and its depth.
+      if (!planned(8 * fills.flat().reduce((sum, f) => sum + f.pixels.length, 0))) return tooLarge()
+      const filled = Uint8Array.from(found, (m) => (m.filled ? 1 : 0))
+      const work = all.filter((i) => found[i].fills.length || found[i].filled)
+      const judged = new Array(n).fill(null)
+      // A worker is sent the fills of its own maps and of those they can be judged by.
+      const shareOf = (refs) => ({
+        found: Object.fromEntries(fillNeighbours(refs, run.metas, fills).map((i) => [i, { fills: fills[i] }])),
+        filled,
+        cacheBytes: split.cacheBytes,
+      })
+      for (const part of await call(work, shareOf))
+        for (const map of part.judged) {
+          judged[map.index] = { ...map, filled: found[map.index].filled }
+          addFillCounts(counts, map)
+        }
+      // One map at a time on each worker, the next once the last is on disk.
+      const writes = []
+      const onEvent = (ev, [f]) => {
+        if (ev !== 'filled') return
+        changed = true
+        Object.assign(metaByUuid.get(f.uuid), f.coverage)
+        const marks = { cost: f.cost, ...(f.nrm && { nrm: f.nrm }) }
+        writes.push(
+          run
+            .saveOrMove(() => opfs.saveDepthPlane(run.projectId, f.uuid, marks))
+            .then(() => run.saveOrMove(() => opfs.saveDepthPlane(run.projectId, f.uuid, { depth: f.depth })))
+            .catch((err) => {
+              if (writeFailure) return
+              writeFailure = err
+              cancelRun(err.message)
+            }),
+        )
       }
-    const work = all.filter((i) => found[i].fills.length || found[i].filled)
-    const judged = new Array(n).fill(null)
-    for (const part of await call(work, { found }))
-      for (const map of part.judged) {
-        judged[map.index] = { ...map, filled: found[map.index].filled }
-        addFillCounts(counts, map)
-      }
-    const writes = []
-    let writeFailure = null
-    const onEvent = (ev, [f]) => {
-      if (ev !== 'filled') return
-      Object.assign(metaByUuid.get(f.uuid), f.coverage)
-      const marks = { cost: f.cost, ...(f.nrm && { nrm: f.nrm }) }
-      writes.push(
-        run
-          .saveOrMove(() => opfs.saveDepthPlane(run.projectId, f.uuid, marks))
-          .then(() => run.saveOrMove(() => opfs.saveDepthPlane(run.projectId, f.uuid, { depth: f.depth })))
-          .catch((err) => {
+      let written = 0
+      await Promise.all(
+        contiguousChunks(work.length, Math.min(split.workers, Math.max(1, work.length))).map(async (chunk, w) => {
+          for (const k of chunk) {
+            const i = work[k]
+            await workerFillDepthMaps(
+              { maps: entries, settings, refs: [i], judged: { [i]: judged[i] } },
+              { worker: w, onEvent },
+            )
+            await Promise.all(writes)
             if (writeFailure) return
-            writeFailure = err
-            cancelRun(err.message)
-          }),
+            onProgress?.(++written, work.length, msg('progress.label.fillingSurfaces'))
+          }
+        }),
       )
+      if (writeFailure) throw writeFailure
+      logFlatFill((m, level) => log(m, level, 'Dense'), counts)
+    } catch (err) {
+      throwIfCancelled()
+      if (writeFailure) throw writeFailure
+      if (!wanted || isAbort(err)) throw err
+      return leftOut(err?.message ?? String(err))
     }
-    await call(work, { judged }, onEvent)
-    await Promise.all(writes)
-    if (writeFailure) throw writeFailure
-    logFlatFill((m, level) => log(m, level, 'Dense'), counts)
+    return { complete: true, changed }
   }
 
-  // The fill over saved maps that are all kept: nothing else of them changes.
-  async function fillKeptMaps(kept, settings, onProgress, { masked, ...index }) {
+  // The fill over saved maps that are all kept: nothing else of them changes. `saved`: their
+  // index; `index`: what the new one says besides the maps. → whether a map was rewritten.
+  async function fillKeptMaps(kept, settings, onProgress, { saved, masked, index }) {
     const run = await beginStreamedDepthMaps({ resume: kept })
-    log(
-      `All ${pluralize(kept.length, 'depth map')} kept; only their filled surfaces are ` +
-        `${fillApplies(settings) ? 'made' : 'removed'}`,
-      'info',
-      'Dense',
-    )
-    await fillSavedDepthMaps(run, settings, onProgress, masked)
-    await run.commit(settings, index)
+    let done = false
+    try {
+      // Before the first map is rewritten: no run takes the old word for what they hold.
+      await run.saveOrMove(() => opfs.commitDepthIndex(run.projectId, { ...saved, maps: kept, fill: 'partial' }))
+      const { complete, changed } = await fillSavedDepthMaps(run, settings, onProgress, masked)
+      if (changed)
+        log(
+          `All ${pluralize(kept.length, 'depth map')} kept; only their filled surfaces were ` +
+            `${fillApplies(settings) ? 'made' : 'removed'}`,
+          'success',
+          'Dense',
+        )
+      await run.commit(settings, { ...index, fill: complete ? fillApplies(settings) : 'partial' })
+      done = true
+      return changed
+    } finally {
+      // A run that stopped or failed leaves the maps as they are on disk, listed again.
+      if (!done) await loadDepthIndexIntoMeta()
+    }
   }
 
   // The cross-view filter over a streamed run's saved maps: the worker reads them on

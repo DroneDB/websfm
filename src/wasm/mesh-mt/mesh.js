@@ -89,13 +89,17 @@ export class PoissonMesher {
      * @param {number} hole_area_ratio
      * @param {number} min_component_share
      * @param {number} median_support
+     * @param {number} near_keep
+     * @param {Float64Array} up
      * @returns {Uint8Array}
      */
-    finish(trim_dist, density_ratio, hole_area_ratio, min_component_share, median_support) {
-        const ret = wasm.poissonmesher_finish(this.__wbg_ptr, trim_dist, density_ratio, hole_area_ratio, min_component_share, median_support);
-        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    finish(trim_dist, density_ratio, hole_area_ratio, min_component_share, median_support, near_keep, up) {
+        const ptr0 = passArrayF64ToWasm0(up, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.poissonmesher_finish(this.__wbg_ptr, trim_dist, density_ratio, hole_area_ratio, min_component_share, median_support, near_keep, ptr0, len0);
+        var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v1;
+        return v2;
     }
     /**
      * Number of multigrid layers to solve (`== max_depth + 1`, or 0 for a degenerate

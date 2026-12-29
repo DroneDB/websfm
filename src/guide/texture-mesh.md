@@ -60,7 +60,7 @@ slightly less direct views; **0** takes the best photo per triangle and scatters
 The finest texel size in photo pixels. **Native photo pixels** keeps all the detail; it
 is lowered automatically when the atlas would exceed **Maximum pages**. The **Draft**,
 **Medium** and **Full** cards set it with the page cap: a quarter of the photo pixels on
-up to 2 pages, half on up to 4, native on up to 8.
+up to 2 pages, half on up to 4, native on up to 16 (8 with a small memory budget, below).
 
 ## Page size
 <!-- param: pageSize default: 4096 -->
@@ -68,10 +68,14 @@ The side of one atlas page. 4096 works everywhere; 8192 holds four times as much
 some programs and older graphics cards can't show it.
 
 ## Maximum pages
-<!-- param: maxPages default: 8 -->
+<!-- param: maxPages default: 16 -->
 The most atlas pages the texture may use; the resolution drops to fit. Raise it for a
-large model at full detail. Each 4096 page needs about 64 MB of graphics memory. When the pages don't fit the memory
-budget, the texture uses fewer and says so before it starts.
+large model at full detail. Each 4096 page needs about 64 MB of graphics memory, in the
+program that shows the model too; lower it for a lighter model, for a phone or a computer
+with little graphics memory. With a memory budget of 5 GB or less, which is the automatic
+budget of a computer with 8 GB, the default is 8 pages. In a workflow, a blank field takes
+this default. When the pages don't fit the memory budget, the texture uses fewer and
+says so before it starts.
 
 ## Level colours
 <!-- param: levelColours default: On -->

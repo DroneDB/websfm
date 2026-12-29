@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import initMesh, { PoissonMesher } from '../../wasm/mesh/mesh.js'
-import { generateMesh, parseMeshBuffer } from './mesh.js'
+import { generateMesh, parseMeshBuffer, prepareMesh } from './mesh.js'
 import { poissonHeapBytes } from './meshHeap.js'
 import { octreeLoad } from './meshMemory.js'
 import {
@@ -11,6 +11,7 @@ import {
   dropSmallPieces,
   planMeshTiles,
   poissonGrid,
+  solveTurns,
   stitchTiles,
   supportMedian,
   tileInput,
@@ -46,7 +47,7 @@ const solve = (input, grid) => {
     ? PoissonMesher.build_on_grid(input.pos, input.nrm, input.wgt ?? new Float32Array(0), DEPTH, 4, grid)
     : PoissonMesher.build(input.pos, input.nrm, new Float32Array(0), DEPTH, 4)
   for (let L = m.num_layers(), i = 0; i < L; i++) m.solve_step()
-  const bytes = m.finish(0, 0.1, 0.05, 0, 0)
+  const bytes = m.finish(0, 0.1, 0.05, 0, 0, 0, new Float64Array(0))
   m.free()
   return parseMeshBuffer(bytes)
 }
@@ -135,6 +136,17 @@ describe('the plan of the tiles', () => {
     }
   })
 
+  it.each([
+    ['one for a solve of the whole cloud', null, 16, 1],
+    ['each after the other where the step holds one beside the input', 9, 4, 9],
+    ['two at a time where it holds two', 9, 7, 5],
+    ['one turn where it holds them all', 9, 40, 1],
+  ])('counts the solves that follow one another: %s', (_name, n, gib, turns) => {
+    const GiB = 2 ** 30
+    const plan = { tiling: n && { tiles: Array(n).fill({}) }, solveBytes: 3 * GiB, heldBytes: GiB }
+    expect(solveTurns(plan, gib * GiB)).toBe(turns)
+  })
+
   it('has no tile narrower than four overlaps, and no plan where the memory asks for one', () => {
     const pos = groundAndBlock(160, 2)
     const spans = ({ tiles }) =>
@@ -161,14 +173,15 @@ describe('the heap of a real solve', () => {
     ['a terrain with specks', specks, 7, 0.1],
     ['a crowded corner', crowded, 7, 0.1],
     ['a surface that nothing trims', few, 5, 0],
-  ])('is what the replay plans for %s, or a little less', async (name, { pos, nrm }, depth, densityRatio) => {
+    ['a crowded corner whose thinly covered ground is kept', crowded, 7, 0.1, 4],
+  ])('is what the replay plans for %s, or a little less', async (name, { pos, nrm }, depth, densityRatio, near = 0) => {
     // A module of its own: a heap keeps its largest size.
     vi.resetModules()
     const fresh = await import('../../wasm/mesh/mesh.js')
     const { memory } = await fresh.default({ module_or_path: wasm })
     const mesher = fresh.PoissonMesher.build(pos, nrm, new Float32Array(pos.length / 3).fill(1), depth, 4)
     while (mesher.solve_step());
-    mesher.finish(0, densityRatio, 0.05, 0.01, 0)
+    mesher.finish(0, densityRatio, 0.05, 0.01, 0, near, Float64Array.of(0, 0, 1))
     const planned = poissonHeapBytes(octreeLoad(pos, poissonGrid(pos, depth), depth), 32, { open: !densityRatio })
     const share = memory.buffer.byteLength / planned
     expect(share).toBeLessThanOrEqual(1)
@@ -223,7 +236,7 @@ describe('tiled Poisson', () => {
     const sub = terrain(3000)
     const m = PoissonMesher.build(sub.pos, sub.nrm, new Float32Array(0), DEPTH, 4)
     for (let L = m.num_layers(), i = 0; i < L; i++) m.solve_step()
-    m.finish(0, 0.1, 0.05, 0, 0)
+    m.finish(0, 0.1, 0.05, 0, 0, 0, new Float64Array(0))
     const st = m.stats()
     m.free()
     const js = supportMedian(sub.pos, null, st[10] * 2 ** TRIM_DENSITY_BACKOFF)
@@ -256,6 +269,8 @@ const poissonFn = ({
   holeAreaRatio,
   minComponentShare,
   medianSupport = 0,
+  nearKeep = 0,
+  up = null,
   grid,
 }) => {
   const w = wgt ?? new Float32Array(0)
@@ -263,7 +278,15 @@ const poissonFn = ({
     ? PoissonMesher.build_on_grid(pos, nrm, w, depth, screening, Float64Array.from(grid))
     : PoissonMesher.build(pos, nrm, w, depth, screening)
   for (let L = m.num_layers(), i = 0; i < L; i++) m.solve_step()
-  const bytes = m.finish(trimDist, densityRatio, holeAreaRatio, minComponentShare, medianSupport)
+  const bytes = m.finish(
+    trimDist,
+    densityRatio,
+    holeAreaRatio,
+    minComponentShare,
+    medianSupport,
+    nearKeep,
+    Float64Array.from(up ?? []),
+  )
   const stats = m.stats()
   m.free()
   return { bytes, stats }
@@ -288,38 +311,48 @@ describe('generateMesh in tiles', () => {
   // refill after the stitch was tried (2026-10-24) and is worse on this scene: the untrimmed
   // tiles disagree more where support is weak (221 open seam edges vs 77), so a hole that
   // crosses a seam reads as open and is not refilled (2 of 3), triangles −0.9 % vs −0.17 %.
-  it('matches the one-piece mesh where holes cross the seams', () => {
-    // A terrain with three holes in the samples, as dense input.
-    let s = 11
-    const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32
-    const pos = [],
-      nrm = []
-    while (pos.length < 3 * 20000) {
-      const x = rnd() * 40,
-        y = rnd() * 30
-      if ((x - 13) ** 2 + (y - 15) ** 2 < 9 || (x - 27) ** 2 + (y - 9) ** 2 < 6 || (x - 20) ** 2 + (y - 22) ** 2 < 8)
-        continue
-      const gx = (2 / 6) * Math.cos(x / 6) * Math.cos(y / 8),
-        gy = (-2 / 8) * Math.sin(x / 6) * Math.sin(y / 8)
-      const m = Math.hypot(gx, gy, 1)
-      pos.push(x, y, 2 * Math.sin(x / 6) * Math.cos(y / 8))
-      nrm.push(-gx / m, -gy / m, 1 / m)
-    }
-    const dense = { count: pos.length / 3, pos: Float32Array.from(pos), nrm: Float32Array.from(nrm) }
-    const base = { depth: 7, colorize: false }
-    const whole = generateMesh(dense, poissonFn, { ...base, tiles: 'off' })
-    const tiled = generateMesh(dense, poissonFn, {
-      ...base,
-      oneSolveBytes: 1,
-      tileHeapBytes: 60e6,
-      tileMinCoreOverlaps: 1,
-    })
-    const [o1, o2] = [openEdges(whole.idx), openEdges(tiled.idx)]
-    expect(tiled.summary.tiles.count).toBeGreaterThanOrEqual(4)
-    expect(tiled.summary.stats.holesFilled).toBe(whole.summary.stats.holesFilled)
-    expect(Math.abs(tiled.count - whole.count) / whole.count).toBeLessThan(0.01)
-    // Open edges: the surface's own borders (the holes, the scene's edge) in both; the
-    // tiles add some where a hole crosses a seam (measured 774 vs 692, 4 tiles).
-    expect(o2 - o1).toBeLessThan(0.15 * o1)
-  })
+  // Auto with a vertical also keeps thinly covered ground near its points, which closes
+  // these holes: a tile sees the points that far past its core, so both tell the same.
+  it.each([
+    ['a depth set by hand', { depth: 7 }],
+    ['Auto with a vertical', { planDepth: 7, up: [0, 0, 1] }],
+  ])(
+    'matches the one-piece mesh where holes cross the seams, at %s',
+    (_name, settings) => {
+      // A terrain with three holes in the samples, as dense input.
+      let s = 11
+      const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32
+      const pos = [],
+        nrm = []
+      while (pos.length < 3 * 20000) {
+        const x = rnd() * 40,
+          y = rnd() * 30
+        if ((x - 13) ** 2 + (y - 15) ** 2 < 9 || (x - 27) ** 2 + (y - 9) ** 2 < 6 || (x - 20) ** 2 + (y - 22) ** 2 < 8)
+          continue
+        const gx = (2 / 6) * Math.cos(x / 6) * Math.cos(y / 8),
+          gy = (-2 / 8) * Math.sin(x / 6) * Math.sin(y / 8)
+        const m = Math.hypot(gx, gy, 1)
+        pos.push(x, y, 2 * Math.sin(x / 6) * Math.cos(y / 8))
+        nrm.push(-gx / m, -gy / m, 1 / m)
+      }
+      const dense = { count: pos.length / 3, pos: Float32Array.from(pos), nrm: Float32Array.from(nrm) }
+      const base = { ...settings, colorize: false }
+      const tiles = { oneSolveBytes: 1, tileHeapBytes: 100e6, tileMinCoreOverlaps: 1 }
+      // The outline of the kept ground is the same in two tiles where each sees the points
+      // twice its closing (12 leaves) past its core, and a cell of it.
+      expect(prepareMesh(dense, { ...base, ...tiles }).tiling.overlap).toBeGreaterThanOrEqual(settings.up ? 26 : 12)
+      const whole = generateMesh(dense, poissonFn, { ...base, tiles: 'off' })
+      const tiled = generateMesh(dense, poissonFn, { ...base, ...tiles })
+      const [o1, o2] = [openEdges(whole.idx), openEdges(tiled.idx)]
+      expect(tiled.summary.tiles.count).toBeGreaterThanOrEqual(4)
+      expect(tiled.summary.stats.holesFilled).toBe(whole.summary.stats.holesFilled)
+      expect(Math.abs(tiled.count - whole.count) / whole.count).toBeLessThan(0.01)
+      // Open edges: the surface's own borders (the holes, the scene's edge) in both; the
+      // tiles add some where a hole crosses a seam (measured 774 vs 692, 4 tiles).
+      expect(o2 - o1).toBeLessThan(0.15 * o1)
+      // Tiles that overlap by twice the outline's closing are each most of this small scene:
+      // five solves of it, which pass the default limit beside the other test files.
+    },
+    300_000,
+  )
 })

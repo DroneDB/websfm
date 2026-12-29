@@ -10,7 +10,7 @@
 import { ref, computed, toRaw } from 'vue'
 import { normalizeRegion, regionStatus, regionMask, regionCopy, polygonHeights } from '../../core/products/region.js'
 import { flightArea, suggestsArea } from '../../core/products/flightArea.js'
-import { sceneUp } from '../../core/products/projection.js'
+import { sceneUp, sceneUpFromCameras } from '../../core/products/projection.js'
 import { selectPoints } from '../../core/products/cloudEdit.js'
 import { normalizeOrientation, orientationStatus, orientationBasis } from '../../core/products/orientation.js'
 import { editCommand } from '../../core/help/consoleEdits.js'
@@ -77,6 +77,14 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref, scen
   function modelUp() {
     const c = mainSparseCloud.value
     return statedUp() ?? (c ? sceneUp(toRaw(c.cameras).values(), toRaw(c.points)).up : null)
+  }
+  // The vertical where something states it or the cameras show it, else null: never the
+  // guesses sceneUp falls back to (the cloud's thinnest axis, z), for a step that drops
+  // surface by the way it faces.
+  function surveyUp() {
+    const c = mainSparseCloud.value
+    const stated = statedUp()
+    return stated ?? (c ? sceneUpFromCameras([...toRaw(c.cameras).values()], toRaw(c.points)).up : null)
   }
   // The flight's area (core/products/flightArea.js). It takes a fifth of a second for two
   // thousand photos, so it is kept per model and stated vertical.
@@ -266,6 +274,7 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref, scen
     areaSuggestion,
     flightOutline,
     modelUp,
+    surveyUp,
     clipToRegion,
     withRegion,
     orientation,

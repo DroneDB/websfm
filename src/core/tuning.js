@@ -1402,14 +1402,36 @@ export const DENSE_TUNING = {
   // measured on; the side doubles while a measurement takes less than a second, up to the
   // whole map. Larger skips the quickest steps; smaller only adds some.
   //
-  // core/dense/depthDecision.js depthCrops.
+  // core/dense/depthDecision.js depthCrops, core/rateProbe.js timeSizes.
   depthMeasurePx: 128,
   // The geometric pass of the Full method, as a share of the time of the first pass, for
-  // the estimate of a run's time.
+  // the estimate of a run's time, until a run on this computer has made both passes.
   //
   // core/dense/depthDecision.js. Matching on an NVIDIA Blackwell, 225 and 243 photos: 0.27
   // to 0.31 of the first pass (2026-12-28).
   geomPassShare: 0.3,
+  // A measured share of the geometric pass outside these is that of a run that something else
+  // held up: it is neither kept nor used. Most runs measure 0.2 to 0.6.
+  //
+  // core/dense/depthDecision.js plausibleGeomShare.
+  geomShareRange: [0.1, 1],
+  // A wait between two depth maps of a run that is this many times the usual one is no work on
+  // a map (the computer slept, or a question waited for an answer), and counts as a usual one
+  // in the time left. The longest wait seen between maps of an undisturbed run is 6 times the
+  // usual one; a smaller value leaves out dear maps.
+  //
+  // core/dense/depthDecision.js createDepthPace.
+  depthAwayFactor: 10,
+  // The matching's part of a depth run's progress bar until the first map has measured it; the
+  // cross-view filter has the rest.
+  //
+  // workers/ops/dense.js, stores/reconstruction/depthRun.js.
+  depthLoopShareAtStart: 0.85,
+  // The fill of clipped surfaces' part of a depth run's progress bar, at its end, after the
+  // matching and the filter. It took 3 to 4% of a run where it was timed.
+  //
+  // stores/reconstruction/depthRun.js.
+  depthFillShare: 0.05,
   // A Full run on the GPU expected to take longer than this (s) says so before it starts,
   // with how to choose Fast.
   depthLongRunS: 1800,
@@ -1781,6 +1803,41 @@ export const MESH_TUNING = {
   // products/mesh.js autoMeshDepth.
   autoDepthRange: [6, 11],
   autoDepthFallback: 8,
+  // Auto solves the surface as fine as the leaf size asks, up to this many predicted
+  // triangles (or the triangle limit, where that is larger), and then simplifies it to the
+  // limit.
+  //
+  // products/mesh.js autoSolveDepth. A fine surface simplified keeps the accuracy of the
+  // fine solve; a surface solved coarse to the same triangle count is several times farther
+  // from the true one.
+  solveMaxTriangles: 4_000_000,
+  // Solved triangles a filled leaf makes, to hold that cap where a cloud fills far more
+  // leaves than its area says (a noisy object's).
+  //
+  // products/mesh.js prepareMesh: 2.0 to 2.4 on aerial blocks, 3.3 on an object in a noisy
+  // setting.
+  trianglesPerSample: 2.4,
+  // No solve takes a heap larger than this: it is tiled. A tab holds the cloud and the page
+  // beside the heap, and one has crashed beside a solve of 15.5 GiB.
+  largestSolveBytes: 12 * 2 ** 30,
+  // The most solves that may follow one another for that fine solve: where the memory budget
+  // asks for more, Auto solves at twice the leaf.
+  //
+  // meshTiles.js solveTurns. A fine solve of an aerial block of about 80 photos is 9 tiles,
+  // one at a time in a memory budget of 4 GB: minutes more, and worth it.
+  maxSolveTurns: 16,
+  // A vertex with no dense point within a merge cell takes its colour from a grid of one
+  // leaf, at least this many point spacings wide: a surface the cameras did not see is
+  // far from every point, however fine its leaves are.
+  colorFallbackSpacings: 16,
+  // Auto's trim keeps surface that faces up and has its support too low, where it lies
+  // within the outline of the points seen from above and a point that faces the same way is
+  // within this many leaves of it: the ground at the edges of a flight, which few photos
+  // see. Tiles overlap by twice this then, so that they agree at their seams. At most
+  // tileOverlapCells.
+  //
+  // products/mesh.js prepareMesh, crates/mesh lib.rs near_keep.
+  trimKeepLeaves: 12,
   // Triangles per covered leaf in predictMeshTriangles, fitted on six meshes (aerial
   // blocks, subsets, a close-range object): the prediction is 0.9–1.4× the real count.
   trianglesPerLeaf: 1.6,
@@ -1789,6 +1846,8 @@ export const MESH_TUNING = {
   //
   // An 11 M triangle mesh outgrew the 32 GB a tab had after its solve (2026-11-09).
   warnTriangles: 4_000_000,
+  // A solve that predicts more triangles than this is one of minutes, and the dialog says so.
+  longSolveTriangles: 1_000_000,
   colorSearchRadius: 1, // vertex-colour transfer: search ±N voxel cells (3³ nhood)
   // Tiled meshing (Tiles: Auto): a scene whose solve would pass what one solve holds is
   // solved in tiles of at most tileHeapBytes each, with at least tileOverlapCells leaves
@@ -1995,6 +2054,14 @@ export const PHOTO_GRID_TUNING = {
 }
 
 export const TEXTURE_TUNING = {
+  // With a memory budget of the tab of at most this, the default page cap is
+  // `smallBudgetPages`: a viewer holds every page in graphics memory, about 85 MB each with
+  // its mipmaps. The automatic budget of a computer with 8 GB, and of a browser that does
+  // not say what it has, is this.
+  //
+  // core/runSettings.js defaultTexturePages.
+  smallBudgetBytes: 5 * 2 ** 30,
+  smallBudgetPages: 8,
   // Visibility z-buffer: the mesh is rasterised per view onto a grid of at most this
   // many pixels on the long side. Visibility needs occlusion, not texel detail.
   bufferSide: 1536,
@@ -2106,8 +2173,15 @@ export const MEMORY_TUNING = {
 // Which processor a step runs on: the GPU or the CPU (core/computeDecision.js).
 export const COMPUTE_TUNING = {
   // How long one measurement of a processor's speed may take (seconds). A processor that
-  // does not finish its unit in it is not chosen where the other one finishes.
+  // does not finish its unit in it is not chosen where the other one finishes; on the depth
+  // maps, where the other one is also faster than what the first did not reach.
   measureLimitS: 10,
+  // How long the first, untimed call of a depth-map measurement may take (seconds). It starts
+  // the program on the processor, which takes seconds on a slow computer and which the run
+  // pays anyway; a call that passes this is taken to hang, and gives no speed.
+  //
+  // core/rateProbe.js timeSizes.
+  measureFirstCallS: 60,
   // A measured speed is used again for work up to this many times larger or smaller than
   // the work it was measured on, with the same number of workers. Beyond that the new size
   // is measured too, which costs a few seconds; a larger value measures less often. The mesh

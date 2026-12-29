@@ -76,14 +76,14 @@ describe('depthMapOnBackend after a GPU error', () => {
     expect(bk.backend).toBeUndefined()
   })
 
-  it('times the first map of a pass that starts on the CPU after the GPU was left, and only that one', async () => {
-    const timed = async (leftGpu) => {
-      const rates = []
+  it('tells the page each map of a pass that starts on the CPU after the GPU was left', async () => {
+    const told = async (leftGpu) => {
+      const maps = []
       const bk = await chooseDepthBackend({ useGpu: false }, () => {}, leftGpu)
-      await runMaps(['a', 'b'], bk, (ev) => ev === 'cpuRate' && rates.push(ev))
-      return rates.length
+      await runMaps(['a', 'b'], bk, (ev) => ev === 'cpuMap' && maps.push(ev))
+      return maps.length
     }
-    expect([await timed('device-lost'), await timed(null)]).toEqual([1, 0])
+    expect([await told('device-lost'), await told(null)]).toEqual([2, 0])
   })
 
   it('keeps the rest on the CPU after two maps in a row fail on the GPU', async () => {

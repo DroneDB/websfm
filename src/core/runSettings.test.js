@@ -7,7 +7,7 @@ import {
   meshRunSettings,
   textureRunSettings,
 } from './runSettings.js'
-import { resolveWorkflowSettings } from './workflow.js'
+import { createWorkflowBlock, resolveWorkflowSettings } from './workflow.js'
 import {
   DEPTHMAP_DEFAULTS,
   DENSE_FUSE_DEFAULTS,
@@ -39,6 +39,28 @@ describe('a workflow block runs as its dialog would', () => {
 
   it.each(['dense', 'gen-dem', 'gen-ortho', 'gen-mesh'])('%s keeps Replace the main product', (type) => {
     expect(resolveWorkflowSettings(type, { replaceMain: true }, runtime).replaceMain).toBe(true)
+  })
+})
+
+describe('the atlas pages where none are chosen', () => {
+  const GiB = 2 ** 30
+  const total = (gib) => ({ memBudgetBytes: gib * GiB, ramBudgetBytes: gib * GiB, memCapacityBytes: gib * GiB })
+  // A budget kept from before it was the tab's total: the working memory of one step.
+  const working = (gib) => ({ memBudgetBytes: gib * GiB, ramBudgetBytes: gib * GiB })
+  const block = createWorkflowBlock('texture-mesh').settings
+
+  it.each([
+    ['8 with the automatic budget of a computer with 8 GB', total(5), 8],
+    ['16 with more', total(10), 16],
+    ['8 with the working memory of such a total', working(2), 8],
+    ['16 with the working memory of a larger one', working(4), 16],
+  ])('are %s, in the dialog’s run, Build Mesh and a workflow block alike', (_name, budget, pages) => {
+    expect(textureRunSettings({}, budget).maxPages).toBe(pages)
+    expect(meshRunSettings({ texture: true }, budget).texture.maxPages).toBe(pages)
+    expect(resolveWorkflowSettings('texture-mesh', block, budget).maxPages).toBe(pages)
+    // A choice of the user's stays, the other card's number too.
+    expect(textureRunSettings({ maxPages: 24 - pages }, budget).maxPages).toBe(24 - pages)
+    expect(resolveWorkflowSettings('texture-mesh', { ...block, maxPages: 16 }, budget).maxPages).toBe(16)
   })
 })
 

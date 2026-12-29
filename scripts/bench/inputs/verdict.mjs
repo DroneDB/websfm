@@ -31,3 +31,20 @@ export function verdictOf(manifest, result) {
     ...(s.demSource ? { demSource: s.demSource } : {}),
   }
 }
+
+/**
+ * What a command says at its end of all its checks, and whether they hold. A set whose DEM is
+ * gridded from memory is no failure: whether a DEM took the path of the complete run is part of
+ * its own verdict. That no set took the other one, for large clouds, is only said.
+ * @param {{ stage: string, ok: boolean, demSource?: string | null }[]} checks
+ * @param {string[]} unchecked the sets of which nothing was checked
+ */
+export function summaryOf(checks, unchecked = []) {
+  const held = checks.filter((c) => c.ok).length
+  const lines = [`${held} of ${checks.length} inputs hold`]
+  const dems = checks.filter((c) => c.stage === 'dem' && c.ok)
+  if (dems.length && !dems.some((c) => c.demSource === 'octree'))
+    lines.push('no set read its DEM from the octree: that path was not run')
+  if (unchecked.length) lines.push(`nothing was checked of ${unchecked.join(', ')}`)
+  return { ok: held === checks.length && !unchecked.length, lines }
+}

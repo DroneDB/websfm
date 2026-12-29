@@ -161,7 +161,7 @@ async function run(fail, extra = {}, input = {}) {
       if (ev === 'log' || ev === 'fallback') log.push(a)
       if (ev === 'fallback') fallbacks.push(a)
       if (ev === 'map') made.push(a.gpu)
-      if (['leftGpu', 'cpuRate', 'gpuBack', 'gpuLoss'].includes(ev)) events.push([ev, a])
+      if (['leftGpu', 'cpuMap', 'gpuBack', 'gpuLoss'].includes(ev)) events.push([ev, a])
     },
   })
   return { log, fallbacks, events, made, summary: result.summary, rest: result.rest }
@@ -215,7 +215,7 @@ describe('computeDepthMaps with two maps in flight', () => {
     expect(atTheEnd()).toBe(1)
   })
 
-  it('leaves a GPU that fails for good once, with the cause, and times the first map on the CPU', async () => {
+  it('leaves a GPU that fails for good once, with the cause, and tells the maps made on the CPU', async () => {
     let calls = 0
     const { events, made, summary } = await run(
       () => {
@@ -226,7 +226,8 @@ describe('computeDepthMaps with two maps in flight', () => {
     // Each map says which processor made it.
     expect(made.filter(Boolean)).toHaveLength(summary.gpuMaps)
     expect(made).toHaveLength(7)
-    expect(events.map(([ev]) => ev)).toEqual(['leftGpu', 'cpuRate'])
+    // Each map made on the CPU, with its units.
+    expect(events.map(([ev]) => ev)).toEqual(['leftGpu', 'cpuMap', 'cpuMap'])
     expect(events[0][1]).toBe('gpu-errors')
     expect(events[1][1]).toBeGreaterThan(0)
     expect(summary.nMaps).toBe(7)

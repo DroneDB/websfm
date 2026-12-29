@@ -52,8 +52,8 @@ export async function gpuIsBack(bk, emit) {
 // and what the run
 // changes: `gpuFallbacks` (times it left the GPU), `left` (why the rest is on the CPU),
 // `gpuMaps` (maps that started on the GPU and left it usable), `byGpu` (maps it computed).
-// `leftGpu`: why an earlier pass of this run left the GPU, or null; the first map here is then
-// timed for the page. `waits`: the run waits for the GPU it left (gpuIsBack).
+// `leftGpu`: why an earlier pass of this run left the GPU, or null; the maps here are then
+// told to the page. `waits`: the run waits for the GPU it left (gpuIsBack).
 export async function chooseDepthBackend(settings, emit, leftGpu = null, waits = false) {
   // `backend = undefined` ⇒ depthMapForImage uses its WASM default.
   const bk = {
@@ -65,7 +65,6 @@ export async function chooseDepthBackend(settings, emit, leftGpu = null, waits =
     byGpu: 0,
     left: leftGpu,
     waits,
-    timed: false,
   }
   if (settings.useGpu) {
     const state = isGpuAvailable() ? await ensureDevice() : null
@@ -177,8 +176,8 @@ function gpuErrorOn(bk, img, err, emit, lossesBefore) {
 // sources' depths). `lost(err)`: the device was lost, true when this map is computed again
 // by what the run has from here (depthVram.js): a new device, within the lower limit of a new
 // plan, which its settings then carry (`gpuPlan`), or the CPU. → { dm, imgMs, gpu } (`gpu`: the GPU computed it); `bk` carries what changed
-// for the next map. The first map that ran wholly on the CPU of a run that left the GPU is
-// timed for the page.
+// for the next map. Each map that ran wholly on the CPU of a run that left the GPU is told to
+// the page with its units, for a run that saves no maps to time itself by.
 export async function depthMapOnBackend(bk, job) {
   const { k, img, ref, sources, sparsePos, settingsFor, logHooks, geomInputs, emit } = job
   const tImg = performance.now()
@@ -254,11 +253,7 @@ export async function depthMapOnBackend(bk, job) {
   if (gpuRan && bk.backend) bk.gpuMaps++
   const gpu = !!gpuRan && !gpuFailed && !!dm
   if (gpu) bk.byGpu = (bk.byGpu ?? 0) + 1
-  if (bk.left && !bk.timed && !gpuRan && dm) {
-    bk.timed = true
-    // Units of depth-map work each second (core/dense/depthDecision.js).
-    const units = ref.width * ref.height * sources.length * (geomInputs ? DENSE_TUNING.geomPassShare : 1)
-    emit('cpuRate', [(1000 * units) / Math.max(imgMs, 1)])
-  }
+  // Units of depth-map work (core/dense/depthDecision.js).
+  if (bk.left && !gpuRan && dm) emit('cpuMap', [ref.width * ref.height * sources.length])
   return { dm, imgMs, gpu }
 }

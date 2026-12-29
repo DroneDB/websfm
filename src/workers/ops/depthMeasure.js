@@ -1,12 +1,13 @@
-// How fast a processor computes depth maps here, for the machine profile: one crop of a
-// photo matched against all its sources as the run would match it, the crop doubling
-// while one takes less than a second (core/rateProbe.js timeGrowing), all within one time limit.
+// How fast a processor computes depth maps here, for the machine profile: a crop of a photo
+// matched against all its sources as the run would match it, the crop doubling while a call is
+// short (core/rateProbe.js timeSizes), within one time limit. A crop's speed serves to choose
+// a processor; a time is told only from that of a whole photo.
 
 import { CPU, GPU } from '../../core/computeDecision.js'
 import { autoBestK, depthMapForImage, depthMapSettings, resolveViewSelection } from '../../core/dense/mvs.js'
 import { cropView, depthCrops } from '../../core/dense/depthDecision.js'
 import { startThreadPool } from '../../core/sfm/reconstruction.js'
-import { timeGrowing, timeUnit } from '../../core/rateProbe.js'
+import { timeSizes } from '../../core/rateProbe.js'
 import { ensureDevice } from '../gpu/device.js'
 import { computeDepthMapGPU, prepareDepthMapGPU } from '../gpu/depthMapGpu.js'
 import { createRasterCache, referenceView, sourceView } from './depthRasters.js'
@@ -15,14 +16,15 @@ import { depthThreads } from './depthBackend.js'
 export function makeDepthMeasureOps({ rasterize }) {
   // `ref` and `sources`: the images as computeDepthMaps takes them; `pos`: the sparse
   // positions of the reference; `settings`: the run's, resolved for the method measured.
-  // → { ms, done, failed, limitMs, units } (timeGrowing's), `units` of the crop it is for.
-  // Reading the photos and compiling the shader or starting the threads, which the run needs
-  // in any case, are not in the limit.
-  async function measureDepthMaps([{ ref, sources, pos, settings, processor, limitMs }]) {
+  // → timeSizes' result, a unit being one working pixel against one source; `samples` as
+  // [{ width, height, ms }]. Reading the photos, compiling the shader or starting the threads,
+  // and the first call, which the run needs in any case, are not in the limit.
+  async function measureDepthMaps([{ ref, sources, pos, settings, processor, limitMs, firstLimitMs }]) {
     const o = depthMapSettings(settings)
     let kernel // undefined: the WASM kernel
     if (processor === GPU) {
-      if (!(await ensureDevice())) return { result: { ms: 0, done: false, failed: 'no adapter', units: 0 } }
+      if (!(await ensureDevice()))
+        return { result: { ms: 0, done: false, failed: 'no adapter', units: 0, samples: [] } }
       await prepareDepthMapGPU()
       kernel = computeDepthMapGPU
     } else if (processor === CPU && depthThreads(settings)) await startThreadPool(depthThreads(settings))
@@ -56,19 +58,19 @@ export function makeDepthMeasureOps({ rasterize }) {
     // A kernel call cannot be stopped: the limit is checked between the levels and the tiles.
     const unit = (rect) => (check) =>
       depthMapForImage(cropView(view, rect), srcs, pos, { ...mapSettings, depthRange }, kernel, { onProgress: check })
-    const { size, ...timed } = await timeCrops(unit, crops, limitMs, !!kernel)
-    const units = (size.x1 - size.x0) * (size.y1 - size.y0) * srcs.length
-    return { result: { ...timed, units } }
-  }
-
-  // `warmUp`: the GPU's first call sizes its command bands, which later ones do not pay. It
-  // is the measurement itself where it took so long that a second call may not fit; its
-  // failure is the timed call's to tell.
-  async function timeCrops(unit, crops, limitMs, warmUp) {
-    if (!warmUp) return timeGrowing(unit, crops, { limitMs })
-    const first = await timeUnit(unit(crops[0]), { limitMs })
-    if (first.failed == null && first.ms > limitMs / 2) return { ...first, size: crops[0], limitMs }
-    return timeGrowing(unit, crops, { limitMs: Math.max(1, limitMs - first.ms) })
+    const sizes = crops.map((rect) => {
+      const size = { width: rect.x1 - rect.x0, height: rect.y1 - rect.y0, rect }
+      return { size, units: size.width * size.height * srcs.length }
+    })
+    // A GPU call that is waited on can be given up; one on the processor runs to its end.
+    const { samples, ...timed } = await timeSizes(({ rect }) => unit(rect), sizes, {
+      limitMs,
+      firstLimitMs,
+      canCut: processor === GPU,
+    })
+    return {
+      result: { ...timed, samples: samples.map(({ size: { width, height }, ms }) => ({ width, height, ms })) },
+    }
   }
 
   return { measureDepthMaps }

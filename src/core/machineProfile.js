@@ -3,17 +3,24 @@
 // stores/stepDecision.js keeps it. It identifies a computer, so it is never sent anywhere.
 //
 //   { key, measuredAt, gpu: { usableVramBytes, uploadBps, readbackBps, maxBufferBytes },
-//     rates: { <step>: { gpu, cpu, atMost?: { gpu, cpu },
+//     rates: { <step>: { gpu, cpu, atMost?: { gpu, cpu }, crop?: { gpu, cpu },
 //                        workers?, unitCost?: { gpu, cpu }, others?: [entry, …] } },
-//     chosen?: { <adapter>: { <step>: [{ backend, unitCost? }, …] } } }
+//     chosen?: { <adapter>: { <step>: [{ backend, unitCost? }, …] } },
+//     geomShare?: { gpu, cpu } }
+//
+// `geomShare`: what the geometric pass of the depth maps took of the first pass's time in the
+// last run that made both on one processor.
 //
 // A rate is in units each second, with the threads the step really uses; null for a
 // processor that did not finish its unit in the time limit, and then `atMost` holds the
-// rate it stayed under. `workers` and `unitCost` say what it was measured with: how many
+// rate it stayed under. The depth maps tell no time from such a limit: their entry has `late`
+// ({ gpu, cpu }) in place of `atMost`, and `crop` marks a rate measured on a part of a map,
+// which no time is told from either (rateProbe.js rateEntry). `workers` and `unitCost` say what it was measured with: how many
 // workers, and what one unit costs each processor, in numbers that only compare with those
 // of other work of the step. An entry holds for work near that (workDistance); `others` are
 // the entries of other work, the newest first, so that projects of two sizes in turn are
-// each measured once. `failed` ({ gpu }: the cause) is only in what a session remembers.
+// each measured once. `late` and `failed` ({ gpu }: the cause) are only in what a session
+// remembers.
 // `chosen`, for a step whose work keeps its processor (computeDecision.js `keepsChoice`): what
 // each work last ran on, the newest first. It outlives the rates, which go with the build of
 // the engine and the browser, and a change of the adapter, so that a new measurement is
@@ -36,6 +43,7 @@ const isEntry = (e) =>
   isRate(e.gpu) &&
   isRate(e.cpu) &&
   isPair(e.atMost) &&
+  (e.crop === undefined || isObject(e.crop)) &&
   isCount(e.workers) &&
   isPair(e.unitCost) &&
   (e.others === undefined || (Array.isArray(e.others) && e.others.every(isEntry)))
@@ -48,6 +56,7 @@ const isProfile = (p) =>
   typeof p.key === 'string' &&
   isObject(p.rates) &&
   Object.values(p.rates).every(isEntry) &&
+  isPair(p.geomShare) &&
   (p.chosen === undefined ||
     (isObject(p.chosen) && Object.values(p.chosen).every((of) => isObject(of) && Object.values(of).every(isChosen))))
 
@@ -104,6 +113,13 @@ export function readProfile(text, key) {
 export function withGpu(profile, key, gpu, measuredAt) {
   const kept = profile?.key === key ? profile : null
   return { ...kept, key, measuredAt, gpu, rates: kept?.rates ?? {} }
+}
+
+/** `profile` (or a new one for `key`) with the share of the geometric pass measured on `side`
+ *  ('gpu' or 'cpu'). */
+export function withGeomShare(profile, key, side, share) {
+  const kept = profile?.key === key ? profile : null
+  return { ...kept, key, rates: kept?.rates ?? {}, geomShare: { ...kept?.geomShare, [side]: share } }
 }
 
 /**

@@ -103,7 +103,7 @@ describe('usePresetSettings', () => {
     expect(p.settings.value).toEqual({
       ...MESH_DEFAULTS,
       depth: 0,
-      leafSpacings: 4,
+      leafSpacings: 2,
       maxTriangles: 4_000_000,
       trim: 'off',
       fillHoles: false,

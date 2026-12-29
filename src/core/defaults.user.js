@@ -670,11 +670,12 @@ export const VIDEO_IMPORT_DEFAULTS = {
 // samples. `distanceTrim` is the older proximity trim (× the input sample spacing;
 // 0 = off), kept as an advanced option.
 export const MESH_DEFAULTS = {
-  // Octree depth (detail vs time and memory); 0 = Auto (products/mesh.js autoMeshDepth):
-  // leaves of about `leafSpacings` point spacings, lowered until the mesh has at most
-  // about `maxTriangles`. A depth set by hand is still lowered when the cloud can't use it.
+  // Octree depth (detail vs time and memory); 0 = Auto (products/mesh.js autoSolveDepth):
+  // the surface is solved at leaves of about `leafSpacings` point spacings and then
+  // simplified to at most `maxTriangles`. A depth set by hand is the mesh as solved, not
+  // simplified; it is still lowered when the cloud can't use it.
   depth: 0,
-  leafSpacings: 8,
+  leafSpacings: 2,
   maxTriangles: 1_000_000,
   screening: 4, // Poisson point-fitting weight; 0 disables screening
   trim: 'gentle', // 'off' | 'gentle' | 'strong' — support-density trim (MESH_TUNING.trimRatio)
@@ -693,14 +694,13 @@ export const MESH_DEFAULTS = {
   // in place of the main one (true). Off, so a rebuild never loses a result by default.
   replaceMain: false,
 }
-// Mesh quality presets (deltas; medium ≡ defaults): how fine Auto goes and the mesh size
-// it stops at. Each also puts the depth back on Auto. On a 347-photo aerial block they
-// give depth 8 / 9 / 10 (≈ 0.15 / 0.65 / 2.8 M triangles, the tab at 8 / 10 / 19 GB);
-// a small block's cloud stops them sooner (CHANGELOG ▸ Mesh size follows the block).
+// Mesh quality presets (deltas; medium ≡ defaults): the size of the mesh. All solve the
+// surface at the same leaf, so a smaller one is the same surface in fewer triangles. Each
+// also puts the depth back on Auto.
 export const MESH_PRESETS = {
-  low: { depth: 0, leafSpacings: 16, maxTriangles: 250_000 },
+  low: { depth: 0, leafSpacings: 2, maxTriangles: 350_000 },
   medium: {},
-  high: { depth: 0, leafSpacings: 4, maxTriangles: 4_000_000 },
+  high: { depth: 0, leafSpacings: 2, maxTriangles: 4_000_000 },
 }
 export const MESH_PRESET_META = ['low', 'medium', 'high'].map((id) => ({
   id,
@@ -714,7 +714,11 @@ export const MESH_PRESET_META = ['low', 'medium', 'high'].map((id) => ({
 // selection: higher means fewer, larger charts from slightly worse views.
 export const TEXTURE_DEFAULTS = {
   pageSize: 4096, // atlas page side in texels
-  maxPages: 8, // page cap; the texel scale drops until the atlas fits
+  // Page cap; the texel scale drops until the atlas fits, and the memory budget can lower it.
+  //
+  // At 8 a block of 76 photos had texels of 1.57 photo pixels and lost detail; 16 keeps
+  // almost all of what native pixels give. A page is 64 MiB of graphics memory in a viewer.
+  maxPages: 16,
   maxScale: 1, // finest texel scale relative to the photos' native pixels
   smoothness: 0.5, // view-selection seam penalty per cut edge
   levelColours: true, // per-image exposure/white-balance gains before the bake
@@ -726,7 +730,7 @@ export const TEXTURE_DEFAULTS = {
   photoConsistency: false,
 }
 // Texture quality cards: the finest texel scale and the page cap (deltas; high ≡ the
-// defaults, native photo pixels on up to 8 pages).
+// defaults, native photo pixels on up to 16 pages).
 export const TEXTURE_PRESETS = {
   low: { maxScale: 0.25, maxPages: 2 },
   medium: { maxScale: 0.5, maxPages: 4 },
@@ -735,7 +739,8 @@ export const TEXTURE_PRESETS = {
 export const TEXTURE_PRESET_META = ['low', 'medium', 'high'].map((id) => ({
   id,
   label: msg(`textureMesh.preset.${id}.label`),
-  blurb: msg(`textureMesh.preset.${id}.blurb`),
+  // Full's pages follow the memory budget in the dialog (core/runSettings.js).
+  blurb: msg(`textureMesh.preset.${id}.blurb`, { pages: TEXTURE_DEFAULTS.maxPages }),
 }))
 
 // Cloud editing (core/products/cloudEdit.js). Mirrored by FilterCloudModal.vue /

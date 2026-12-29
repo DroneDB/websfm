@@ -281,7 +281,7 @@ export default {
     seamline: 'Seamlines',
     seamBlend: 'Seam blending',
     depth: 'Octree depth (0 = auto)',
-    maxTriangles: 'Triangle limit (auto depth)',
+    maxTriangles: 'Triangle limit (when depth is 0)',
     trim: 'Surface trimming',
     fillHoles: 'Fill small holes',
     removeFloaters: 'Remove floating pieces',

@@ -26,7 +26,7 @@ describe('textureEffects', () => {
       /seam penalty of 0 \(every triangle on its own\); triangles no photo sees are left out\.$/,
     )
     expect(e.atlas).toBe(
-      'Cut out at the photos’ native resolution onto pages of 4,096 × 4,096 px, at most 8 pages; when they do ' +
+      'Cut out at the photos’ native resolution onto pages of 4,096 × 4,096 px, at most 16 pages; when they do ' +
         'not fit, the resolution is lowered until they do.',
     )
     expect(textureEffects({ ...TEXTURE_DEFAULTS, maxScale: 0.25, maxPages: 1 }, project).atlas).toMatch(
@@ -42,7 +42,7 @@ describe('textureEffects', () => {
     expect(textureShorts(TEXTURE_DEFAULTS, project)).toEqual({
       visibility: '42 photos · masks',
       selection: 'seam penalty 0.5',
-      atlas: 'native res · ≤ 8 pages',
+      atlas: 'native res · ≤ 16 pages',
       colour: 'levelled',
     })
     const s = textureShorts({ ...TEXTURE_DEFAULTS, maxScale: 0.5, maxPages: 1, levelColours: false }, { cameras: 0 })

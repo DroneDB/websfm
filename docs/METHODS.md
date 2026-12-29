@@ -2025,12 +2025,35 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
 ### 7.2 Method: Fast and Full
 
 `method`, default **auto**: Full on the GPU, Fast on the CPU (`computeDecision.js`
-`chooseDepthMethod`). The speed of a processor is measured on a crop of a photo with all
+`chooseDepthMethod`). The speed of a processor is measured on crops of a photo with all
 its sources (`workers/ops/depthMeasure.js`), so that Auto takes Fast on the CPU where the
 CPU would also beat the GPU with Full; so it does where the GPU's memory takes the maps in no
-tile (`core/vramPlan.js` `planDepthVram`). The crop starts at 128 px and doubles, over the
-depth range of the photo, and one time limit holds for all of it: a processor that passes
-it has only a bound for its speed.
+tile (`core/vramPlan.js` `planDepthVram`).
+The crop starts at 128 px and doubles, over the depth range of the photo, while a call takes
+under a second (`core/rateProbe.js` `timeSizes`), within one time limit. A first call, which
+starts the program on the processor, is made before and not timed; one that does not end in
+`measureFirstCallS` is taken to hang, and after any GPU call that did not end the run gets a
+fresh worker. A call on the CPU cannot be ended: a first one over the limit is not followed by
+another. No call is started that would not fit the limit if its
+time grew with its pixels. The last call's speed, with all that the call costs, serves to
+choose the processor. It tells no time: on slow computers a small crop was several times
+slower for each pixel than a whole map. A time is told before the run only where a whole
+photo was timed, which a fast processor gets to (one more call where it takes under 2 s).
+
+A processor whose call did not end has no speed. A GPU without one keeps the maps unless the
+CPU is faster than what the GPU did not reach. Where no time is told, a notice says so, and
+for Full how to choose Fast.
+
+During the run the time left comes from all the maps made (`core/dense/depthDecision.js`
+`createDepthPace`), counted anew for each pass and processor: maps of one size can differ in
+cost by the pixels that find support, so a few of them say little, and nothing is told before
+four are timed. A wait many times the usual one (`depthAwayFactor`: the computer slept) counts
+as a usual one. The geometric pass is
+counted as a share of the first (`geomPassShare`), or as it went in the last run on this
+processor that made both, where that share can be one (`geomShareRange`). The log tells the time
+now and then, and a notice once where a
+Full run on the GPU turns out to take long.
+
 **Fast** is best-K view selection in one pass. **Full** is ACMH view selection, then a
 planar-prior pass, then a geometric-consistency pass; each step raises the dense cloud's
 accuracy and completeness, for ~2–3× Fast's depth time on the GPU. ACMH on the CPU is two orders of
@@ -2652,6 +2675,18 @@ cleanup below is part of the method.
   wide; a triangle whose mean vertex support is below a fraction of the *median sample's*
   support is removed (`trim`: gentle 0.1, strong 0.3), a ratio that means the same at any
   scale. Extraction is bounded to non-zero support, so the hull is never generated.
+- **Thinly covered ground**: the support lattice shrinks with the leaf, so at a fine leaf
+  the trim removes ground that few photos see, as at the edges of a flight. Where the
+  project is aerial and states its vertical (georeference or orientation) or its cameras show
+  one (never the guess from the cloud's shape),
+  the trim is gentle and the depth is Auto, a removed triangle is kept when it faces up (within 60°), each of
+  its corners has a sample within 12 leaves that faces the same way, and its centroid lies
+  in the outline of the samples seen from above: the cells of 2 leaves that hold one, closed
+  (dilated and eroded) by 12 leaves. The outline keeps out the apron the solve continues past
+  the last sample; the skirts of walls face sideways and go. Where this is on, tiles overlap by
+  26 leaves (twice the closing and a cell of the outline, whose cells lie on multiples of their
+  size), so that two tiles find the same outline where they meet. Object captures, imported
+  clouds and a depth set by hand are trimmed as before.
 - **Hole refill** (`fillHoles`): a trimmed region that is closed (no open edge) and no
   larger than 5 % of the kept piece it borders is a hole the solve legitimately bridged,
   and is added back (cf. PoissonRecon's `--aRatio`). It is compared with the bordering
@@ -2662,7 +2697,8 @@ cleanup below is part of the method.
   a 20-point speck into a ball of comparable area to real surface.
 - **Distance trim** (`distanceTrim`, off): culls triangles farther than `distanceTrim ×`
   the sample spacing from the input: extrapolated sheets, not a speck's shell.
-- **Colour**: from the nearest dense-cloud voxel, then a leaf-sized grid, else gray.
+- **Colour**: from the nearest dense-cloud voxel, then a grid of one leaf, at least 16
+  point spacings wide, else gray.
 - **Memory of a solve** (`core/products/meshMemory.js`, `meshHeap.js`): the peak heap follows
   the octree, not the samples, so the nodes of every level and the entries of its matrix (a
   row of up to 125 neighbours per node) are counted exactly from the samples' cells before
@@ -2672,12 +2708,16 @@ cleanup below is part of the method.
   the solver allocates in several arrangements of the small blocks and takes the largest
   heap. Without the support trim the surface goes on to the edge of the octree, at most about
   400·4^d cells, whose tables can take more than the matrix. How far shows only when it is
-  taken out, so where the step has room for all that the Memory64 heap can grow to, a solve
-  that fits without that surface is tried, and planned by the most it can take if it stops. The
+  taken out, so such a solve is planned by that most: in tiles, or at a lower depth. The
   32-bit build solves what surely fits its 4 GiB (and 2²⁷ entries), the Memory64 build the
   rest.
+- **Memory of what follows the solves** (`finishBytes`, `meshMemory.js`): joining the tiles,
+  closing their seams, simplifying and colouring take about 180 B per solved triangle and 420 B
+  per triangle of the mesh (measured: 1.4 GiB for 2.9 M solved triangles kept as 2.9 M). The
+  step holds that beside the input after the solver workers are ended; where it does not at the
+  depth asked, the surface is solved at a lower depth, said before the start.
 - **Tiles** (`tiles: auto`, `core/products/meshTiles.js`): a scene whose solve takes more than
-  16 GiB (4 GiB without Memory64), or more than the memory budget has free beside the open
+  12 GiB (4 GiB without Memory64), or more than the memory budget has free beside the open
   project, is solved in tiles on a 2-D grid over its two longest axes, each planned to at most
   3 GiB with at least 12 leaves of overlap (the trim's support cell is 4 leaves and reaches 2
   cells, plus a cell of rounding). The nodes and entries of each tile are counted too. A tile
@@ -2686,24 +2726,50 @@ cleanup below is part of the method.
   tile is solved on the scene's own leaf grid (`build_on_grid`), so neighbouring tiles put
   vertices on the same lattice edges; a tile keeps the triangles whose centroid's cell is in
   its core, and seam vertices are welded by lattice edge. Tiles trim against the scene's
-  median support; floating pieces are judged on the stitched mesh. Hole refill is decided
-  per tile, so a hole crossing a seam can stay open there. The tiles run on as many pool
+  median support; floating pieces are judged on the stitched mesh. Each tile refills its own
+  holes, and where the surface passes close to a lattice point two tiles can disagree about
+  the edges of a cell, which leaves small openings along the seam: every boundary loop beside
+  a tile's own border and no wider than 16 leaves is then closed (with hole filling off, only
+  one whose corners are all within 2 leaves of a border; `meshSeams.js`) by the minimum-weight
+  triangulation of Liepa 2003, smallest largest dihedral angle first, then smallest area. It
+  adds no vertex and no edge the mesh already has, and leaves a loop open rather than fold
+  it. The tiles run on as many pool
   workers as a step's working memory holds solves of the largest tile beside the input, at
-  least one; each gets only its tile's samples (`tileTask`) and a fresh worker per tile (a
+  least one; a tile that runs alone is solved on the threaded build, with the same mesh.
+  Each gets only its tile's samples (`tileTask`) and a fresh worker per tile (a
   reused wasm heap grows past the next solve's estimate), and the tile workers are released
   before worker 0 joins the tiles. A solve that runs out of its 32-bit heap all the same goes
   again on the 64-bit build once its worker has ended and the larger heap is reserved, with
   fewer tiles beside it; when the budget has no room for that, the mesh is planned again in
   solves of half the size.
-- **Depth Auto** (`depth: 0`, `autoMeshDepth`): the depth whose leaf `E / 2^d` (E the
-  longest extent) is nearest `leafSpacings` sample spacings in octaves, then lowered while
-  the predicted mesh passes `maxTriangles`. The prediction counts the leaves the surface
-  covers: a fused cloud holds about one point per merge cell, so N points at spacing s
-  cover ≈ N·s², or N·(s·2^d / E)² leaves, and a leaf yields ≈ 1.6 triangles
-  (fitted on six meshes, 0.9–1.4× the real count; never more leaves than points). With
-  the cards (16 / 8 / 4 spacings, ≤ 0.25 / 1 / 4 M triangles), a small block's depth is
-  set by its spacing and a large block's by the limit, which follows what a tab holds
-  (a 347-photo block: depth 9 at 10 GB, depth 10 at 19 GB, depth 11 past 32 GB).
+- **Depth Auto** (`depth: 0`, `autoSolveDepth`): the surface is solved fine and then
+  simplified to the triangle limit. The depth is the one whose leaf `E / 2^d` (E the
+  longest extent) is nearest `leafSpacings` sample spacings in octaves (2 on every card),
+  then lowered while the predicted mesh passes `solveMaxTriangles` (4 M, or the triangle
+  limit where that is larger). The prediction counts the leaves the surface covers: a fused
+  cloud holds about one point per merge cell, so N points at spacing s cover ≈ N·s², or
+  N·(s·2^d / E)² leaves, and a leaf yields ≈ 1.6 triangles (fitted on six meshes,
+  0.9–1.4× the real count; never more leaves than points). So the solve of a small block is
+  set by its spacing and that of a large one by the cap. A thick, noisy cloud fills far more
+  leaves than its area says, so the cap is checked again on the samples: at 2.4 solved
+  triangles a filled leaf, the depth is lowered while they pass it.
+- **Simplification** (`completeMesh`, `meshDecimate.js`; Garland & Heckbert 1997): where
+  the solved surface has more triangles than `maxTriangles` (the cards: 350 k / 1 M / 4 M),
+  quadric edge collapse brings it to that size before it is coloured and textured; open
+  borders are held, and no collapse may flip a face or join what was apart. It applies to
+  Auto's depth alone: a depth set by hand is the mesh as solved. The leaf, not the
+  triangle count, is what a coarse mesh loses accuracy by: a surface solved fine and
+  simplified lies much closer to the true one than a surface solved coarse to the same
+  count.
+- **Where the memory is short** (`solveTurns`): tiles run side by side as far as the step's
+  working memory (the memory budget) holds them. Where the fine solve's tiles would follow one another more than
+  `maxSolveTurns` times (16), Auto solves at twice the leaf and simplifies to the same
+  size, with a notice. The rule reads the memory alone, so the number of workers never
+  changes the mesh.
+- **What the cameras did not see** is closed by the solve and the hole refill (walls under
+  a nadir flight, the space under overhangs): surface with no point near it. It makes most
+  of the far tail of the distance between a mesh and the true surface; a finer solve
+  narrows it, because the trim's support cell is four leaves wide.
 - **Knobs**: `depth` (Auto, or set; capped by the spacing), `leafSpacings`, `maxTriangles`, `screening` (fit tightness; **not**
   PoissonRecon's samples-per-node), and the cleanup settings above.
 - **Implementation**: a vendored, rayon-free copy of Dimforge's `poisson_reconstruction`
@@ -3152,6 +3218,7 @@ Report's *Methods and references*). A unit test keeps this section in step with 
 - Jégou, H., Douze, M., Schmid, C. & Pérez, P. (2010). Aggregating local descriptors into a compact image representation. IEEE Conference on Computer Vision and Pattern Recognition (CVPR), 3304–3311. https://doi.org/10.1109/CVPR.2010.5540039
 - Kannala, J. & Brandt, S. S. (2006). A generic camera model and calibration method for conventional, wide-angle, and fish-eye lenses. IEEE Transactions on Pattern Analysis and Machine Intelligence 28(8), 1335–1340. https://doi.org/10.1109/TPAMI.2006.153
 - Kazhdan, M. & Hoppe, H. (2013). Screened Poisson surface reconstruction. ACM Transactions on Graphics 32(3), 29. https://doi.org/10.1145/2487228.2487237
+- Liepa, P. (2003). Filling holes in meshes. Eurographics Symposium on Geometry Processing, 200–205.
 - Liao, M., Wan, Z., Yao, C., Chen, K. & Bai, X. (2020). Real-time scene text detection with differentiable binarization. AAAI Conference on Artificial Intelligence 34(07), 11474–11481. https://doi.org/10.1609/aaai.v34i07.6812
 - Lin, L., Yang, C., Meza, J. C., Lu, J., Ying, L. & E, W. (2011). SelInv — an algorithm for selected inversion of a sparse symmetric matrix. ACM Transactions on Mathematical Software 37(4), 40. https://doi.org/10.1145/1916461.1916464
 - Lindenberger, P., Sarlin, P.-E. & Pollefeys, M. (2023). LightGlue: local feature matching at light speed. IEEE/CVF International Conference on Computer Vision (ICCV), 17581–17592. https://doi.org/10.1109/ICCV51070.2023.01616

@@ -14,7 +14,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { describeBuild } from '../campaign/build.mjs'
 import { CHAIN, INPUTS, inputArgs, inputDir, latestVersion, openInput, readInput, runStages } from './inputs.mjs'
-import { verdictOf } from './verdict.mjs'
+import { summaryOf, verdictOf } from './verdict.mjs'
 import { chooseSets, commandLine, inputStages, runBench, runFolder } from './runs.mjs'
 
 /** The inputs that a command names, all of one version (null when the set has none). */
@@ -89,15 +89,9 @@ try {
     checks.push(...of)
   }
   if (!flags.dry) {
-    const failed = checks.filter((c) => !c.ok)
-    console.log(`== ${checks.length - failed.length} of ${checks.length} inputs hold`)
-    // A cloud too large to grid from memory takes another path to the DEM: one set of
-    // several must have shown it.
-    const dems = checks.filter((c) => c.stage === 'dem')
-    const unproven = chosen.length > 1 && dems.length && !dems.some((c) => c.demSource === 'octree')
-    if (unproven) console.log('== no set read its DEM from the octree: that path is not checked')
-    if (unchecked.length) console.log(`== nothing was checked of ${unchecked.join(', ')}`)
-    if (failed.length || unproven || unchecked.length) process.exitCode = 1
+    const { ok, lines } = summaryOf(checks, unchecked)
+    for (const line of lines) console.log(`== ${line}`)
+    if (!ok) process.exitCode = 1
   }
 } catch (e) {
   console.error(e.message)

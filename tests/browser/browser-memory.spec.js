@@ -52,11 +52,12 @@ const terrain = () => {
 
 // Run in the page: the mesh of `cloud` from the build at `path`, on one thread.
 const meshOf = async ({ path, cloud }) => {
+  // The terrain keeps what few points measure too (nearKeep, up), so every build runs that.
   const mod = await import(path)
   await mod.default()
   const me = mod.PoissonMesher.build(cloud.pos, cloud.nrm, new Float32Array(0), 7, 4)
   for (let L = me.num_layers(), i = 0; i < L; i++) me.solve_step()
-  const bytes = me.finish(0, 0.1, 0.05, 0.01, 0)
+  const bytes = me.finish(0, 0.1, 0.05, 0.01, 0, 10, Float64Array.of(0, 0, 1))
   me.free()
   return bytes
 }
@@ -89,7 +90,13 @@ test('the threaded Poisson build gives the same mesh on 2 and on 8 threads', asy
     const cloud = terrain()
     const plain = await meshOf({ path: '/src/wasm/mesh/mesh.js', cloud })
     const args = { ...cloud, depth: 7, screening: 4, trimDist: 0 }
-    Object.assign(args, { densityRatio: 0.1, holeAreaRatio: 0.05, minComponentShare: 0.01 })
+    Object.assign(args, {
+      densityRatio: 0.1,
+      holeAreaRatio: 0.05,
+      minComponentShare: 0.01,
+      nearKeep: 10,
+      up: [0, 0, 1],
+    })
     const same = []
     for (const threads of [2, 8]) {
       const { bytes } = await solveOnThreads(args, { threads, lock: 'test', emit: () => {} })

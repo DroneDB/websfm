@@ -80,6 +80,16 @@ describe('the time left to the orthophoto', () => {
     expect(estimate.report({ done: 0, fraction: 0, now: at(300) })).toBeNull()
   })
 
+  it('takes no speed from a depth run that only fills the kept maps', () => {
+    const estimate = createRunEstimate()
+    estimate.start('depth', { key: 'p', scale: DETAIL_SCALE.medium, now: 0 })
+    estimate.report({ done: 1, fraction: 0.1, phase: 'fill', now: at(1) })
+    expect(estimate.report({ done: 5, fraction: 0.9, phase: 'fill', now: at(2) })).toBeNull()
+    estimate.finish({ ok: true })
+    estimate.start('dense', { key: 'p', now: at(3) })
+    expect(estimate.report({ done: 0, fraction: 0, now: at(3) })).toBeNull()
+  })
+
   it('keeps no speed of a depth run that stopped', () => {
     const estimate = createRunEstimate()
     estimate.start('depth', { key: 'p', scale: DETAIL_SCALE.medium, now: 0 })

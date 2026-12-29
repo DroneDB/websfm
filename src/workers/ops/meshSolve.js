@@ -38,6 +38,8 @@ export function stagedPoisson(emit, wasm) {
     holeAreaRatio,
     minComponentShare,
     medianSupport = 0,
+    nearKeep = 0,
+    up = null,
     grid,
     tile,
   }) => {
@@ -66,7 +68,15 @@ export function stagedPoisson(emit, wasm) {
         done += layerCost(i)
       }
       progress(n, n + 1, msg('progress.label.extracting'), done / total)
-      const bytes = mesher.finish(trimDist, densityRatio, holeAreaRatio, minComponentShare, medianSupport)
+      const bytes = mesher.finish(
+        trimDist,
+        densityRatio,
+        holeAreaRatio,
+        minComponentShare,
+        medianSupport,
+        nearKeep,
+        Float64Array.from(up ?? []),
+      )
       const stats = mesher.stats()
       progress(n + 1, n + 1, msg('progress.label.surfaceExtracted'), 1)
       return { bytes, stats }

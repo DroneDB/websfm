@@ -123,8 +123,8 @@ describe('step chain facts', () => {
     expect(SHORTS.dense.sample).toBe('every pixel')
     expect(SHORTS.dem.grid).toBe('≈ 8,452 × 6,120 px · 0.0312 m')
     expect(SHORTS.ortho.blend).toBe('mosaic · graph cut · multiband')
-    // 10 / (8 · 0.01) = 125 ≈ 2^7 leaves a side; 1.6 · 128² ≈ 26 k triangles
-    expect(SHORTS.mesh.solve).toBe('depth 7 (auto) · ≈ 26 k triangles')
+    // 10 / (2 · 0.01) = 500 ≈ 2^9 leaves a side; 1.6 · 512² ≈ 419 k triangles
+    expect(SHORTS.mesh.solve).toBe('depth 9 (auto) · ≈ 419 k triangles')
     expect(SHORTS.contours.levels).toBe('48 levels · every 2 m')
     expect(renderAll(denseShorts({ ...DENSE_FUSE_DEFAULTS, removeIsolated: false }, { maps: 2 })).isolated).toBe('off')
     expect(renderAll(sparseShorts({ ...RECONSTRUCT_DEFAULTS, addToModel: true }, { newImages: 12 })).register).toBe(

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { meshEffects as effects, meshShorts as shorts, fmtTriangles } from './mesh.js'
 import { renderAll } from '../i18n/index.js'
 import { MESH_DEFAULTS, MESH_PRESETS } from '../defaults.user.js'
-import { autoMeshDepth } from '../products/mesh.js'
+import { autoSolveDepth } from '../products/mesh.js'
 import { SHORT_MAX } from './format.js'
 
 const source = { name: 'Dense cloud', count: 2_500_000 }
@@ -14,7 +14,7 @@ describe('meshEffects', () => {
   it('follows the cleanup order and what each switch leaves', () => {
     const e = meshEffects(MESH_DEFAULTS, { source })
     expect(e.solve).toMatch(
-      /^Screened Poisson over the 2,500,000 points of "Dense cloud", at the octree depth for leaves of about 8/,
+      /^Screened Poisson over the 2,500,000 points of "Dense cloud", at the octree depth for leaves of about 2 point spacings and at most 1 M triangles/,
     )
     expect(e.trim).toMatch(/^Surface no points support is removed/)
     const off = meshEffects({ ...MESH_DEFAULTS, trim: 'off', distanceTrim: 3, removeFloaters: false }, { source })
@@ -31,7 +31,11 @@ describe('the texture step', () => {
   it('bakes from the registered photos at the chosen card, or says why not', () => {
     const on = meshEffects(MESH_DEFAULTS, { source, cameras: 212 })
     expect(on.texture).toMatch(/^The 212 registered photos are projected onto the mesh/)
-    expect(on.texture).toContain('native photo pixels on at most 8 atlas pages')
+    expect(on.texture).toContain('native photo pixels on at most 16 atlas pages')
+    // A small memory budget gives fewer, and the line says the number the run takes.
+    expect(meshEffects(MESH_DEFAULTS, { source, cameras: 212, texturePages: 8 }).texture).toContain(
+      'at most 8 atlas pages',
+    )
     expect(meshEffects({ ...MESH_DEFAULTS, textureQuality: 'low' }, { source, cameras: 212 }).texture).toContain(
       'a quarter of the photo pixels on at most 2 atlas pages',
     )
@@ -52,15 +56,17 @@ describe('the texture step', () => {
 describe('mesh depth in the effect line', () => {
   // 4096 / (8 · 1) = 512 = 2^9 wanted; the triangle limit decides from there.
   const basis = { count: 4096 ** 2, spacing: 1, extent: 4096 }
-  it('names the depth Auto picks and why, as the run picks it', () => {
-    const auto = autoMeshDepth(basis, MESH_DEFAULTS)
+  it('names the depth Auto solves at and the size it simplifies to, as the run does', () => {
+    const auto = autoSolveDepth(basis, MESH_DEFAULTS)
     const e = meshEffects(MESH_DEFAULTS, { source, basis })
     expect(e.solve).toContain(`at octree depth ${auto.depth} (`)
-    expect(e.solve).toContain(`about ${fmtTriangles(auto.triangles)} triangles`)
-    expect(e.solve).toMatch(auto.limit === 'triangles' ? /the most detail within 1 M triangles/ : /leaves of about 8/)
-    expect(meshShorts(MESH_DEFAULTS, { source, basis }).solve).toBe(
-      `depth ${auto.depth} (auto) · ≈ ${fmtTriangles(auto.triangles)} triangles`,
+    // The run also takes the filled leaves and the memory into account, which the line says.
+    expect(e.solve).toContain(
+      `about ${fmtTriangles(auto.triangles)} triangles), coarser where the cloud is noisy or the memory short, then simplified to at most 1 M`,
     )
+    expect(meshShorts(MESH_DEFAULTS, { source, basis }).solve).toBe(`depth ${auto.depth} (auto) · ≈ 1 M triangles`)
+    // A depth set by hand is the mesh: nothing is simplified.
+    expect(meshEffects({ ...MESH_DEFAULTS, depth: 9 }, { source, basis }).solve).not.toContain('simplified')
   })
   it('says the run picks it when the spacing is unknown (an imported cloud)', () => {
     const e = meshEffects(MESH_DEFAULTS, { source, basis: { ...basis, spacing: 0 } })

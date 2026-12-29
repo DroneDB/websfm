@@ -53,6 +53,31 @@ describe('workflow schema', () => {
     expect(w.blocks[0].settings.maxKeypoints).toBeGreaterThan(0)
   })
 
+  it.each([
+    ['the earlier default leaf, an own limit kept', 'custom', { leafSpacings: 8, maxTriangles: 6e5 }, [2, 6e5]],
+    ['the earlier default leaf under Fine', 'high', { leafSpacings: 8 }, [2, 4_000_000]],
+    ['the values Coarse wrote into a block', 'low', { leafSpacings: 16, maxTriangles: 250_000 }, [2, 350_000]],
+    ['the leaf Fine wrote into a block', 'high', { leafSpacings: 4, maxTriangles: 4_000_000 }, [2, 4_000_000]],
+  ])('reads a workflow of version 3 with %s as unset', (_name, preset, saved, [leafSpacings, maxTriangles]) => {
+    const mesh = (settings) => ({ type: 'gen-mesh', settings })
+    const stored = {
+      version: 3,
+      blocks: [
+        mesh({ preset, ...saved }),
+        mesh({ preset: 'custom', leafSpacings: 6 }),
+        { type: 'texture-mesh', settings: { maxPages: 8 } },
+      ],
+    }
+    const [read, own, texture] = normalizeWorkflow(stored).blocks
+    expect(resolveWorkflowSettings('gen-mesh', read.settings)).toMatchObject({ leafSpacings, maxTriangles })
+    // A value nothing defaulted to stays, and a blank page cap follows the memory budget.
+    expect(own.settings.leafSpacings).toBe(6)
+    expect(texture.settings.maxPages).toBeNull()
+    // Without a version (a recipe's text) every value is as written.
+    const written = normalizeWorkflow({ blocks: stored.blocks }).blocks[0].settings
+    expect(written).toMatchObject(saved)
+  })
+
   it('validates dependencies through preceding outputs', () => {
     const good = createWorkflow('Sparse', ['detect-features', 'match-features', 'reconstruct'])
     expect(workflowPreflight(good, { images: true })).toEqual([])
@@ -106,7 +131,7 @@ describe('workflow schema', () => {
     expect(updateWorkflowSetting(high, 'preset', 'medium', 'reconstruct').baIterations).toBe(30)
     // Mesh: the preset sets the triangle cap, an explicit cap wins.
     const mesh = createWorkflowBlock('gen-mesh').settings
-    expect(resolveWorkflowSettings('gen-mesh', { ...mesh, preset: 'low' }).maxTriangles).toBe(250_000)
+    expect(resolveWorkflowSettings('gen-mesh', { ...mesh, preset: 'low' }).maxTriangles).toBe(350_000)
     expect(resolveWorkflowSettings('gen-mesh', { ...mesh, preset: 'low', maxTriangles: 500_000 }).maxTriangles).toBe(
       500_000,
     )

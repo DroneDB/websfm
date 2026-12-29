@@ -138,6 +138,7 @@ export const useReconstructionStore = registerProjectStore(
       areaSuggestion,
       flightOutline,
       modelUp,
+      surveyUp,
       clipToRegion,
       withRegion,
       orientation,
@@ -711,6 +712,7 @@ export const useReconstructionStore = registerProjectStore(
       mainSparseCloud,
       meshSource,
       meshSources,
+      surveyUp,
       save,
       persistDepthMaps,
       projects,
@@ -1093,6 +1095,7 @@ export const useReconstructionStore = registerProjectStore(
       areaSuggestion,
       flightOutline,
       modelUp,
+      surveyUp,
       clearRegion,
       // Tools ▸ Model ▾ ▸ Orient model (core/products/orientation.js).
       orientation,

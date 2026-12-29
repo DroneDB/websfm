@@ -24,7 +24,7 @@ import { meshEffects, meshShorts } from '../../../core/stepEffects/mesh.js'
 import { withShorts } from '../../../core/stepEffects/format.js'
 import OutputStep from '../ui/OutputStep.vue'
 import { useComputeSettings } from '../../../composables/useComputeSettings.js'
-import { meshRunSettings } from '../../../core/runSettings.js'
+import { defaultTexturePages, meshRunSettings } from '../../../core/runSettings.js'
 
 // The ranges of this step's number settings, shared with `run` (core/settingRanges.js).
 const R = blockRanges('gen-mesh')
@@ -72,6 +72,9 @@ const { baseId, activePreset, selectPreset } = usePresetSettings({
   cards: MESH_PRESET_META,
 })
 
+// The machine's whole memory limit (Settings ▸ Compute): how many tiles solve at once.
+// The Texture step also takes the WebGPU depth pass and the memory gate its page count obeys.
+const { memoryRuntime, useGpu } = useComputeSettings()
 // What each step does to this project (core/stepEffects/mesh.js).
 const basis = computed(() => (source.value && props.depthBasisOf?.(sourceId.value)) ?? null)
 const effects = computed(() => {
@@ -79,6 +82,7 @@ const effects = computed(() => {
     source: source.value && { name: source.value.name, count: source.value.count },
     basis: basis.value,
     cameras: props.cameraCount,
+    texturePages: defaultTexturePages(memoryRuntime.value),
   }
   return withShorts(meshEffects(settings.value, project), meshShorts(settings.value, project))
 })
@@ -111,9 +115,6 @@ const numbers = computed(() =>
   }),
 )
 
-// The machine's whole memory limit (Settings ▸ Compute): how many tiles solve at once.
-// The Texture step also takes the WebGPU depth pass and the memory gate its page count obeys.
-const { memoryRuntime, useGpu } = useComputeSettings()
 // The texture resolution, as Texture Mesh's quality cards (TEXTURE_PRESET_META) name it.
 const TEXTURE_QUALITY = computed(() => [
   { id: 'high', label: t('textureMesh.preset.high.label') },

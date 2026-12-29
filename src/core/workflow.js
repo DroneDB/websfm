@@ -67,7 +67,7 @@ import {
   gateDefaults,
 } from './workflowGate.js'
 
-export const WORKFLOW_VERSION = 3
+export const WORKFLOW_VERSION = 4
 
 const ENGLISH = {
   detectFeatures: DETECT_FEATURES_EN,
@@ -451,7 +451,7 @@ export const WORKFLOW_BLOCKS = [
     [
       { key: 'preset', label: 'Preset', type: 'select', options: PRESETS },
       { key: 'depth', label: 'Octree depth (0 = auto)', type: 'number' },
-      { key: 'maxTriangles', label: 'Triangle limit (auto depth)', type: 'number' },
+      { key: 'maxTriangles', label: 'Triangle limit (when depth is 0)', type: 'number' },
       { key: 'trim', label: 'Surface trimming', type: 'select', options: ['off', 'gentle', 'strong'] },
       { key: 'fillHoles', label: 'Fill small holes', type: 'boolean' },
       { key: 'removeFloaters', label: 'Remove floating pieces', type: 'boolean' },
@@ -478,12 +478,13 @@ export const WORKFLOW_BLOCKS = [
     'Products',
     ['mesh', 'sparse'],
     ['texturedMesh'],
-    { decimateTo: 0, ...TEXTURE_DEFAULTS },
+    // Maximum pages is blank until it is set: the run takes it from the memory budget.
+    { decimateTo: 0, ...TEXTURE_DEFAULTS, maxPages: null },
     [
       { key: 'decimateTo', label: 'Decimate to (triangles, 0 = off)', type: 'number' },
       { key: 'maxScale', label: 'Texture resolution', type: 'select', options: [1, 0.5, 0.25] },
       { key: 'pageSize', label: 'Page size', type: 'select', options: [2048, 4096, 8192] },
-      { key: 'maxPages', label: 'Maximum pages', type: 'number' },
+      { key: 'maxPages', label: 'Maximum pages', type: 'number', auto: true },
       { key: 'levelColours', label: 'Level colours', type: 'boolean' },
       { key: 'unseen', label: 'Faces no photo sees', type: 'select', options: ['colour', 'remove'] },
     ],
@@ -727,15 +728,40 @@ export function createWorkflowBlock(type, name = '') {
   }
 }
 
+// Values that a workflow saved before version 4 holds only because they were the defaults
+// then (the mesh's leaf, the texture's pages), or a card's values that the builder wrote into
+// the block: they count as unset, and the block takes today's, its card's where it names one.
+// Any other value is the user's and stays.
+const EARLIER_DEFAULTS = {
+  'gen-mesh': {
+    any: { leafSpacings: 8 },
+    low: { leafSpacings: 16, maxTriangles: 250_000 },
+    high: { leafSpacings: 4 },
+  },
+  'texture-mesh': { any: { maxPages: 8 } },
+}
+
+function fromEarlierDefaults(type, settings) {
+  const earlier = EARLIER_DEFAULTS[type]
+  if (!earlier) return settings
+  const out = { ...settings }
+  for (const old of [earlier.any, earlier[settings.preset]])
+    for (const [key, v] of Object.entries(old ?? {})) if (out[key] === v) delete out[key]
+  return out
+}
+
 export function normalizeWorkflow(value) {
   const src = value && typeof value === 'object' ? value : {}
+  // Only what was saved says a version: a recipe's text states its values.
+  const earlier = src.version > 0 && src.version < 4
   const rawBlocks = Array.isArray(src.blocks) ? src.blocks : []
   const blocks = rawBlocks.flatMap((block) => {
     const spec = WORKFLOW_BLOCK_BY_ID.get(block?.type)
     if (!spec) return []
     const keys = workflowSettingKeys(block.type)
     const settings = structuredCopy(spec.settings)
-    for (const [key, v] of Object.entries(block.settings || {})) {
+    const saved = earlier ? fromEarlierDefaults(block.type, block.settings || {}) : block.settings || {}
+    for (const [key, v] of Object.entries(saved)) {
       // Unset (null) is the same as absent for a key without a default.
       if (!keys.has(key) || v === undefined || (v === null && !(key in settings))) continue
       // A non-finite number cannot survive JSON (it would read back as null).

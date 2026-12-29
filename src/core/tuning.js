@@ -1682,6 +1682,41 @@ export const MESH_TUNING = {
   // products/mesh.js autoMeshDepth.
   autoDepthRange: [6, 11],
   autoDepthFallback: 8,
+  // Auto solves the surface as fine as the leaf size asks, up to this many predicted
+  // triangles (or the triangle limit, where that is larger), and then simplifies it to the
+  // limit.
+  //
+  // products/mesh.js autoSolveDepth. A fine surface simplified keeps the accuracy of the
+  // fine solve; a surface solved coarse to the same triangle count is several times farther
+  // from the true one.
+  solveMaxTriangles: 4_000_000,
+  // Solved triangles a filled leaf makes, to hold that cap where a cloud fills far more
+  // leaves than its area says (a noisy object's).
+  //
+  // products/mesh.js prepareMesh: 2.0 to 2.4 on aerial blocks, 3.3 on an object in a noisy
+  // setting.
+  trianglesPerSample: 2.4,
+  // No solve takes a heap larger than this: it is tiled. A tab holds the cloud and the page
+  // beside the heap, and one has crashed beside a solve of 15.5 GiB.
+  largestSolveBytes: 12 * 2 ** 30,
+  // The most solves that may follow one another for that fine solve: where the memory budget
+  // asks for more, Auto solves at twice the leaf.
+  //
+  // meshTiles.js solveTurns. A fine solve of an aerial block of about 80 photos is 9 tiles,
+  // one at a time in a memory budget of 4 GB: minutes more, and worth it.
+  maxSolveTurns: 16,
+  // A vertex with no dense point within a merge cell takes its colour from a grid of one
+  // leaf, at least this many point spacings wide: a surface the cameras did not see is
+  // far from every point, however fine its leaves are.
+  colorFallbackSpacings: 16,
+  // Auto's trim keeps surface that faces up and has its support too low, where it lies
+  // within the outline of the points seen from above and a point that faces the same way is
+  // within this many leaves of it: the ground at the edges of a flight, which few photos
+  // see. Tiles overlap by twice this then, so that they agree at their seams. At most
+  // tileOverlapCells.
+  //
+  // products/mesh.js prepareMesh, crates/mesh lib.rs near_keep.
+  trimKeepLeaves: 12,
   // Triangles per covered leaf in predictMeshTriangles, fitted on six meshes (aerial
   // blocks, subsets, a close-range object): the prediction is 0.9–1.4× the real count.
   trianglesPerLeaf: 1.6,
@@ -1690,6 +1725,8 @@ export const MESH_TUNING = {
   //
   // An 11 M triangle mesh outgrew the 32 GB a tab had after its solve (2026-11-09).
   warnTriangles: 4_000_000,
+  // A solve that predicts more triangles than this is one of minutes, and the dialog says so.
+  longSolveTriangles: 1_000_000,
   colorSearchRadius: 1, // vertex-colour transfer: search ±N voxel cells (3³ nhood)
   // Tiled meshing (Tiles: Auto): a scene whose solve would pass what one solve holds is
   // solved in tiles of at most tileHeapBytes each, with at least tileOverlapCells leaves
@@ -1896,6 +1933,14 @@ export const PHOTO_GRID_TUNING = {
 }
 
 export const TEXTURE_TUNING = {
+  // With a memory budget of the tab of at most this, the default page cap is
+  // `smallBudgetPages`: a viewer holds every page in graphics memory, about 85 MB each with
+  // its mipmaps. The automatic budget of a computer with 8 GB, and of a browser that does
+  // not say what it has, is this.
+  //
+  // core/runSettings.js defaultTexturePages.
+  smallBudgetBytes: 5 * 2 ** 30,
+  smallBudgetPages: 8,
   // Visibility z-buffer: the mesh is rasterised per view onto a grid of at most this
   // many pixels on the long side. Visibility needs occlusion, not texel detail.
   bufferSide: 1536,

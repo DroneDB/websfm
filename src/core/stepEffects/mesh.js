@@ -5,16 +5,17 @@
 // is a message (core/i18n); its words are in core/i18n/<lang>/mesh.js.
 import { fmtCount } from './format.js'
 import { msg, scoped } from '../i18n/msg.js'
-import { autoMeshDepth, predictMeshTriangles } from '../products/mesh.js'
+import { autoSolveDepth, predictMeshTriangles } from '../products/mesh.js'
 import { MESH_TUNING } from '../tuning.js'
 import { TEXTURE_DEFAULTS, TEXTURE_PRESETS } from '../defaults.user.js'
 
 const M = scoped('mesh')
 
 // The texture card's name and what it bakes at (TEXTURE_PRESETS over the defaults).
-function textureCard(id) {
+// `maxPages`: the pages of a card that sets none, as the memory budget gives them.
+function textureCard(id, maxPages = TEXTURE_DEFAULTS.maxPages) {
   const known = id in TEXTURE_PRESETS
-  const t = { ...TEXTURE_DEFAULTS, ...(TEXTURE_PRESETS[id] ?? {}) }
+  const t = { ...TEXTURE_DEFAULTS, maxPages, ...(TEXTURE_PRESETS[id] ?? {}) }
   const scale = t.maxScale === 1 ? 'native' : t.maxScale === 0.5 ? 'half' : 'quarter'
   return {
     label: msg(`textureMesh.preset.${known ? id : 'high'}.label`),
@@ -38,8 +39,10 @@ export function triCount(n) {
 }
 
 // The depth this run solves at and what it makes: Auto's pick from `basis` ({ count,
-// spacing, extent }, MeshModal's meshDepthInputs), or the depth set. Null fields where
-// the basis is unknown (an imported cloud's spacing is estimated by the run).
+// spacing, extent }, MeshModal's meshDepthInputs), or the depth set. `solved` is the
+// solve's triangles, `triangles` the mesh's: Auto simplifies to its limit. Null fields
+// where the basis is unknown (an imported cloud's spacing is estimated by the run). The
+// memory, which a run can solve coarser for, is not asked here.
 export function meshDepthPlan(s, basis = null) {
   const known = basis && basis.count > 0 && basis.spacing > 0 && basis.extent > 0
   if (s.depth > 0) {
@@ -47,31 +50,38 @@ export function meshDepthPlan(s, basis = null) {
     return {
       auto: false,
       depth: s.depth,
+      solved: triangles,
       triangles,
       leafSpacings: known ? basis.extent / 2 ** s.depth / basis.spacing : null,
     }
   }
-  if (!known) return { auto: true, depth: null, triangles: null, leafSpacings: null }
-  const a = autoMeshDepth(basis, s)
-  return { auto: true, depth: a.depth, triangles: a.triangles, leafSpacings: a.leaf / basis.spacing, limit: a.limit }
+  if (!known) return { auto: true, depth: null, solved: null, triangles: null, leafSpacings: null }
+  const a = autoSolveDepth(basis, s)
+  return {
+    auto: true,
+    depth: a.depth,
+    solved: a.triangles,
+    triangles: s.maxTriangles > 0 ? Math.min(a.triangles, s.maxTriangles) : a.triangles,
+    leafSpacings: a.leaf / basis.spacing,
+    limit: a.limit,
+  }
 }
 
 // source: { name, count } of the dense cloud meshed, or null; basis: meshDepthPlan's;
 // cameras: the registered photos the texture is baked from.
-export function meshEffects(s, { source = null, basis = null, cameras = 0 } = {}) {
+export function meshEffects(s, { source = null, basis = null, cameras = 0, texturePages } = {}) {
   const plan = meshDepthPlan(s, basis)
   const leaves = plan.leafSpacings ? M('effect.leaves', { n: Number(plan.leafSpacings.toPrecision(2)) }) : null
-  const about = plan.triangles ? M('effect.about', { tri: triCount(plan.triangles) }) : null
+  const about = plan.solved ? M('effect.about', { tri: triCount(plan.solved) }) : null
   const what = leaves && about ? M('effect.what', { leaves, about }) : (leaves ?? about)
+  const simplified = plan.solved > s.maxTriangles && s.maxTriangles > 0 ? 'yes' : 'no'
   const depth = !plan.auto
     ? what
       ? M('effect.depth.fixed', { depth: s.depth, what })
       : M('effect.depth.fixedBare', { depth: s.depth })
     : plan.depth == null
       ? M('effect.depth.unknown', { leaf: s.leafSpacings, max: triCount(s.maxTriangles) })
-      : plan.limit === 'triangles'
-        ? M('effect.depth.triangles', { depth: plan.depth, what, max: triCount(s.maxTriangles) })
-        : M('effect.depth.leaves', { depth: plan.depth, what, leaf: s.leafSpacings })
+      : M('effect.depth.auto', { depth: plan.depth, what, simplified, max: triCount(s.maxTriangles) })
   const solve = !source
     ? M('effect.solve.none')
     : M('effect.solve.on', {
@@ -81,7 +91,12 @@ export function meshEffects(s, { source = null, basis = null, cameras = 0 } = {}
         w: s.screening,
         smoothest: s.screening === 0 ? 'yes' : 'no',
         tiles: M(s.tiles === 'off' ? 'effect.solve.onePiece' : 'effect.solve.tiles'),
-        heavy: plan.triangles > MESH_TUNING.warnTriangles ? M('effect.solve.heavy') : '',
+        heavy:
+          !plan.auto && plan.solved > MESH_TUNING.warnTriangles
+            ? M('effect.solve.heavy')
+            : plan.solved > MESH_TUNING.longSolveTriangles
+              ? M('effect.solve.long')
+              : '',
       })
 
   const dist = s.distanceTrim > 0 ? M('effect.dist', { n: s.distanceTrim }) : null
@@ -102,7 +117,7 @@ export function meshEffects(s, { source = null, basis = null, cameras = 0 } = {}
   const textured = s.texture && cameras ? 'yes' : 'no'
   const colour = M(s.colorize ? 'effect.colour.on' : 'effect.colour.off', { texture: textured })
 
-  const card = textureCard(s.textureQuality)
+  const card = textureCard(s.textureQuality, texturePages)
   const texture = !s.texture
     ? M('effect.texture.off')
     : !cameras

@@ -363,6 +363,16 @@ describe('a mesh texture over the pool', () => {
     expect(paged.reserved).toBeLessThanOrEqual(64 * MB + 2.5 * all.perShare)
   })
 
+  // Where the run has no cap of its own, it was given one (core/runSettings.js).
+  it('takes the page cap it is given, whatever the step has to work with', async () => {
+    const views = Array.from({ length: 4 }, (_, k) => ({ ...cameraOf(k), width: 160, height: 120 }))
+    const settings = { pageSize: 1024, maxPages: 16, memBudgetBytes: 2 * 2 ** 30, ramBudgetBytes: 2 * 2 ** 30 }
+    const { result } = await makeTextureOps().textureBegin([{ runId: 'r', mesh: gridMesh(20), views, settings }], {
+      emit: () => {},
+    })
+    expect(result.maxPages).toBe(16)
+  })
+
   it('gives the bake the workers that the pages leave room for, however few saw the faces', async () => {
     const { asked, digest } = await texture(8, { room: { shares: 2, bakeShares: 6 } })
     const count = (op) => asked.filter((a) => a === op).length

@@ -19,7 +19,8 @@ import { TEXTURE_DEFAULTS, TEXTURE_PRESETS, TEXTURE_PRESET_META } from '../../..
 import { useComputeSettings } from '../../../composables/useComputeSettings.js'
 import { textureEffects, textureShorts } from '../../../core/stepEffects/texture.js'
 import { withShorts } from '../../../core/stepEffects/format.js'
-import { textureRunSettings } from '../../../core/runSettings.js'
+import { defaultTexturePages, textureRunSettings } from '../../../core/runSettings.js'
+import { msg } from '../../../core/i18n/msg.js'
 import { checkNumberFields } from '../../../utils/numberFields.js'
 import { t } from '../../../composables/useI18n.js'
 
@@ -36,19 +37,24 @@ const props = defineProps({
 })
 const emit = defineEmits(['close', 'run'])
 
+// Settings ▸ Compute: the WebGPU depth pass and the memory gate the page count obeys.
+const { useGpu, memoryRuntime } = useComputeSettings()
+// Maximum pages follows the memory budget until it is set (core/runSettings.js).
+const defaults = { ...TEXTURE_DEFAULTS, maxPages: defaultTexturePages(memoryRuntime.value) }
+const cards = TEXTURE_PRESET_META.map((c) =>
+  c.id === 'high' ? { ...c, blurb: msg('textureMesh.preset.high.blurb', { pages: defaults.maxPages }) } : c,
+)
 // The last run's settings in this project, and saved presets (useDialogSettings).
-const dialog = useDialogSettings('texture-mesh', TEXTURE_DEFAULTS)
+const dialog = useDialogSettings('texture-mesh', defaults)
 const settings = dialog.settings
 // Quality cards: texel scale and the atlas's page cap (deltas; Full ≡ the defaults).
 const { baseId, activePreset, selectPreset } = usePresetSettings({
   settings,
-  defaults: TEXTURE_DEFAULTS,
+  defaults,
   presets: TEXTURE_PRESETS,
-  cards: TEXTURE_PRESET_META,
+  cards,
   initialId: 'high',
 })
-// Settings ▸ Compute: the WebGPU depth pass and the memory gate the page count obeys.
-const { useGpu, memoryRuntime } = useComputeSettings()
 const { id: sourceId, item: source } = useSourcePick(() => props.meshes, { initialId: props.initialId })
 const PAGE_SIZES = [2048, 4096, 8192]
 // The numbers as their inputs allow them (a blank Seam penalty reached the run as '').
@@ -110,12 +116,7 @@ provideStepLayout('texture-mesh')
         <p v-if="textured" class="field-hint">{{ t('textureMesh.textured') }}</p>
         <p v-if="!cameraCount" class="warn-box">{{ t('textureMesh.noCameras') }}</p>
       </SettingsGroup>
-      <PresetCards
-        :model-value="activePreset"
-        :base-id="baseId"
-        :presets="TEXTURE_PRESET_META"
-        @select="selectPreset"
-      />
+      <PresetCards :model-value="activePreset" :base-id="baseId" :presets="cards" @select="selectPreset" />
 
       <SettingsStep step="1" :title="t('textureMesh.step.visibility')" :effect="effects.visibility" :more="2">
         <template #tuning>
@@ -213,7 +214,7 @@ provideStepLayout('texture-mesh')
                 op="texture-mesh"
                 param="maxPages"
                 :value="settings.maxPages"
-                :default-value="TEXTURE_DEFAULTS.maxPages"
+                :default-value="defaults.maxPages"
                 >{{ t('textureMesh.field.maxPages') }}</FieldHelp
               ></template
             >

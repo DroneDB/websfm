@@ -9,6 +9,7 @@ import {
   subsampleForMesh,
   predictMeshTriangles,
   autoMeshDepth,
+  autoSolveDepth,
   meshDepthBasis,
   resolveMeshDepth,
   robustBox,
@@ -398,6 +399,108 @@ describe('generateMesh', () => {
   })
 })
 
+// Auto solves fine and simplifies to the triangle limit; a depth set by hand is the mesh asked.
+describe('the size of a mesh', () => {
+  // A flat sheet of 40 × 40 vertices, 3,042 triangles, as the solver returns it, over a
+  // cloud of the same points.
+  const side = 40
+  const sheet = () => {
+    const pos = new Float32Array(3 * side * side),
+      idx = []
+    for (let y = 0; y < side; y++)
+      for (let x = 0; x < side; x++) {
+        pos.set([x, y, 0], 3 * (y * side + x))
+        if (x && y) {
+          const a = (y - 1) * side + x - 1
+          idx.push(a, a + 1, a + side + 1, a, a + side + 1, a + side)
+        }
+      }
+    return { pos, idx: Uint32Array.from(idx) }
+  }
+  const dense = { count: side * side, pos: sheet().pos, nrm: new Float32Array(3 * side * side).fill(1) }
+  // The solver answers relative to the input's bbox centre.
+  const solver = () => {
+    const { pos, idx } = sheet()
+    return {
+      bytes: encodeMesh(
+        pos.map((v, i) => (i % 3 < 2 ? v - (side - 1) / 2 : v)),
+        idx,
+      ),
+      stats: null,
+    }
+  }
+
+  it.each([
+    ["simplifies Auto's surface to the triangle limit, and says what was solved", { maxTriangles: 500 }, 500],
+    ['leaves a surface within the limit as solved', { maxTriangles: 5000 }, 3042],
+    ['leaves the surface of a depth set by hand as solved', { maxTriangles: 500, depth: 6 }, 3042],
+  ])('%s', (_name, settings, count) => {
+    const lines = []
+    const m = generateMesh(dense, solver, { mergeCell: 1, ...settings }, (line) => lines.push(line))
+    expect(m.count).toBe(count)
+    expect(m.summary.solvedTriangles).toBe(3042)
+    expect(m.idx.length).toBe(3 * count)
+    expect(m.col === null || m.col.length === 3 * m.nVerts).toBe(true)
+    expect(lines.some((l) => l.includes('simplified 3,042 solved triangles to 500'))).toBe(count === 500)
+    // The open border of the sheet stays where it was.
+    const xs = Array.from({ length: m.nVerts }, (_, i) => m.pos[3 * i])
+    expect([Math.min(...xs), Math.max(...xs)]).toEqual([expect.closeTo(0, 3), expect.closeTo(side - 1, 3)])
+  })
+
+  it('warns where the simplification stops above the limit', () => {
+    // A tetrahedron: no collapse leaves a closed surface of fewer.
+    const tetrahedron = () => ({
+      bytes: encodeMesh(
+        Float32Array.of(0, 0, 0, 9, 0, 0, 0, 9, 0, 0, 0, 9),
+        Uint32Array.of(0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3),
+      ),
+      stats: null,
+    })
+    const lines = []
+    generateMesh(dense, tetrahedron, { mergeCell: 1, maxTriangles: 1 }, (line, level) => lines.push([level, line]))
+    expect(lines.filter(([level]) => level === 'warn').map(([, line]) => line)).toEqual([
+      expect.stringMatching(/^Mesh: .*stopped at 4 of target 1/),
+    ])
+  })
+
+  // A noisy object's cloud fills far more leaves than its area says: the cap holds by the
+  // leaves filled. A depth set by hand is not touched.
+  it.each([
+    ['a level coarser at a time while the filled leaves pass the cap', {}, 6],
+    ['as asked where the depth is set by hand', { depth: 7 }, 7],
+  ])('solves %s', (_name, more, depth) => {
+    const side = 512
+    const pos = new Float32Array(3 * side * side)
+    for (let i = 0; i < side * side; i++) pos.set([i % side, Math.floor(i / side), 0], 3 * i)
+    const cloud = { count: side * side, pos, nrm: new Float32Array(3 * side * side).fill(1) }
+    const ctx = prepareMesh(cloud, { mergeCell: 1, trianglesPerSample: 1e9, ...more })
+    expect(ctx.depth).toBe(depth)
+  })
+
+  // Ground that few photos see is kept near its points: for Auto, and with a vertical to
+  // tell it from what the solve makes past the last point.
+  it.each([
+    ['keeps thinly covered ground near its points in a scene with a vertical', { up: [0, 0, 1] }, true],
+    ['does not without a vertical', {}, false],
+    ['does not for a depth set by hand', { up: [0, 0, 1], depth: 6 }, false],
+    ['does not with the trim off', { up: [0, 0, 1], trim: 'off' }, false],
+    ['does not with Strong trimming, which is asked to remove it', { up: [0, 0, 1], trim: 'strong' }, false],
+  ])('%s', (_name, more, kept) => {
+    const { solveArgs } = prepareMesh(dense, { mergeCell: 1, ...more })
+    expect(solveArgs.nearKeep > 0).toBe(kept)
+    expect(solveArgs.up).toEqual(kept ? [0, 0, 1] : null)
+  })
+
+  it("solves at Auto's leaf up to 4 M triangles, or up to a larger limit, not to the limit itself", () => {
+    // 2^13 points a side at spacing 1: two spacings a leaf is depth 12, capped by the solve.
+    const basis = { count: 2 ** 26, spacing: 1, extent: 2 ** 13 }
+    const depthOf = (maxTriangles) => autoSolveDepth(basis, { leafSpacings: 2, maxTriangles }).depth
+    expect(depthOf(350_000)).toBe(depthOf(4_000_000))
+    expect(depthOf(350_000)).toBe(autoMeshDepth(basis, { leafSpacings: 2, maxTriangles: 4_000_000 }).depth)
+    expect(depthOf(20_000_000)).toBe(depthOf(350_000) + 1)
+  })
+})
+
 describe('the octree that the plan of a mesh counted', () => {
   const n = 4000
   const pos = scatter(n, [120, 90, 3])
@@ -518,6 +621,21 @@ describe('subsampleForMesh', () => {
     expect([...r.nrm]).toEqual([1, 0, 0, 0, 1, 0])
     expect([...r.wgt]).toEqual([2, 2])
   })
+
+  // A large cloud fills more cells at a fine leaf than a Map holds (2^24).
+  it('makes a sample of each of more than 2^24 cells', () => {
+    const [w, h] = [4200, 4000]
+    const pos = new Float32Array(3 * w * h),
+      nrm = new Float32Array(3 * w * h)
+    for (let i = 0; i < w * h; i++) {
+      pos[3 * i] = (i % w) + 0.5
+      pos[3 * i + 1] = Math.floor(i / w) + 0.5
+      nrm[3 * i + 2] = 1
+    }
+    const r = subsampleForMesh(pos, nrm, 1)
+    expect(r.wgt.length).toBe(w * h)
+    expect([r.pos[0], r.pos[1], r.pos.at(-3), r.pos.at(-2)]).toEqual([0.5, 0.5, w - 0.5, h - 0.5])
+  }, 120_000)
 
   it('keeps every point when cell <= 0, relative to the origin, with unit support', () => {
     const pos = Float64Array.from([100.5, 200.25, 3])

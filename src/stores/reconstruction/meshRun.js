@@ -30,8 +30,9 @@ import { withMemoryStep, budgetWithin, showRefusal, stepSettings } from '../memo
 import { withoutBudget } from '../../core/memLedger.js'
 
 // The bar's share of the surface when the run textures the mesh too; the texture takes
-// the rest. The two take about as long (an object of 6,000 triangles: 2.2 s and 2.0 s).
-const MESH_TEXTURE_SPLIT = 0.5
+// the rest. The fine solve takes several times the texture (blocks of 77 to 250 photos:
+// 120 to 230 s and 15 to 30 s).
+const MESH_TEXTURE_SPLIT = 0.85
 
 export function createMeshRun({
   activeRegion,
@@ -47,6 +48,8 @@ export function createMeshRun({
   save,
   textureForMesh = null,
   upsertMeshCloud,
+  // The scene's vertical in the model's frame (an aerial survey's), or null.
+  vertical = () => null,
   // As in productRuns.js: it may wait, so the run reads its inputs before it.
   withLodBuildsHeld = (step) => step(),
   // The arrays of a cloud kept in its octree, for as long as a run reads them (cloudLod.js).
@@ -175,6 +178,8 @@ export function createMeshRun({
     // frame — the computed cloud and its edits. An imported cloud (or an edit of one)
     // has its own spacing, which the worker estimates.
     const mergeCell = picked.imported ? 0 : (denseSummary.value?.mergeCell ?? 0)
+    // An imported cloud's vertical is not known: it need not be in this model's frame.
+    const up = picked.imported ? null : vertical()
     log(
       `Mesh: source "${picked.name ?? 'Dense'}" (${picked.count.toLocaleString('en')} points` +
         `${picked.derived ? ', edited' : ''}${picked.imported ? ', imported' : ''})`,
@@ -190,13 +195,13 @@ export function createMeshRun({
       return
     }
     return withLodBuildsHeld(() =>
-      buildMesh({ step, tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture }, onProgress),
+      buildMesh({ step, tRun, dense, clipped, mergeCell, up, photos, meshSettings, replaceMain, texture }, onProgress),
     )
   }
 
   // generateMesh's run, on the inputs it read when it was started.
   async function buildMesh(
-    { step, tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture },
+    { step, tRun, dense, clipped, mergeCell, up, photos, meshSettings, replaceMain, texture },
     onProgress,
   ) {
     // A shared cloud (core/bigArray.js, past 178 M points) goes as a view of itself:
@@ -207,11 +212,13 @@ export function createMeshRun({
     const input = {
       dense: { count: clipped ? clipped.count : dense.count, pos: posCopy, col: colCopy, nrm: nrmCopy },
       // Debug ▸ Flags / `set mesh.…` (stores/tuningOverrides.js).
-      settings: applyTuningOverrides('mesh', { ...meshSettings, mergeCell }, (m) => log(m, 'warn', 'Products')),
+      settings: applyTuningOverrides('mesh', { ...meshSettings, mergeCell, up }, (m) => log(m, 'warn', 'Products')),
     }
     // A solve gets what is free beside the input the worker is handed (a shared cloud goes
     // as a view, so it takes nothing more).
     input.settings.stepBytes = step.freeBytes
+    // Tiles run side by side in the step's working memory only (solveOnPool).
+    input.settings.workingBytes = Math.min(step.ramBytes, step.freeBytes)
     input.settings.inputBytes = [posCopy, colCopy, nrmCopy].reduce(
       (n, a) => n + (a && !isSharedArray(a) ? a.byteLength : 0),
       0,
@@ -351,19 +358,23 @@ export function createMeshRun({
       } catch (err) {
         // A solve that ran out of memory against its plan, and nothing larger is free: the
         // mesh is made of solves of half that size, in tiles or else at a lower octree
-        // depth, which the plan says. One that was only tried is planned by what it can take
-        // at most.
+        // depth, which the plan says.
         const need = solveMemoryNeed(err)
         if (!need) throw err
         onLog(`Mesh: a solve needs ${formatBytes(need.needBytes)}, more than it can get: planning smaller ones`, 'warn')
-        prep = await prepare({ worstCase: true, ...(prep.tried ? {} : { maxSolveBytes: prep.solveBytes / 2 }) }, [])
+        prep = await prepare({ maxSolveBytes: prep.solveBytes / 2 }, [])
       }
     }
     // The solver workers' heaps stay at their largest solve while they live: give them up
     // before worker 0 joins the tiles and colours the mesh (quarry at depth 11, 16 GB
     // budget: the join at 28–32 GB before, 6–9 GB after).
     releaseIdleWorkers({ keep: [0] })
+    // The join, the simplification and the colouring, which the plan made room for.
+    const finish = prep.heldBytes + (prep.finishBytes ?? 0)
+    if (!step.reserve(finish)) throw step.refusal(finish, 'mesh')
     if (prep.share) onProgress?.(1, 1, msg('progress.label.joiningTiles'), 1 - JOIN, 'join')
+    else if (prep.simplifyTo > 0 && results[0].solved?.nTris > prep.simplifyTo)
+      onProgress?.(1, 1, msg('progress.label.simplifying'), 1 - JOIN, stage)
     return workerMeshFinish({ runId, results }, { worker: 0, onLog })
   }
   const onLog = (m, l, c) => log(m, l, c ?? 'Products')
@@ -375,18 +386,22 @@ export function createMeshRun({
   // worker 0, which holds the run. A solve that turns out to need more than was reserved for
   // it goes again once that is: fewer run beside it. → their results, in order.
   async function solveOnPool(step, prep, onProgress, { stage }) {
-    const { share, task: whole, solveBytes, heldBytes } = prep
+    const { share, task: whole, solveBytes, heldBytes, tileThreadBytes = 0 } = prep
     const tiles = share?.tiling.tiles ?? [{ samples: 0 }]
     const n = tiles.length
     // A budget entered as a step's working memory can be more than the computer has free.
     const working = Math.min(step.ramBytes, step.freeBytes)
     const workers = Math.max(1, Math.min(POOL_SIZE - 1, n, Math.floor((working - heldBytes) / solveBytes)))
-    const together = workers * solveBytes
+    // A tile with no other beside it is solved on the threads, where their memory fits too.
+    const alone =
+      !!share && workers === 1 && tileThreadBytes > 0 && step.reserve(heldBytes + solveBytes + tileThreadBytes)
+    const jobBytes = alone ? solveBytes + tileThreadBytes : solveBytes
+    const together = workers * jobBytes
     if (!step.reserve(heldBytes + together)) throw step.refusal(heldBytes + together, 'mesh')
     if (share)
       onLog(
         `Mesh: ${n} tiles on ${pluralize(workers, 'worker')} (a solve ≤ ${formatBytes(solveBytes)} each, ` +
-          `${workers > 1 ? `side by side in the ${formatBytes(working)} a step works with` : 'one at a time'}; ` +
+          `${workers > 1 ? `side by side in the ${formatBytes(working)} a step works with` : `one at a time${alone ? ' on several threads' : ''}`}; ` +
           `the input holds ${formatBytes(heldBytes)})`,
         'info',
       )
@@ -419,7 +434,7 @@ export function createMeshRun({
     }
     // Largest tiles first, so the pool does not end on one long straggler.
     const queue = tiles
-      .map((t, i) => ({ i, samples: t.samples, bytes: solveBytes, bits: 32 }))
+      .map((t, i) => ({ i, samples: t.samples, bytes: jobBytes, bits: 32, threads: !share || alone }))
       .sort((a, b) => b.samples - a.samples)
     const idle = Array.from({ length: workers }, (_, w) => 1 + w)
     const running = new Set()
@@ -430,8 +445,12 @@ export function createMeshRun({
       used += job.bytes
       const run = solve(job, worker)
         .catch((err) => {
-          // The worker said why; a fresh one solves it on one thread.
-          if (err.code === THREADS_FAILED) return void queue.unshift({ ...job, threads: false })
+          // The worker said why; a fresh one solves it on one thread, and no tile after it
+          // starts the threads again: each would wait for them as long, to the same end.
+          if (err.code === THREADS_FAILED) {
+            for (const waiting of queue) waiting.threads = false
+            return void queue.unshift({ ...job, threads: false })
+          }
           const need = solveMemoryNeed(err)
           // One solve that fails fails the mesh: no other is started.
           if (!need?.bits || heldBytes + need.needBytes > step.freeBytes) return void (failed ??= err)

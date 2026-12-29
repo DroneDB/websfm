@@ -4,9 +4,9 @@ export default {
   title: 'Mesh rechnen',
   run: 'Mesh rechnen',
   preset: {
-    low: { label: 'Grob', blurb: 'Bis 250 Tsd. Dreiecke · schnelle Vorschau' },
+    low: { label: 'Grob', blurb: 'Bis 350 Tsd. Dreiecke · leicht anzusehen und zu teilen' },
     medium: { label: 'Ausgewogen', blurb: 'Bis 1 Mio. Dreiecke · Standard' },
-    high: { label: 'Fein', blurb: 'Bis 4 Mio. Dreiecke · langsam, braucht viel Speicher' },
+    high: { label: 'Fein', blurb: 'Bis 4 Mio. Dreiecke · große Dateien, schwer anzuzeigen' },
   },
   noDense:
     'Noch keine dichte Punktwolke. Rechnen Sie zuerst eine (<strong>Rekonstruktion ▸ Dense-Modell</strong>): Das Mesh rekonstruiert eine Oberfläche über der dichten Punktwolke.',
@@ -25,17 +25,17 @@ export default {
     depth: {
       label: 'Octree-Tiefe',
       unit: 'Ebenen',
-      hint: '0 = Auto: aus der Punktwolke gewählt, nach Blattgröße und Dreieckslimit unten.',
+      hint: '0 = Auto: aus der Punktwolke gewählt, nach der Blattgröße unten; danach wird die Oberfläche auf das Dreieckslimit vereinfacht.',
     },
     leafSpacings: {
       label: 'Blattgröße',
       unit: '× Punktabstand',
-      hint: 'Wie fein Auto geht: das Octree-Blatt, das es anstrebt, in Punktabständen der Wolke.',
+      hint: 'Wie fein Auto die Oberfläche löst: das Octree-Blatt, das es anstrebt, in Punktabständen der Wolke.',
     },
     maxTriangles: {
       label: 'Dreieckslimit',
       unit: 'Dreiecke',
-      hint: 'Auto senkt die Tiefe, bis das Mesh innerhalb dieser Größe bleibt.',
+      hint: 'Die Größe des Mesh: Auto vereinfacht die gelöste Oberfläche auf höchstens so viele Dreiecke.',
     },
     screening: {
       label: 'Screening-Gewicht',
@@ -94,8 +94,7 @@ export default {
       fixedBare: 'mit Octree-Tiefe {depth, number} (gesenkt, wenn die Punktwolke dafür zu dünn ist)',
       unknown:
         'mit der Octree-Tiefe für Blätter von etwa {leaf, number} Punktabständen und höchstens {max} Dreiecken, beim Lauf aus der Punktwolke gewählt',
-      triangles: 'mit Octree-Tiefe {depth, number} ({what}): das meiste Detail innerhalb von {max} Dreiecken',
-      leaves: 'mit Octree-Tiefe {depth, number} ({what}): die Tiefe für Blätter von etwa {leaf, number} Punktabständen',
+      auto: 'mit Octree-Tiefe {depth, number} ({what}), gröber, wenn die Punktwolke verrauscht oder der Speicher knapp ist{simplified, select, yes {, danach auf höchstens {max} Dreiecke vereinfacht} other {}}',
     },
     solve: {
       none: 'Noch keine dichte Punktwolke mit Normalen: Zuerst verdichten.',
@@ -105,6 +104,7 @@ export default {
       onePiece: ' Immer in einem Stück: Eine Szene, die für ein Lösen zu groß ist, bricht mit einer Meldung ab.',
       tiles: ' In Kacheln, an ihren Nähten verschweißt, wenn ein Lösen nicht in den Speicher passt.',
       heavy: ' Ein Mesh dieser Größe braucht womöglich mehr Speicher, als ein Browser-Tab hat.',
+      long: ' Eine so feine Oberfläche dauert mehrere Minuten; das Fortschrittsfenster nennt die Restzeit.',
     },
     dist: 'Dreiecke, die weiter als {n, number} Abtastabstände von jedem Punkt liegen',
     trim: {

@@ -55,7 +55,7 @@ const input = (pos, settings) => ({
     gsd: 0.02,
     extent: 'all',
     aggregate: 'median',
-    fillArea: false,
+    fillArea: 'off',
     fillRadius: 2,
     memBudgetBytes: 2 ** 31,
     ...settings,
@@ -146,8 +146,13 @@ describe('a DSM over its surveyed area', () => {
   })
   const run = async (settings, more = {}, said = []) => {
     const res = await workerOps().generateDem(
-      [{ ...input(holed(), { fillArea: true, aggregate: 'surface', ...settings }), cameras, ...more }],
-      { emit: (ev, [a]) => (ev === 'notice' || ev === 'reserve') && said.push({ ev, ...a }) },
+      [{ ...input(holed(), { fillArea: 'on', aggregate: 'surface', ...settings }), cameras, ...more }],
+      {
+        emit: (ev, [a, level]) => {
+          if (ev === 'notice' || ev === 'reserve') said.push({ ev, ...a })
+          if (ev === 'log') said.push({ ev, text: a, level })
+        },
+      },
     )
     const col = Math.floor((50 - res.originX) / res.gsd),
       row = Math.floor((res.originY - 3) / res.gsd)
@@ -196,7 +201,7 @@ describe('a DSM over its surveyed area', () => {
     // Beside the blocks, the plan holds the whole plane and the fill of the cells no point
     // fell in, over four in five here.
     const unfilled = []
-    await run({ gsd: 0.02, demShares: 1, fillArea: false }, {}, unfilled)
+    await run({ gsd: 0.02, demShares: 1, fillArea: 'off' }, {}, unfilled)
     const cells = one.fullWidth * one.fullHeight
     const planned = [said, unfilled].map((list) => list.find((s) => s.ev === 'reserve').bytes)
     expect(planned[0] - planned[1]).toBeGreaterThan(demAreaBytes(cells, 0.8 * cells))
@@ -205,7 +210,7 @@ describe('a DSM over its surveyed area', () => {
     const ops = workerOps()
     const pos = sharedArray(Float64Array, 3 * n, { minBytes: 0 })
     pos.set(holed())
-    const settings = { gsd: 0.02, fillArea: true, aggregate: 'surface', demShares: 2 }
+    const settings = { gsd: 0.02, fillArea: 'on', aggregate: 'surface', demShares: 2 }
     const first = await ops.generateDem([{ ...input(pos, settings), cameras }], { emit })
     const { plan, geom, opts, nBlocks, workers } = first.split
     expect(workers).toBe(2)
@@ -221,6 +226,118 @@ describe('a DSM over its surveyed area', () => {
       expect(new Uint8Array(await other.cog.arrayBuffer())).toEqual(new Uint8Array(await one.cog.arrayBuffer()))
     }
   }, 180_000)
+
+  // The strip with a few points far off both ends, too few to be of its dense core: the
+  // surveyed area reaches them, and its box is twice the core's.
+  const spread = () => {
+    const pos = new Float64Array(3 * (n + 40))
+    pos.set(holed())
+    for (let k = 0; k < 40; k++) pos.set([k % 2 ? 145 : -45, (k % 20) / 4, 20], 3 * (n + k))
+    return pos
+  }
+
+  it("plans the grid again on the dense core's box where the area's fill does not fit", async () => {
+    const said = []
+    // Room for the survey and for the core's grid, not for the area's and its fill.
+    const res = await workerOps().generateDem(
+      [
+        {
+          points: { pos: spread(), count: n + 40 },
+          cameras,
+          frame,
+          settings: { gsd: 0.025, extent: 'core', fillArea: 'on', aggregate: 'surface', memBudgetBytes: 160 * 2 ** 20 },
+        },
+      ],
+      { emit: (ev, [a]) => ev === 'notice' && said.push(a.change.key) },
+    )
+    expect(said).toContain('memory.change.demArea')
+    expect((res.fullWidth ?? res.width) * (res.fullGsd ?? res.gsd)).toBeLessThan(120)
+  })
+
+  it('says how many points a grid over the area leaves out', async () => {
+    const pos = new Float64Array(3 * (n + 10_000))
+    pos.set(holed())
+    // A sparse line of points far past what any photo sees.
+    for (let k = 0; k < 10_000; k++) pos.set([600 + (k % 100) * 4, 300 + Math.floor(k / 100) * 4, 20], 3 * (n + k))
+    const said = []
+    await workerOps().generateDem(
+      [
+        {
+          points: { pos, count: n + 10_000 },
+          cameras,
+          frame,
+          settings: { gsd: 0.5, extent: 'core', fillArea: 'on', aggregate: 'surface', memBudgetBytes: 2 ** 31 },
+        },
+      ],
+      { emit: (ev, args) => ev === 'log' && said.push(args) },
+    )
+    const left = said.filter(([text]) => text.includes('10,000 of 70,000 points'))
+    expect(left.map(([, level]) => level)).toEqual(['warn'])
+  })
+
+  it('keeps every photo for the frame and only the enabled ones for the area', async () => {
+    // Narrower photos, the eastern half of them tilted a little and disabled: the frame's
+    // up is that of all of them, and nothing sees the eastern gap.
+    const tilt = 0.05
+    const narrow = cameras.map(({ t: _t, ...c }, i) => {
+      const C = [10 * i, 3, 100]
+      const Rx =
+        i > 5
+          ? [
+              [1, 0, 0],
+              [0, -Math.cos(tilt), Math.sin(tilt)],
+              [0, -Math.sin(tilt), -Math.cos(tilt)],
+            ]
+          : R
+      return {
+        ...c,
+        uuid: `n${i}`,
+        R: Rx,
+        t: Rx.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])),
+        K: { fx: 2000, fy: 2000, cx: 500, cy: 400 },
+      }
+    })
+    const pos = () => {
+      const p = terrain()
+      for (let i = 0; i < n; i++)
+        if (p[3 * i] > 85 && p[3 * i] < 92 && p[3 * i + 1] > 1 && p[3 * i + 1] < 5) p[3 * i] -= 40
+      return p
+    }
+    const dem = (list) =>
+      workerOps().generateDem(
+        [
+          {
+            points: { pos: pos(), count: n },
+            cameras: list,
+            frame: { kind: 'local' },
+            settings: { gsd: 0.5, extent: 'core', fillArea: 'on', aggregate: 'surface', memBudgetBytes: 2 ** 31 },
+          },
+        ],
+        { emit },
+      )
+    const all = await dem(narrow)
+    const half = await dem(narrow.map((c, i) => ({ ...c, surveys: i <= 5 })))
+    expect(half.frame).toEqual(all.frame)
+    expect(half.areaFilled).toBeLessThan(all.areaFilled)
+  })
+
+  it('says that every photo is disabled, not that none looks down', async () => {
+    const said = []
+    await run({ gsd: 0.5 }, { cameras: cameras.map((c) => ({ ...c, surveys: false })) }, said)
+    expect(said.filter((s) => s.ev === 'log' && s.text.includes('disabled'))).toHaveLength(1)
+  })
+
+  it('still fills the enclosed gaps where the survey does not fit, and says which it dropped', async () => {
+    const said = []
+    const { res, z } = await run({ gsd: 0.5, memBudgetBytes: 3 * n * 8 + 60 * 2 ** 20 }, {}, said)
+    expect(said.filter((s) => s.ev === 'notice').map((s) => s.change.key)).toEqual(['memory.change.demSurvey'])
+    expect([res.areaFilled ?? 0, Number.isFinite(z)]).toEqual([0, true])
+  })
+
+  it('takes the median and fills no area for an object capture left at Auto', async () => {
+    const { res, z } = await run({ gsd: 0.5, aggregate: 'auto', fillArea: 'auto', sceneType: 'object' })
+    expect([res.aggregate, res.areaFilled ?? 0, res.holesFilled ?? 0, Number.isNaN(z)]).toEqual(['median', 0, 0, true])
+  })
 
   it('fills only the enclosed gaps of an imported cloud, which no photo surveys', async () => {
     const { res, z } = await run({ gsd: 0.5 }, { imported: true })

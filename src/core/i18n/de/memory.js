@@ -37,6 +37,7 @@ export default {
     fusionStep: 'Die dichte Punktwolke liest je Seite der Tiefenkarten nur ein Pixel von {step, number}',
     demMean: 'Jede Zelle erhält den Mittelwert ihrer Punkte, nicht ihre obere Fläche oder den Median',
     demArea: 'Lücken im DEM bleiben leer',
+    demSurvey: 'Das DEM füllt nur die von den Punkten umschlossenen Lücken, nicht das von den Fotos vermessene Gebiet',
     demPoints: 'Nur ein Teil der Punkte der Wolke wird gelesen',
     demSurface: 'Das Orthofoto liest eine gröbere Fassung des DEM',
     meshTiles: 'Das Mesh wird in {n, number} Kacheln berechnet, an deren Grenzen kurze offene Kanten bleiben können',

@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import initRecon from '../../wasm/reconstruction/reconstruction.js'
 import { depthMapForImage } from './mvs.js'
 import { packSparseForDense } from './sparseInput.js'
+import { computeDepthMap } from '../sfm/reconstruction.js'
 import { planeScene, scoreDepth } from '../../../tests/bench/patchmatchCases.js'
 import { refineScale, levelPerturbStarts } from './refineSchedule.js'
 
@@ -18,21 +19,16 @@ beforeAll(async () => {
 })
 
 describe('PatchMatch refinement on a deep scene (real WASM kernel)', () => {
-  const run = async (settings, plane = []) => {
+  // `seed`: added to the random stream's.
+  const run = async (settings, plane = [], seed = 0) => {
     const s = planeScene(...plane)
+    const kernel = (...args) => computeDepthMap(...args.slice(0, 5), { ...args[5], seed: args[5].seed + seed })
     // The schedule on plain NCC: bilateral weighting (the default since 2026-10-26)
     // narrows the effective window, and on this smooth synthetic texture the shallow
     // plane's share within 0.2 % drops 0.44 → 0.43 — a property of the cost, not the
     // schedule (on ETH3D and Aukerman it is neutral or better, docs/METHODS.md).
-    const dm = await depthMapForImage(s.ref, s.sources, packSparseForDense(s.points).pos, {
-      window: 3,
-      iterations: 3,
-      bestK: 2,
-      bilateralSigmaColor: 0,
-      // The schedule over the tie points' own range: a survey searches a wider one.
-      sceneType: 'object',
-      ...settings,
-    })
+    const all = { window: 3, iterations: 3, bestK: 2, bilateralSigmaColor: 0, ...settings }
+    const dm = await depthMapForImage(s.ref, s.sources, packSparseForDense(s.points).pos, all, kernel)
     return scoreDepth(dm, s)
   }
   // Measured 2026-10-08 (share of pixels within 1 % / 0.2 %, median error), deep scene:
@@ -63,9 +59,12 @@ describe('PatchMatch refinement on a deep scene (real WASM kernel)', () => {
     expect(r.median).toBeLessThan(0.0025)
   })
 
-  it('loses nothing on a shallow scene', async () => {
-    const single = await run({ coarseLong: 1000 }, SHALLOW)
-    expect(single.within02).toBeGreaterThan(0.42)
+  it('loses nothing on a shallow scene, which a survey also searches nearer', async () => {
+    // One level's share within 0.2 % varies by 0.7 points with the random stream, more than
+    // the wider search costs where the steps or the draws follow it (0.7 to 4): the mean of four.
+    let within02 = 0
+    for (let k = 0; k < 4; k++) within02 += (await run({ coarseLong: 1000 }, SHALLOW, 7919 * k)).within02 / 4
+    expect(within02).toBeGreaterThan(0.42)
     const pyramid = await run({ coarseLong: 40 }, SHALLOW)
     expect(pyramid.within02).toBeGreaterThan(0.47)
   }, 60_000) // two full kernel runs: ~5 s alone, several times that on a loaded machine

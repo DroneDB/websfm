@@ -1925,9 +1925,13 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   loses a bright low-contrast patch's variance to cancellation.
 - **Refinement schedule** (`core/dense/refineSchedule.js`): each sweep proposes a random
   normal, a depth step and a joint step at scale `s = s₀·0.5^it`; the depth step is
-  `±0.5·s·min(d, d_max − d_min)`, relative to the pixel's **own** depth `d` as COLMAP's
+  `±0.5·s·min(d, span)`, relative to the pixel's **own** depth `d` as COLMAP's
   `PerturbDepth` (a range-sized step is useless to near pixels in a deep oblique scene),
-  bounded by the range so shallow scenes keep fine steps. A coarse-to-fine pyramid
+  bounded by the span so shallow scenes keep fine steps. The span is the range of the tie
+  points, `d_max − d_min` unless a survey also searches nearer than they lie; so is the
+  range that the planar prior's σ_d is a share of. The nearer part is reached by the random
+  depths (the first planes, and one a sweep in ACMH), which cover the whole search; at most
+  a fifth of them fall there (`NEAR_DRAWS`), so that the ground gets its starts. A coarse-to-fine pyramid
   **continues** the decay: each finer level starts at `s₀ = 2×` the scale the coarser one
   ended on (headroom for the upsampled seed's one-coarse-pixel error).
 - **Threads** (CPU): rows run on the threaded build's pool (`DENSE_TUNING.cpuDepthThreads`,

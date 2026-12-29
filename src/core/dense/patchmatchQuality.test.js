@@ -117,31 +117,39 @@ describe('a raised thing that no tie point lies on', () => {
         ground.push({ x: (GROUND * (u - K.cx)) / K.fx, y: (GROUND * (v - K.cy)) / K.fy, z: GROUND })
   const { pos } = packSparseForDense(SparsePoints.fromRecords(ground))
 
-  // Share of the roof's pixels, a window in from its rim, within 1 % of its depth.
-  const roofFound = async (sceneType) => {
-    const settings = { sceneType, viewSelection: 'acmh', coarseLong: 40, iterations: 3, planarPrior: true }
+  // Of the pixels a window away from the roof's rim: the share of the roof's within 1 % of its
+  // depth, and of the ground's within 0.2 %.
+  const FULL = { viewSelection: 'acmh', coarseLong: 40, planarPrior: true }
+  const found = async (sceneType, method = FULL) => {
     const dm = await depthMapForImage(
       { gray: ref.gray, width: W, height: H, K, cam: ref.cam },
       sources,
       pos,
-      settings,
+      { sceneType, iterations: 3, ...method },
       computeDepthMap,
     )
-    const inner = []
+    const hits = { [TOP]: [], [GROUND]: [] }
     for (let v = 6; v < H - 6; v++)
       for (let u = 6; u < W - 6; u++) {
-        const i = v * W + u
-        const inside = [i - 5, i + 5, i - 5 * W, i + 5 * W].every((j) => ref.depth[j] === TOP)
-        if (inside) inner.push(Math.abs(dm.depth[i] - TOP) / TOP <= 0.01)
+        const i = v * W + u,
+          z = ref.depth[i]
+        const inside = [i - 5, i + 5, i - 5 * W, i + 5 * W].every((j) => ref.depth[j] === z)
+        if (inside) hits[z].push(Math.abs(dm.depth[i] - z) / z <= (z === TOP ? 0.01 : 0.002))
       }
-    return inner.filter(Boolean).length / inner.length
+    const share = (all) => all.filter(Boolean).length / all.length
+    return { roof: share(hits[TOP]), ground: share(hits[GROUND]) }
   }
 
-  it('is found from above, at 0.7 of the depth of the ground', async () => {
-    expect(await roofFound('aerial')).toBeGreaterThan(0.9)
-  })
-
-  it('leaves the search of an object capture to its tie points', async () => {
-    expect(await roofFound('object')).toBeLessThan(0.05)
+  // The search of an object capture, which its tie points bound, misses the roof; that of a
+  // survey finds it, and measures the ground around it as finely. (With refinement steps that
+  // follow the wider search, 59 % of the ground in one level, not 73.)
+  it.each([
+    ['the Full method', FULL],
+    ['the Fast one in a single level', { viewSelection: 'bestk', coarseLong: 1000 }],
+  ])('is found from above, at 0.7 of the depth of the ground, by %s', async (_, method) => {
+    const [object, aerial] = [await found('object', method), await found('aerial', method)]
+    expect(object.roof).toBeLessThan(0.05)
+    expect(aerial.roof).toBeGreaterThan(0.9)
+    expect(aerial.ground).toBeGreaterThan(object.ground - 0.03)
   })
 })

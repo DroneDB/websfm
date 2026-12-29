@@ -45,7 +45,10 @@ struct Params {
   // ACMP planar prior (mvs.rs prior_cost): α, γ, 1/(2σ_d²), 1/(2σ_n²).
   priorAlpha : f32, priorGamma : f32, priorIsd : f32, priorIsn : f32,
   // The geometric pass (mvs.rs Geom): weight 0 = off, cap in px.
-  geomW : f32, geomMax : f32, _r0 : u32, _r1 : u32,
+  geomW : f32, geomMax : f32,
+  // The width of the far part of the range, where the surface is expected (mvs.rs
+  // `depth_span`); the whole range unless a survey also searches nearer.
+  depthSpan : f32, _r1 : u32,
 };
 
 struct Src {
@@ -66,6 +69,8 @@ struct Ctrl { mode : u32, parity : u32, iter : u32, scale : f32, rowOffset : u32
 
 // Depth-proposal half-span as a fraction of the current depth at scale 1 (mvs.rs).
 const DEPTH_PERTURB_REL : f32 = 0.5;
+// The largest share of the random depths that fall before the span (mvs.rs).
+const NEAR_DRAWS : f32 = 0.2;
 
 @group(0) @binding(0) var<uniform> params : Params;
 @group(0) @binding(1) var refTex  : texture_2d<f32>;
@@ -109,6 +114,17 @@ fn pcg(s : ptr<function, u32>) -> u32 {
   return (word >> 22u) ^ word;
 }
 fn randf(s : ptr<function, u32>) -> f32 { return f32(pcg(s)) * (1.0 / 4294967296.0); }
+// A random depth of the range (one draw), at most NEAR_DRAWS of them before the span.
+// Twin: mvs.rs rand_depth.
+fn randDepth(s : ptr<function, u32>) -> f32 {
+  let q = randf(s);
+  let range = params.depthMax - params.depthMin;
+  let nearShare = min(1.0 - params.depthSpan / range, NEAR_DRAWS);
+  if (nearShare <= 0.0) { return params.depthMin + q * range; }
+  let far = params.depthMax - params.depthSpan;
+  if (q < nearShare) { return params.depthMin + q / nearShare * (far - params.depthMin); }
+  return far + (q - nearShare) / (1.0 - nearShare) * params.depthSpan;
+}
 fn seedRng(i : u32, a : u32, b : u32, salt : u32) -> u32 {
   var s = i * 747796405u + a * 2654435761u + b * 40503u + salt + 1u;
   s = s ^ (s >> 16u); s = s * 2246822519u; s = s ^ (s >> 13u);
@@ -462,8 +478,8 @@ fn acmhSweep(u : u32, v : u32, i : u32) {
   // current ones into 6 hypotheses, scored with the same weights.
   var rng = seedRng(i, ctrl.iter + 1u, ctrl.parity + 1u, params.seed);
   let shrink = ctrl.scale;
-  let dspan = min(bestD, params.depthMax - params.depthMin) * DEPTH_PERTURB_REL * shrink;
-  let dRand = params.depthMin + randf(&rng) * (params.depthMax - params.depthMin);
+  let dspan = min(bestD, params.depthSpan) * DEPTH_PERTURB_REL * shrink;
+  let dRand = randDepth(&rng);
   let ray = rayAt(u, v);
   let nRand = randNormal(&rng, ray);
   let dPert = clamp(bestD + (randf(&rng) * 2.0 - 1.0) * dspan, params.depthMin, params.depthMax);
@@ -500,7 +516,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
     let seeded = select(0.0, seedDepth[i], params.hasSeed == 1u);
     var d0 : f32;
     if (seeded > 0.0) { d0 = clamp(seeded, params.depthMin, params.depthMax); }
-    else { d0 = params.depthMin + randf(&rng) * (params.depthMax - params.depthMin); }
+    else { d0 = randDepth(&rng); }
     let ray = rayAt(u, v);
     var n0 = randNormal(&rng, ray);
     if (params.hasSeedN == 1u) {
@@ -562,7 +578,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   // Relative to this pixel's depth, decaying across iterations AND pyramid levels
   // (see mvs.rs); kept in lockstep with mvs.rs.
   let shrink = ctrl.scale;
-  let dspan = min(bestD, params.depthMax - params.depthMin) * DEPTH_PERTURB_REL * shrink;
+  let dspan = min(bestD, params.depthSpan) * DEPTH_PERTURB_REL * shrink;
   // (a) current depth + random new normal.
   let ray = rayAt(u, v);
   let randN = randNormal(&rng, ray);

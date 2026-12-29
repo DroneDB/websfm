@@ -144,30 +144,27 @@ export function depthRangeOf(depths) {
 // The depth search of one reference and the number of sparse points it came from: the range
 // of the points the photo sees (seedDepthFromSparse); with a Region, widened where the
 // points inside it pass that range and cut to the depths at which the view holds it
-// (regionPhotos.js regionDepthRange).
+// (regionPhotos.js regionDepthRange). Tie points seldom lie on tree crowns, masts or wires,
+// so their range ends behind them, and the matcher gives their pixels a depth on the
+// ground: a survey from above also searches nearer, down to depthNearShare of the median
+// depth. `depthSpan`: the width of the range without that, present where the search is
+// wider; the surface is expected there, so the refinement steps by it.
 function depthSearch(cam, pos, ref, { region: regionSetting, sceneType }) {
   const found = seedDepthFromSparse(cam, pos, ref.width, ref.height)
   const { depthMax, seeded } = found
-  // Tie points seldom lie on tree crowns, masts or wires, so the range of their depths
-  // ends behind them, and the matcher gives their pixels a depth on the ground. A survey
-  // from above also searches nearer: down to depthNearShare of the median depth.
-  const depthMin =
-    depthMax > 0 && sceneType !== 'object'
-      ? Math.min(found.depthMin, DENSE_TUNING.depthNearShare * found.mid)
-      : found.depthMin
   const region = normalizeRegion(regionSetting)
-  if (!region || !(depthMax > depthMin)) return { depthMin, depthMax, seeded }
-  const inside = seedDepthFromSparse(cam, positionsInRegion(pos, region), ref.width, ref.height)
-  const [near, far] = regionDepthRange(
-    region,
-    cam,
-    ref.K,
-    ref.width,
-    ref.height,
-    [depthMin, depthMax],
-    inside.core ? inside : null,
-  )
-  return { depthMin: near, depthMax: far, seeded }
+  const inside =
+    region && depthMax > found.depthMin
+      ? seedDepthFromSparse(cam, positionsInRegion(pos, region), ref.width, ref.height)
+      : null
+  const searched = (depthMin) =>
+    inside
+      ? regionDepthRange(region, cam, ref.K, ref.width, ref.height, [depthMin, depthMax], inside.core ? inside : null)
+      : [depthMin, depthMax]
+  const own = searched(found.depthMin)
+  if (!(depthMax > 0) || sceneType === 'object') return { depthMin: own[0], depthMax: own[1], seeded }
+  const [near, far] = searched(Math.min(found.depthMin, DENSE_TUNING.depthNearShare * found.mid))
+  return { depthMin: near, depthMax: far, seeded, ...(near < own[0] && { depthSpan: own[1] - own[0] }) }
 }
 
 // ── Coarse-to-fine pyramid helpers (Step 2 — fixes freckle) ──────────────────
@@ -468,7 +465,7 @@ export async function depthMapForImage(
   // working-res projection (most sparse points visible → tightest percentiles).
   const { seeded, ...cut } = depthSearch(refCamScaled, pos, ref, settings)
   // A crop of a photo takes the photo's own range (workers/ops/depthMeasure.js).
-  const { depthMin, depthMax } = settings.depthRange ?? cut
+  const { depthMin, depthMax, depthSpan } = settings.depthRange ?? cut
   if (!(depthMax > depthMin)) return null // no sparse support → can't bound depth
   const tiling = tilingOf(settings, window, depthMin, depthMax)
 
@@ -551,6 +548,7 @@ export async function depthMapForImage(
       {
         depthMin,
         depthMax,
+        depthSpan,
         seedDepth,
         window,
         iterations: levelIters,
@@ -578,7 +576,8 @@ export async function depthMapForImage(
   // ACMP (Xu & Tao 2020): the credible pixels of the finished map, triangulated in the image,
   // give every pixel inside a triangle a planar prior (planarPrior.js), and PatchMatch runs
   // again at the working resolution from this map with that prior in its cost (mvs.rs
-  // prior_cost). The paper's α 0.18, γ 0.5, σ_d = range / 64, σ_n = 5°.
+  // prior_cost). The paper's α 0.18, γ 0.5, σ_d = range / 64 (the tie points' own range
+  // where a survey searches nearer: what a plane may miss does not grow with it), σ_n = 5°.
   if (boolOpt(settings.planarPrior, DENSE_TUNING.planarPrior)) {
     const L = levels[levels.length - 1]
     const ppOpts = {
@@ -597,11 +596,12 @@ export async function depthMapForImage(
     const kopts = {
       depthMin,
       depthMax,
+      depthSpan,
       seedDepth: dm.depth,
       seedNormals: dm.normals ?? null,
       priorAlpha: DENSE_TUNING.priorAlpha,
       priorGamma: DENSE_TUNING.priorGamma,
-      priorSigD: (depthMax - depthMin) / 64,
+      priorSigD: (depthSpan ?? depthMax - depthMin) / 64,
       priorSigN: (DENSE_TUNING.priorSigNDeg * Math.PI) / 180,
       window,
       iterations: numOpt(settings.priorIterations, DENSE_TUNING.priorIterations, DENSE_KNOB_RANGES.priorIterations),
@@ -731,7 +731,12 @@ export async function geomDepthMapForImage(
 ) {
   const window = numOpt(settings.window, DEPTHMAP_DEFAULTS.window, { int: true, min: 1 })
   const bestK = numOpt(settings.bestK, 3, { int: true, min: 1 })
-  const { depthMin, depthMax, seeded } = depthSearch({ R: ref.cam.R, t: ref.cam.t, K: ref.K }, pos, ref, settings)
+  const { seeded, depthMin, depthMax, depthSpan } = depthSearch(
+    { R: ref.cam.R, t: ref.cam.t, K: ref.K },
+    pos,
+    ref,
+    settings,
+  )
   if (!(depthMax > depthMin)) return null
   const srcs = sources.map((s) => {
     const { R, t } = relativePose(ref.cam, s.cam)
@@ -749,6 +754,7 @@ export async function geomDepthMapForImage(
     {
       depthMin,
       depthMax,
+      depthSpan,
       seedDepth: photo.depth,
       seedNormals: photo.normals ?? null,
       srcDepth,

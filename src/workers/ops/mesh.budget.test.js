@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeMeshOps } from './mesh.js'
-import { HEAP32_BYTES } from '../../core/products/meshMemory.js'
+import { finishBytes, HEAP32_BYTES } from '../../core/products/meshMemory.js'
 import { render } from '../../core/i18n/index.js'
 
 // What is planned before any solve: the solver never runs.
@@ -64,8 +64,8 @@ describe('the memory plan of a mesh', () => {
     expect(alone.solveBytes).toBeLessThan(HEAP32_BYTES)
     caps.threads = 4
     expect((await prepare(step)).plan.solveBytes).toBe(alone.solveBytes + 2 ** 28)
-    // A step that holds the solve and no more keeps its plan.
-    const tight = await prepare({ ...step, stepBytes: alone.heldBytes + alone.solveBytes })
+    // A step that holds the solve and what follows it, and no more, keeps its plan.
+    const tight = await prepare({ ...step, stepBytes: alone.heldBytes + alone.solveBytes + alone.finishBytes })
     expect(tight.plan).toMatchObject({ depth: DEPTH - 1, solveBytes: alone.solveBytes, task: { whole: true } })
     expect(tight.changes).toEqual([])
   })
@@ -137,16 +137,48 @@ describe('the memory plan of a mesh', () => {
     expect(Number.parseFloat(notices[0].need)).toBeGreaterThan(Number.parseFloat(notices[0].available))
   })
 
-  // The join, the simplification and the colouring follow the solves, however small those are.
+  // The join, the simplification and the colouring follow the solves, however small those
+  // are: here 4.4 GiB for the 262,144 samples of the ground.
+  const many = { depth: 0, leafSpacings: 1, maxTriangles: 20e6, trianglesPerSample: 30 }
+
   it.each([
-    ['a lower depth, said before the start, where the step does not hold them', 4, 1, 'memory.change.meshFinish'],
-    ['the depth asked where it does', 16, 0, 'memory.change.meshTiles'],
+    ['a lower depth, said before the start, where the step does not hold them', 4, 1, ['memory.change.meshFinish']],
+    ['the depth asked, with nothing to say, where it does', 16, 0, []],
   ])('plans for what follows the solves: %s', async (_name, gib, lower, said) => {
-    const many = { depth: 0, leafSpacings: 1, maxTriangles: 20e6, trianglesPerSample: 30 }
     const { plan, changes } = await prepare({ stepBytes: gib * GiB, ...many })
     expect(plan.depth).toBe(DEPTH - lower)
-    expect(plan.heldBytes + plan.finishBytes).toBeLessThanOrEqual(gib * GiB)
-    expect(changes.map((c) => c.key)).toEqual(gib > 4 && plan.task ? [] : [said])
+    expect(plan.heldBytes + plan.solveBytes + plan.finishBytes).toBeLessThanOrEqual(gib * GiB)
+    expect(changes.map((c) => c.key)).toEqual(said)
+  })
+
+  it('gives, where the finish does not fit, the memory of tiles and finish as what is needed', async () => {
+    // A depth finer than the ground's samples, whose one solve is many times a tile's.
+    const fine = { ...many, depth: DEPTH + 1, minLeafSpacings: 0.1 }
+    const { notices } = await prepare({ stepBytes: 4 * GiB, ...fine })
+    // The input, one tile of at most 3 GiB and the finish; not the whole solve.
+    const tiled = (0.25 * GiB + 3 * GiB + finishBytes(SIDE * SIDE * 30, 0)) / GiB
+    expect(Number.parseFloat(notices[0].need)).toBeLessThanOrEqual(tiled + 0.1)
+    expect(Number.parseFloat(notices[0].need)).toBeGreaterThan(Number.parseFloat(notices[0].available))
+  })
+
+  // One worker does the solves and what follows them; more than one give the solver's heaps up
+  // between. The tiles, and so the mesh, are the same.
+  it('is the same for one worker as for a pool', async () => {
+    const planned = async (op) => {
+      const said = []
+      const emit = (ev, [a]) => {
+        if (ev === 'notice') said.push(a.change.key)
+        if (ev === 'log') said.push(...(a.match(/depth \d+ \(leaf|in \d+ tiles \([^)]*\)/g) ?? []))
+      }
+      const settings = { mergeCell: 1, inputBytes: 0.25 * GiB, stepBytes: 6 * GiB, ...many }
+      // The solver is not there: what was said before it is the plan.
+      const ops = makeMeshOps()
+      await ops[op]([{ dense: ground, settings, runId: 'r' }], { emit }).catch(() => {})
+      return said
+    }
+    const pool = await planned('meshPrepare')
+    expect(pool.length).toBeGreaterThan(0)
+    expect(await planned('meshify')).toEqual(pool)
   })
 
   describe('with nothing that ends the surface at the samples', () => {
@@ -173,13 +205,13 @@ describe('the memory plan of a mesh', () => {
 
     it('is tiles there where those fit, and not a solve that can pass what the step has', async () => {
       const { plan, changes } = await prepare({
-        stepBytes: 4.55 * GiB,
+        stepBytes: 4.6 * GiB,
         ...open,
         depth: DEPTH - 2,
         tileHeapBytes: 8 * GiB,
       })
       expect(plan).toMatchObject({ depth: DEPTH - 2 })
-      expect(plan.heldBytes + plan.solveBytes).toBeLessThanOrEqual(4.55 * GiB)
+      expect(plan.heldBytes + plan.solveBytes + plan.finishBytes).toBeLessThanOrEqual(4.6 * GiB)
       expect(changes).toMatchObject([{ key: 'memory.change.meshTiles' }])
     })
 

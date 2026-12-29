@@ -2642,9 +2642,10 @@ point would not do: a roof that a short exposure colours is seen by longer ones 
 their gains cancel its own. A graph-cut seam may give the cell to another photo, whose gain
 then differs from the level by what the smoothing leaves. Where one photo burnt a surface
 out and its neighbour did not, no gain makes them agree, and their border shows on it. Every
-spot keeps about the
-exposure of its own photo, and both sides of a seam are divided by the same number, so
-neighbours stay matched. A real change of light across the block (a cloud shadow, two
+spot keeps about the exposure of its own photo where the photos around it were exposed
+alike; a single photo exposed otherwise than all its neighbours keeps only a part of its
+own. Both sides of a seam are divided by the same number, so
+neighbours stay matched. A surface without any depth takes the level of its rim. A real change of light across the block (a cloud shadow, two
 flights at different hours) becomes a slow change of brightness, never an edge. Each
 channel has its own level, so near-white surfaces keep the tint of their photos. The
 divide is after the blending, before the shoulder, the same for any split into blocks and

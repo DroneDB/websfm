@@ -9,8 +9,8 @@
 //   the surface          5 B a cell, twice while it is copied to shared memory; a mesh and its
 //                        copy in the frame beside it while it is made
 //   the survey           (1 + a) maps of 7 B (11 with their cost) × m, a decodes, 203 B a
-//                        cell of the seams' grid (at most 2²⁰), 64 B a sighting of the
-//                        colour balance
+//                        cell of the seams' grid (at most 2²⁰), and what the
+//                        colour balance holds at one time (orthoMosaic.js)
 //   the labels           4 B a run, guessed at a run every dozen cells of the blocks'
 //                        windows; twice while they are handed over, or throughout without
 //                        shared memory

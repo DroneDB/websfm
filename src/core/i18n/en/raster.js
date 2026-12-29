@@ -232,7 +232,7 @@ export default {
       },
       colourBalance: {
         label: 'Colour balance',
-        hint: 'Evens out exposure between photos with one brightness gain per photo and colour, fitted where photos overlap.',
+        hint: 'Matches neighbouring photos with one brightness gain per photo and colour, fitted where photos overlap. Each spot keeps about the exposure of its own photo.',
       },
       seamBlend: {
         label: 'Seam blending',
@@ -284,8 +284,8 @@ export default {
       mosaic: 'Each area comes from one photo, {seams}; {balance}; seams {blend}.',
       seamsGraph: 'with seams where neighbouring photos agree, around buildings and trees',
       seamsNadir: 'the one looking most straight down, with seams halfway between photo centres',
-      balanceOn: 'exposure evened out with one gain per photo and colour',
-      balanceOff: 'no exposure balancing',
+      balanceOn: 'neighbouring photos matched with one gain per photo and colour',
+      balanceOff: 'photos not matched',
       multiband: 'blended by frequency',
       feather: 'cross-faded over {w, number} % of the short side (at most 128 px)',
       hard: 'left hard',

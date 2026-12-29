@@ -663,7 +663,10 @@ node scripts/bench/inputs/make.mjs aukerman --build <build> --version 1
 node scripts/bench/inputs/verify.mjs aukerman                                  # or --version, --stage, --build
 ```
 
-The sets are in `inputs/sets.json`; `all` names Aukerman, Waterbury, Wietrznia, Conch and Zoo.
+The sets are in `inputs/sets.json`; `all` names Brighton, Sheffield 3, Aukerman, Waterbury,
+Wietrznia, Conch and Zoo. The first two are small (18 and 32 photos of 12 MP or less): try a
+change on them first. They show an error, another digest or a hole in minutes, but have no
+measured truth.
 `make` first tries the run with the exports on 20 photos, and stops there if a stage gives no
 digest or a project holds what its stage must make. It then runs the complete chain once
 without stopping and once with a project export before each stage, and publishes only when

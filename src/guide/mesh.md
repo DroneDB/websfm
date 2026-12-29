@@ -71,8 +71,8 @@ around stray specks. **Strong** also removes thinly observed surface, which can 
 holes. **Off** keeps the closed surface, for a watertight solid with invented geometry
 where nothing was seen.
 
-In an aerial project, with **Octree depth** on Auto, ground that only a few photos see, as
-at the edges of a flight, is kept too: surface that faces up, close to points that face the
+In an aerial project, with **Gentle** trimming and **Octree depth** on Auto, ground that only
+a few photos see, as at the edges of a flight, is kept too: surface that faces up, close to points that face the
 same way, inside the outline of the points seen from above.
 
 ## Distance trim

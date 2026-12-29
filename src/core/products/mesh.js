@@ -937,7 +937,8 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   // trim, whose cell shrinks with the leaf. Where the scene states its vertical (cfg.up),
   // Auto keeps such surface near its samples and within their outline (crates/mesh
   // near_keep).
-  const nearKeep = !fixed && densityRatio > 0 && cfg.up ? cfg.trimKeepLeaves * leaf : 0
+  // Gentle trimming only: Strong is asked to remove thinly observed surface.
+  const nearKeep = !fixed && cfg.trim === 'gentle' && cfg.up ? cfg.trimKeepLeaves * leaf : 0
   onLog(
     `Mesh: Poisson over ${inCount.toLocaleString('en')} points — depth ${depth} (leaf ${fmt(leaf)}), ` +
       `screening ${cfg.screening}; trim ${cfg.trim}${densityRatio ? ` (support < ${densityRatio} × median)` : ''}, ` +

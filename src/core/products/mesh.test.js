@@ -468,6 +468,7 @@ describe('the size of a mesh', () => {
     ['does not without a vertical', {}, false],
     ['does not for a depth set by hand', { up: [0, 0, 1], depth: 6 }, false],
     ['does not with the trim off', { up: [0, 0, 1], trim: 'off' }, false],
+    ['does not with Strong trimming, which is asked to remove it', { up: [0, 0, 1], trim: 'strong' }, false],
   ])('%s', (_name, more, kept) => {
     const { solveArgs } = prepareMesh(dense, { mergeCell: 1, ...more })
     expect(solveArgs.nearKeep > 0).toBe(kept)

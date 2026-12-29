@@ -901,6 +901,7 @@ function gateSummary(run) {
                     :disabled="running"
                     :title="running ? t('workflowBuilder.waitForRun') : null"
                     :checked="activeBlock.settings[field.key]"
+                    :indeterminate.prop="field.auto && activeBlock.settings[field.key] == null"
                     @change="patchSetting(field.key, $event.target.checked, field.type)"
                   />
                 </component>

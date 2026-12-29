@@ -66,6 +66,10 @@ export default {
       label: 'Konsistenz zwischen Ansichten',
       hint: 'Behält nur Pixel, deren Tiefe andere Ansichten unabhängig bestätigen. Entfernt Himmel und Vegetation, die kein photometrischer Filter erkennt.',
     },
+    flatFill: {
+      label: 'Überbelichtete Flächen füllen',
+      hint: 'Ein bis zum Weiß überbelichtetes Dach oder ein solcher Weg hat keine Tiefe. Die Fläche erhält die Ebene, auf der die Tiefen ringsum liegen; ihre Punkte werden in der Wolke als synthetisch markiert.',
+    },
     maxGeomCost: {
       label: 'Übereinstimmungstoleranz',
       hint: 'Wie genau die eigene Tiefe einer anderen Ansicht zu diesem Pixel zurückführen muss. Kleiner = strenger.',

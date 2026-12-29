@@ -91,7 +91,16 @@ export const TUNING_GROUPS = {
     // maps again. Fusion's knobs are the `fuse` group's; the rest of DENSE_TUNING is read
     // straight from tuning.js (the filter, the GPU timing) or under another name
     // (geomMaxPx is the pass's geomMax).
-    keys: ['coarseLong', 'bilateralSigmaColor', 'windowStep', 'minAngleDeg', 'priorMaxCost', 'priorIterations'],
+    keys: [
+      'coarseLong',
+      'bilateralSigmaColor',
+      'windowStep',
+      'minAngleDeg',
+      'priorMaxCost',
+      'priorIterations',
+      // Read by flatFill.js (flatFillOn); also the dialog's switch.
+      'flatFill',
+    ],
   },
   fuse: {
     defaults: DENSE_TUNING,

@@ -20,6 +20,7 @@ import { badgePreset } from '../../../core/recommendUi.js'
 import { checkNumberFields } from '../../../utils/numberFields.js'
 import { depthMapEffects, keepMapsEffect } from '../../../core/stepEffects/depthMaps.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps } from '../../../core/dense/depthReuse.js'
+import { flatFillOn } from '../../../core/dense/flatFill.js'
 import { expectedDepthMethod } from '../../../stores/reconstruction/depthChoice.js'
 import { depthRunSettings } from '../../../core/runSettings.js'
 import { t, tx } from '../../../composables/useI18n.js'
@@ -122,6 +123,13 @@ const qualityNote = computed(() => {
   if (!rec) return ''
   const label = DEPTHMAP_QUALITY_META.find((p) => p.id === rec.value)?.label ?? rec.value
   return t('depthMaps.quality.recommended', { label, reason: rec.reason })
+})
+
+// Fill clipped surfaces left to itself follows the project type (core/dense/flatFill.js).
+const fillByDefault = computed(() => flatFillOn({ sceneType: props.sceneType }))
+const fillClipped = computed({
+  get: () => flatFillOn({ ...settings.value, sceneType: props.sceneType }),
+  set: (on) => (settings.value.flatFill = on),
 })
 
 // The method a run takes: the chosen one, or what Auto would run here (the same choice as
@@ -432,6 +440,16 @@ function run() {
         <label class="checkbox-row"
           ><input v-model="settings.geomConsistency" type="checkbox" class="checkbox" />
           {{ t('common.enabled') }}</label
+        >
+      </SettingsField>
+      <SettingsField v-if="settings.geomConsistency" :hint="t('depthMaps.field.flatFill.hint')">
+        <template #label
+          ><FieldHelp op="depth-maps" param="flatFill" :value="fillClipped" :default-value="fillByDefault">{{
+            t('depthMaps.field.flatFill.label')
+          }}</FieldHelp></template
+        >
+        <label class="checkbox-row"
+          ><input v-model="fillClipped" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
         >
       </SettingsField>
       <template #tuning>

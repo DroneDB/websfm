@@ -90,7 +90,7 @@ function fieldSchema(field, def) {
     if (field.min != null && field.off == null) s.minimum = field.min
     if (field.max != null) s.maximum = field.max
     if (field.off != null) s.description += ` (${field.off} = off, else at least ${field.min})`
-  } else if (field.type === 'boolean') s.type = 'boolean'
+  } else if (field.type === 'boolean') s.type = field.auto ? ['boolean', 'null'] : 'boolean'
   else if (field.type === 'select') {
     s.type = typeof field.options[0] === 'number' ? 'number' : 'string'
     s.enum = [...field.options]

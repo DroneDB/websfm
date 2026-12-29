@@ -355,6 +355,12 @@ export const DEPTHMAP_DEFAULTS = {
   // depthReuse.js): after Add to the model ▸ Fixed only the new images' maps are
   // computed, and the check across views runs over all of them. Off computes every map.
   keepMaps: true,
+  // Fill clipped surfaces (core/dense/flatFill.js): a flat, clipped bright region without a
+  // depth, a white roof, gets the plane that the depths around it lie on, where they lie on
+  // one. null = on, except in an object capture, whose flat regions are often the backdrop
+  // around the object: there the other photos agreed with 9 % of the filled depths and saw
+  // past 19 %, on an aerial block with 97 % and none (2026-12-29).
+  flatFill: null,
 }
 // "auto" consistent views (DEPTHMAP_DEFAULTS.minConsistent null) by project scene type.
 export const DEPTHMAP_MIN_CONSISTENT_AUTO = { object: 1, aerial: 2 }

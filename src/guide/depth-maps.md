@@ -89,14 +89,6 @@ removed when they don't confirm it ([geometric consistency](help:geometric-consi
 or when more of them see past it than confirm it (a floater). This removes most errors
 on sky, foliage, water and silhouettes, in the saved maps themselves.
 
-A large surface with no texture, such as a white roof clipped to white in the photos, has
-no depth after this check. In an aerial or mapping project, where the depths around it lie
-on one plane, it is filled with that plane, so the orthophoto, the DEM and the cloud have it. It was not measured: the
-dense cloud carries a `synthetic` attribute for the points made only of filled pixels,
-which LAS and LAZ exports write as the synthetic flag. A surface whose edges lie on no
-one plane, such as a sawtooth roof, one bounded on one side only or one cut by the photo's
-border, stays empty.
-
 ## Agreement tolerance
 <!-- param: maxGeomCost  default: 1.0 px -->
 How far, in working pixels, a depth may land from itself after the round trip through
@@ -122,6 +114,23 @@ short baselines such as a slow video sweep.
 Drops pixels whose best matches correlate below this
 ([photometric consistency](help:photometric-consistency)). Raising it also removes
 weak-texture surfaces such as water and plain roofs, so raise it in small steps.
+
+## Fill clipped surfaces
+<!-- param: flatFill  default: on (off for an object capture) -->
+A surface clipped to white in the photos, such as a white roof, has no texture and so no
+depth. Where the depths around it lie on one plane, it is filled with that plane after the
+cross-view check, so the orthophoto, the DEM and the cloud have it. It was not measured: the
+dense cloud carries a `synthetic` attribute for the points made only of filled pixels,
+which LAS and LAZ exports write as the synthetic flag.
+
+Each filled pixel is checked against the depths the other photos measured and removed where
+they do not allow it; a filled pixel never confirms another. A region stays empty when it is
+not clipped bright (a dark courtyard or shaft), when a stretch of its edge has another
+surface beside it (a lower annex, a terrace), when its edges lie on no one plane (a sawtooth
+roof) or when it reaches the photo's border. Turning it off keeps only measured depths;
+on saved maps the change only makes or removes the fill, without computing them again. It
+needs Cross-view consistency, and is off for an object capture, whose flat regions are often
+the backdrop.
 
 ## Compute and memory
 With WebGPU (Settings ▸ Compute), the graphics card computes the maps; otherwise they

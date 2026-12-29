@@ -343,6 +343,7 @@ export const WORKFLOW_BLOCKS = [
       { key: 'maxDim', type: 'number', auto: true },
       { key: 'bestK', type: 'number', auto: true },
       { key: 'keepMaps', type: 'boolean' },
+      { key: 'flatFill', type: 'boolean', auto: true },
       { key: 'method', type: 'select', options: ['auto', 'full', 'fast'] },
       { key: 'window', type: 'number' },
       { key: 'iterations', type: 'number' },

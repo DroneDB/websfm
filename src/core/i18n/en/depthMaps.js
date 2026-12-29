@@ -66,6 +66,10 @@ export default {
       label: 'Cross-view consistency',
       hint: 'Keeps only pixels whose depth other views independently agree with. Removes sky and vegetation, which no photometric gate can catch.',
     },
+    flatFill: {
+      label: 'Fill clipped surfaces',
+      hint: 'A roof or road clipped to white has no depth. It gets the plane that the depths around it lie on; its points are marked synthetic in the cloud.',
+    },
     maxGeomCost: {
       label: 'Agreement tolerance',
       hint: "How closely another view's own depth must round-trip back to this pixel. Lower = stricter.",

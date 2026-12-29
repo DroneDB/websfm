@@ -1823,8 +1823,8 @@ export const DEM_SURFACE_TUNING = {
   seeThroughReach: 8,
   stepCells: 5,
   // Such cells stay where they are a floor: at least `gapFloorCells` of them in the square
-  // of `gapWindowCells` cells around, with as many points a cell as what stands around
-  // them. Fewer closes only narrower gaps; more keeps smaller inner yards and leaves
+  // of `gapWindowCells` cells around, with about as many points a cell as what stands
+  // around them (`supportShare` of it). Fewer closes only narrower gaps; more keeps smaller inner yards and leaves
   // wider gaps in thin crowns open.
   gapWindowCells: 4,
   gapFloorCells: 25,
@@ -1837,10 +1837,13 @@ export const DEM_SURFACE_TUNING = {
   // share of all of them, the empty ones counted.
   patchLowerShare: 0.75,
   patchLowerOfAll: 0.5,
-  // …and either with fewer points a cell than those lower neighbours, or with more than
-  // this share of its cells holding a point over `stepCells` below: it then floats over
-  // something. Otherwise it is a real object and stays, however small.
-  floatShare: 0.75,
+  // …unless it is an object: it holds at least `supportShare` as many points a cell as
+  // those lower neighbours, and its points over `stepCells` below come, a cell, to less
+  // than `underShare` of what those neighbours hold. A larger `supportShare` removes more,
+  // thinly measured things with it; a larger `underShare` keeps thinner crowns and small
+  // objects that fill their cells in part, and clumps over ground seen less well.
+  supportShare: 0.75,
+  underShare: 0.5,
   // Removing one clump can uncover another beside it.
   patchPasses: 2,
   // Smoothing steps of the filled cells, and the further ones for cells farther than

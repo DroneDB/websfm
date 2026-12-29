@@ -11,18 +11,22 @@
 // one.
 //
 // Neither repair goes by size alone, for at a coarse cell a house is as few cells as a
-// clump of wrong points: what the cloud measured well stays. Each cell therefore carries
-// the number of points its height comes from, and whether it holds points far below it.
+// clump of wrong points. What decides is what the cloud measured: an object holds about as
+// many points a cell as the ground around it, and little of that ground is seen under it;
+// a look through a surface, or a clump of wrong matches in the air, does not. Each cell
+// therefore carries the number of all its points and of those far below its height. All of
+// its points, not those of its height alone: a cell that an object covers in part holds
+// its share of the object and the rest of the ground, so the count does not depend on
+// where the object lies on the grid.
 
 import { DEM_SURFACE_TUNING as T } from '../tuning.js'
 
 /** How far, in cells, a cell's value can depend on others through repairSurface. */
 export const SURFACE_REACH = T.seeThroughReach + T.gapWindowCells + T.patchPasses * (T.patchSide + 1) + 1
 
-/** Working memory of repairSurface per cell: the points of each height and the mark of
- *  those below it (3), the gaps' levels and surroundings (8), and the patches' marks,
- *  queue and refill (10). */
-export const SURFACE_REPAIR_BYTES_PER_CELL = 21
+/** Working memory of repairSurface per cell: its points and those below its height (4),
+ *  the gaps' levels and surroundings (8), and the patches' marks, queue and refill (10). */
+export const SURFACE_REPAIR_BYTES_PER_CELL = 22
 
 // The most points a cell's count holds (Uint16).
 const MOST_POINTS = 65535
@@ -31,22 +35,17 @@ const MOST_POINTS = 65535
  * The height of a cell whose heights `zs[a … b)` are sorted ascending: they are split
  * where two are more than `gap` apart, and the highest group holding at least
  * `groupShare` of them (at least `groupLeast`, all of a cell that has fewer) gives its
- * median. No such group: the median of the cell. `points[i]` gets the number of points
- * the height comes from.
+ * median. No such group: the median of the cell.
  */
-export function topHeight(zs, a, b, gap, points = null, i = 0) {
+export function topHeight(zs, a, b, gap) {
   const n = b - a
   const least = Math.min(n, Math.max(T.groupLeast, Math.ceil(T.groupShare * n)))
   let end = b
   for (let j = b - 1; j >= a; j--) {
     if (j > a && zs[j] - zs[j - 1] <= gap) continue
-    if (end - j >= least) {
-      if (points) points[i] = Math.min(MOST_POINTS, end - j)
-      return zs[j + ((end - j) >> 1)]
-    }
+    if (end - j >= least) return zs[j + ((end - j) >> 1)]
     end = j
   }
-  if (points) points[i] = Math.min(MOST_POINTS, n)
   return zs[a + (n >> 1)]
 }
 
@@ -55,16 +54,19 @@ export function surfaceCells(cells) {
   return {
     data: new Float32Array(cells).fill(NaN),
     points: new Uint16Array(cells),
-    under: new Uint8Array(cells),
+    below: new Uint16Array(cells),
   }
 }
 
 /** Set cell `i` of `cells` (surfaceCells) from its heights `zs[a … b)`, sorted ascending,
  *  at cell size `gsd`. */
 export function takeSurface(cells, i, zs, a, b, gsd) {
-  const z = topHeight(zs, a, b, T.groupGapCells * gsd, cells.points, i)
+  const z = topHeight(zs, a, b, T.groupGapCells * gsd)
   cells.data[i] = z
-  cells.under[i] = zs[a] < z - T.stepCells * gsd ? 1 : 0
+  cells.points[i] = Math.min(MOST_POINTS, b - a)
+  let j = a
+  while (j < b && zs[j] < z - T.stepCells * gsd) j++
+  cells.below[i] = Math.min(MOST_POINTS, j - a)
 }
 
 // The four directions of the see-through test, a step and its opposite.
@@ -124,8 +126,8 @@ function lowCells(data, points, width, height, step) {
 }
 
 // Whether low cell (x, y) belongs to a floor and not to a look through the surface: the
-// low cells of the square around it are many, and they hold as many points a cell as what
-// stands around them (an inner yard, not a gap in a crown).
+// low cells of the square around it are many, and they hold about as many points a cell as
+// what stands around them (`supportShare` of it): an inner yard, not a gap in a crown.
 function isFloor(x, y, { level, around }, points, width, height) {
   const r = T.gapWindowCells
   let count = 0,
@@ -139,11 +141,11 @@ function isFloor(x, y, { level, around }, points, width, height) {
       own += points[j]
       higher += around[j]
     }
-  return count >= T.gapFloorCells && own * 8 >= higher
+  return count >= T.gapFloorCells && own * 8 >= T.supportShare * higher
 }
 
 // A low cell that is not a floor is a look through the surface there: it takes its level.
-function closeSeeThrough({ data, points, under }, measured, width, height, step) {
+function closeSeeThrough({ data, points, below }, measured, width, height, step) {
   const low = lowCells(data, points, width, height, step)
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
@@ -151,15 +153,18 @@ function closeSeeThrough({ data, points, under }, measured, width, height, step)
       if (Number.isNaN(low.level[i]) || isFloor(x, y, low, points, width, height)) continue
       data[i] = low.level[i]
       measured[i] = 0
-      under[i] = 1
+      below[i] = points[i] // all of them lie under the level it took
     }
 }
 
-// The patches of neighbours within `step` of each other that stand in the air: small,
-// above most of what surrounds them, and either with fewer points a cell than the cells
-// below around them or with something seen under them (a roof has its own points and
-// nothing below). → each one's cells, in no order that matters.
-function raisedPatches({ data, points, under }, width, height, step) {
+// The patches of neighbours within `step` of each other that are clumps of wrong points in
+// the air: small, above most of what surrounds them, and not an object. An object was
+// measured like what is around it: it holds at least `supportShare` as many points a cell
+// as the cells below around it, and the points seen far under it, a cell, are fewer than
+// `underShare` of those. A roof has nothing under it and a crown lets little through,
+// while the ground under a clump in the air is seen as well as the ground beside it.
+// → each patch's cells, in no order that matters.
+function raisedPatches({ data, points, below }, width, height, step) {
   const n = width * height
   const seen = new Uint8Array(n)
   const queue = new Int32Array(n)
@@ -171,9 +176,9 @@ function raisedPatches({ data, points, under }, width, height, step) {
       higher = 0,
       lower = 0,
       empty = 0,
-      own = 0,
-      below = 0,
-      floating = 0
+      own = 0, // the points of the patch's cells
+      under = 0, // those of them far below
+      around = 0 // the points of the lower cells beside it
     queue[tail++] = first
     seen[first] = 1
     const visit = (j, v) => {
@@ -187,7 +192,7 @@ function raisedPatches({ data, points, under }, width, height, step) {
       } else if (u > v) higher++
       else {
         lower++
-        below += points[j]
+        around += points[j]
       }
     }
     while (head < tail) {
@@ -195,7 +200,7 @@ function raisedPatches({ data, points, under }, width, height, step) {
         x = k % width,
         v = data[k]
       own += points[k]
-      floating += under[k]
+      under += below[k]
       if (x > 0) visit(k - 1, v)
       if (x < width - 1) visit(k + 1, v)
       if (k >= width) visit(k - width, v)
@@ -204,7 +209,11 @@ function raisedPatches({ data, points, under }, width, height, step) {
     if (tail > T.patchCells || !lower) continue
     if (!(lower >= T.patchLowerShare * (lower + higher) && lower >= T.patchLowerOfAll * (lower + higher + empty)))
       continue
-    if (own * lower >= below * tail && floating <= T.floatShare * tail) continue
+    // (means compared as products of sums, so that nothing depends on the cells' order.
+    // How many points the ground holds a cell counts the empty cells beside the patch
+    // too, or ground sampled thinly would seem dense.)
+    if (own * lower >= T.supportShare * around * tail && under * (lower + empty) < T.underShare * around * tail)
+      continue
     let x0 = width,
       x1 = 0,
       y0 = height,
@@ -225,7 +234,7 @@ function raisedPatches({ data, points, under }, width, height, step) {
 // Each patch is filled from the cells around it, ring by ring inward, each the mean of its
 // neighbours that are in no patch or already filled in this one: no patch reads another's
 // cells, so their order does not matter. A cell nothing reaches is left empty.
-function refillPatches({ data, under }, measured, width, height, patches) {
+function refillPatches({ data, points, below }, measured, width, height, patches) {
   const patchOf = new Int32Array(width * height)
   patches.forEach((cells, p) => {
     for (const k of cells) patchOf[k] = p + 1
@@ -259,8 +268,8 @@ function refillPatches({ data, under }, measured, width, height, patches) {
       for (const [k, v] of ring) {
         data[k] = v
         measured[k] = 0
-        // No height of its own points: it vouches for nothing solid in a later pass.
-        under[k] = 1
+        // No height of its own points: all of them count as under it in a later pass.
+        below[k] = points[k]
         filled[k] = 1
       }
       left = next

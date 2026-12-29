@@ -59,16 +59,21 @@ export function closeSeamSlits(pos, idx, plan, grid, { maxLeaves = 16, fillHoles
   const triangleOf = createCellIndex(4 * listed)
   const tri = (t, k) => (t < nT ? idx[3 * t + k] : added[3 * (t - nT) + k])
   const added = []
+  // Edges that two triangles run the same way, where both tiles of a seam kept one on the
+  // same side: neither is open, and a triangle added on it would be its third.
+  const doubled = new Set()
   const addEdges = (t) => {
     for (let e = 0; e < 3; e++) {
       const a = tri(t, e),
         b = tri(t, (e + 1) % 3)
-      if (near[a] || near[b]) triangleOf.set(key(a, b), t)
+      if (!(near[a] || near[b])) continue
+      if (triangleOf.get(key(a, b), -1) >= 0) doubled.add(key(a, b))
+      triangleOf.set(key(a, b), t)
     }
   }
   for (let t = 0; t < nT; t++) addEdges(t)
   const has = (a, b) => triangleOf.get(key(a, b), -1) >= 0
-  const open = (a, b) => !has(b, a)
+  const open = (a, b) => !has(b, a) && !doubled.has(key(a, b))
 
   // The boundary edge that follows a → b of triangle t: around b, triangle by triangle, to
   // the next edge leaving it that no other triangle has. null where the fan cannot be read.

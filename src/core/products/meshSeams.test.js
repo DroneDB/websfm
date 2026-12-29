@@ -55,6 +55,24 @@ const strips = {
 }
 
 describe('closeSeamSlits', () => {
+  // Two tiles that both kept a triangle on one side of an edge: here on a rim of the opening.
+  it('gives no edge a third triangle', () => {
+    const { pos, idx } = sheet([[19, 5, 2, 1]])
+    const at = (x, y) => y * (WIDTH + 1) + x
+    // A second triangle below the opening, running its rim the same way, to a raised corner.
+    const raised = pos.length / 3
+    const doubledIdx = Uint32Array.from([...idx, at(19, 5), at(20, 5), raised])
+    const out = closeSeamSlits(Float32Array.from([...pos, 19.5, 4.5, 1]), doubledIdx, plan, grid)
+    const uses = new Map()
+    for (let t = 0; t < out.idx.length; t += 3)
+      for (let e = 0; e < 3; e++) {
+        const [a, b] = [out.idx[t + e], out.idx[t + ((e + 1) % 3)]]
+        const k = `${Math.min(a, b)},${Math.max(a, b)}`
+        uses.set(k, (uses.get(k) ?? 0) + 1)
+      }
+    expect(Math.max(...uses.values())).toBe(2)
+  })
+
   // In each, two openings of which one is a seam's.
   it.each([
     [

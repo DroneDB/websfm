@@ -61,7 +61,7 @@ describe('closeSeamSlits', () => {
     const at = (x, y) => y * (WIDTH + 1) + x
     // A second triangle below the opening, running its rim the same way, to a raised corner.
     const raised = pos.length / 3
-    const doubledIdx = Uint32Array.from([...idx, at(19, 5), at(20, 5), raised])
+    const doubledIdx = Uint32Array.from([at(20, 5), at(19, 5), raised, ...idx])
     const out = closeSeamSlits(Float32Array.from([...pos, 19.5, 4.5, 1]), doubledIdx, plan, grid)
     const uses = new Map()
     for (let t = 0; t < out.idx.length; t += 3)

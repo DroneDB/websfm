@@ -974,29 +974,48 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   }
   const grid = poissonGrid(sub.pos, depth)
   // What the step holds beside the solves: the input it was handed, and the samples here
-  // and on their way to the solver. The rest of its memory is for the solves.
+  // and on their way to the solver. Of the rest, the solves leave room for the join, the
+  // simplification and the colouring that follow them (`finish`).
   const octree = octreeLoad(sub.pos, grid, depth)
   const { axes, loadIn, ...load } = octree // plain numbers, for the solver
   const heldBytes = (cfg.inputBytes ?? 0) + 2 * (sub.pos.byteLength + sub.nrm.byteLength + sub.wgt.byteLength)
-  const roomBytes = Math.max(1, (cfg.stepBytes ?? Infinity) - heldBytes)
+  // Over a pool the solver's heaps are given up before that, with one worker they are not:
+  // the plan takes both at once, as the tiles it cuts must not depend on the workers.
+  const finish = finishBytes(inCount * cfg.trianglesPerSample, simplifyTo)
+  const stepRoom = (cfg.stepBytes ?? Infinity) - heldBytes
+  const roomBytes = Math.max(1, stepRoom - finish)
   const trims = { open: isOpen(solveArgs) }
   const bytesFor = (l) => solverFor(l, cfg.memory64, trims).bytes
   const oneBytes = bytesFor(load)
-  const oneSolveBytes = Math.min(cfg.oneSolveBytes, roomBytes)
   // The outline of the kept ground is closed by trimKeepLeaves, so what a tile says of its
-  // core depends on samples twice as far out, and on one cell of the outline. The narrowest
-  // tile stays as wide as without it.
-  const overlapCells = nearKeep ? Math.max(cfg.tileOverlapCells, 2 * cfg.trimKeepLeaves + 2) : cfg.tileOverlapCells
-  const tiling =
-    cfg.tiles === 'off'
-      ? null
-      : planMeshTiles(sub.pos, grid, octree, {
-          bytesFor,
-          oneSolveBytes,
-          heapTarget: Math.min(cfg.tileHeapBytes, roomBytes),
-          overlapCells,
-          minCoreOverlaps: (cfg.tileMinCoreOverlaps * cfg.tileOverlapCells) / overlapCells,
-        })
+  // core depends on samples twice as far out, and on one cell of the outline; it is seen
+  // along the vertical, the tiles are cut across two axes, so where the vertical leans from
+  // the third, a sample far above or below a place lies that far beside it (at most as much
+  // again). The narrowest tile stays as wide as without it.
+  const reach = 2 * cfg.trimKeepLeaves + 2
+  const overlapCells = nearKeep
+    ? Math.max(cfg.tileOverlapCells, reach + Math.min(reach, leanCells(cfg.up, axes, grid)))
+    : cfg.tileOverlapCells
+  // The solves in `room`: one, or tiles.
+  const solvesWithin = (room) => {
+    const oneSolveBytes = Math.min(cfg.oneSolveBytes, room)
+    const tiling =
+      cfg.tiles === 'off'
+        ? null
+        : planMeshTiles(sub.pos, grid, octree, {
+            bytesFor,
+            oneSolveBytes,
+            heapTarget: Math.min(cfg.tileHeapBytes, room),
+            overlapCells,
+            minCoreOverlaps: (cfg.tileMinCoreOverlaps * cfg.tileOverlapCells) / overlapCells,
+          })
+    const fits = !!tiling || oneBytes <= oneSolveBytes
+    const largest = tiling ? Math.max(...tiling.tiles.map((t) => t.bytes)) : oneBytes
+    return { oneSolveBytes, tiling, fits, largest }
+  }
+  const { oneSolveBytes, tiling, fits, largest } = solvesWithin(roomBytes)
+  // Whether it is only what follows the solves that the step does not hold.
+  const without = !fits && solvesWithin(Math.max(1, stepRoom))
   // What the threaded solver takes beside the heap of a solve over the whole cloud
   // (`settings.threadBytes`, workers/ops/meshThreads.js). It is reserved where the step and a
   // 32-bit heap have room for it, and changes nothing else of the plan.
@@ -1029,8 +1048,8 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     tiling,
     // The memory plan: the largest solve and whether the step holds it, what one solve over
     // the whole would take, and whether only the step's memory made it tiles.
-    solveBytes: tiling ? Math.max(...tiling.tiles.map((t) => t.bytes)) : oneBytes + threadBytes,
-    fits: !!tiling || oneBytes <= oneSolveBytes,
+    solveBytes: tiling ? largest : oneBytes + threadBytes,
+    fits,
     wholeBytes: Number.isFinite(oneBytes) ? oneBytes : poissonHeapBytes(load, 32, trims),
     // What the threads of a tile solved alone take beside it (a whole solve's are in
     // `solveBytes`).
@@ -1038,9 +1057,21 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     tiledForMemory: !!tiling && oneBytes <= cfg.oneSolveBytes,
     heldBytes,
     roomBytes,
-    // After the solves, whose heaps are given up: the join, the simplification, the colours.
-    finishBytes: finishBytes(inCount * cfg.trianglesPerSample, simplifyTo),
+    // After the solves: the join, the simplification, the colours.
+    finishBytes: finish,
+    // Where only that does not fit: what the step would have to hold with it. Else 0.
+    finishShortBytes: without?.fits ? heldBytes + without.largest + finish : 0,
   }
+}
+
+// How many whole cells a sample can lie beside the place under it seen along `up`, over the
+// height of the grid across the tiles' axes `axes`. A part of a cell is no shift: the model of
+// a georeferenced project stands a fraction of a degree off, and a leaf more of overlap would
+// cut the same surface into other tiles.
+function leanCells(up, axes, { origin, hi, leaf }) {
+  const third = 3 - axes[0] - axes[1]
+  const lean = Math.hypot(up[axes[0]], up[axes[1]]) / Math.abs(up[third])
+  return Math.floor(((hi[third] - origin[third]) / leaf) * lean)
 }
 
 // The solved surface ({ nVerts, nTris, pos, idx }) with at most `target` triangles, by

@@ -279,7 +279,8 @@ function edgeKey(x, y, z, grid, dims) {
 /**
  * Join the tiles' cut meshes ([{ pos, idx }], relative coordinates) into one: vertices
  * within a cell of a tile's core border are welded by lattice edge across tiles (their
- * positions averaged), triangles that collapse are dropped. Returns { pos, idx,
+ * positions averaged), triangles that collapse are dropped, and so is one that would run an
+ * edge at a seam the way an earlier one does (both tiles kept it). Returns { pos, idx,
  * seamEdges, openSeamEdges }: the edges between welded seam vertices, and how many of them
  * only one triangle uses (a crack along a seam; 0 when the tiles agree there).
  */
@@ -291,7 +292,12 @@ export function stitchTiles(parts, plan, grid) {
   const sum = new Float64Array(total * 3),
     cnt = new Uint32Array(total)
   const seam = new Uint8Array(total)
+  // The welded vertices of each lattice edge, as lists, and the tile that last gave each.
   const byKey = new Map()
+  const nextAt = new Int32Array(total),
+    givenBy = new Int32Array(total)
+  // The directed edges between seam vertices that a triangle runs.
+  const run = new Set()
   const idxAll = []
   let nv = 0
   parts.forEach((part, pi) => {
@@ -308,11 +314,26 @@ export function stitchTiles(parts, plan, grid) {
         cb = Math.round((p[b] - origin[b]) / leaf)
       const onSeam = near(ca, a0, a1) || near(cb, b0, b1)
       const key = onSeam ? edgeKey(x, y, z, grid, dims) : -1
-      let g = key >= 0 ? byKey.get(key) : undefined
-      if (g === undefined) {
-        g = nv++
-        if (key >= 0) byKey.set(key, g)
+      // The vertex another tile has on this lattice edge, the nearest that this tile has
+      // not taken: two of one tile stay two, however near, as its surface has both.
+      let g = -1,
+        least = Infinity
+      for (let w = key >= 0 ? (byKey.get(key) ?? -1) : -1; w >= 0; w = nextAt[w]) {
+        if (givenBy[w] === pi) continue
+        const d = Math.hypot(sum[3 * w] / cnt[w] - x, sum[3 * w + 1] / cnt[w] - y, sum[3 * w + 2] / cnt[w] - z)
+        if (d < least) {
+          least = d
+          g = w
+        }
       }
+      if (g < 0) {
+        g = nv++
+        if (key >= 0) {
+          nextAt[g] = byKey.get(key) ?? -1
+          byKey.set(key, g)
+        }
+      }
+      givenBy[g] = pi
       if (onSeam) seam[g] = 1
       sum[3 * g] += x
       sum[3 * g + 1] += y
@@ -322,7 +343,15 @@ export function stitchTiles(parts, plan, grid) {
     }
     for (let t = 0; t < part.idx.length; t += 3) {
       const [p, q, r] = [local[part.idx[t]], local[part.idx[t + 1]], local[part.idx[t + 2]]]
-      if (p !== q && q !== r && p !== r) idxAll.push(p, q, r)
+      if (p === q || q === r || p === r) continue
+      const edges = [
+        [p, q],
+        [q, r],
+        [r, p],
+      ].filter(([u, v]) => seam[u] && seam[v])
+      if (edges.some(([u, v]) => run.has(u * total + v))) continue
+      for (const [u, v] of edges) run.add(u * total + v)
+      idxAll.push(p, q, r)
     }
   })
   const pos = new Float32Array(nv * 3)

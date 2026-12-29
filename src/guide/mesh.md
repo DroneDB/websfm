@@ -69,7 +69,9 @@ in one piece, at a lower octree depth where the memory asks for it.
 **Gentle** removes surface no points support: the hull Poisson extrapolates and shells
 around stray specks. **Strong** also removes thinly observed surface, which can open
 holes. **Off** keeps the closed surface, for a watertight solid with invented geometry
-where nothing was seen.
+where nothing was seen. How far such a surface goes shows only after it is solved, so it is
+planned by the most it can take: in tiles, or at a lower octree depth, also for a depth set by
+hand, and a notice says so before the start.
 
 In an aerial project, with **Gentle** trimming and **Octree depth** on Auto, ground that only
 a few photos see, as at the edges of a flight, is kept too: surface that faces up, close to points that face the

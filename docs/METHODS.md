@@ -2677,8 +2677,11 @@ cleanup below is part of the method.
   (dilated and eroded) by 12 leaves. The outline keeps out the apron the solve continues past
   the last sample; the skirts of walls face sideways and go. Where this is on, tiles overlap by
   26 leaves (twice the closing and a cell of the outline, whose cells lie on multiples of their
-  size), so that two tiles find the same outline where they meet. Object captures, imported
-  clouds and a depth set by hand are trimmed as before.
+  size), so that two tiles find the same outline where they meet. The outline is seen along the
+  vertical: where that leans from the axis across which the tiles are not cut, the overlap
+  grows by the whole leaves of the height of the scene times the lean (at most to 52 leaves;
+  with a steeper lean or more relief, small steps can remain at a seam). Object captures,
+  imported clouds and a depth set by hand are trimmed as before.
 - **Hole refill** (`fillHoles`): a trimmed region that is closed (no open edge) and no
   larger than 5 % of the kept piece it borders is a hole the solve legitimately bridged,
   and is added back (cf. PoissonRecon's `--aRatio`). It is compared with the bordering
@@ -2704,10 +2707,12 @@ cleanup below is part of the method.
   32-bit build solves what surely fits its 4 GiB (and 2²⁷ entries), the Memory64 build the
   rest.
 - **Memory of what follows the solves** (`finishBytes`, `meshMemory.js`): joining the tiles,
-  closing their seams, simplifying and colouring take about 180 B per solved triangle and 420 B
-  per triangle of the mesh (measured: 1.4 GiB for 2.9 M solved triangles kept as 2.9 M). The
-  step holds that beside the input after the solver workers are ended; where it does not at the
-  depth asked, the surface is solved at a lower depth, said before the start.
+  closing their seams, simplifying and colouring take about 180 B per solved triangle and 480 B
+  per triangle of the mesh (measured: 1.4 GiB for 2.9 M solved triangles kept as 2.9 M, 5.4 GiB
+  for 9.0 M kept as 8.8 M). The plan holds that beside a solve: over a pool the solver workers are ended first, a single
+  worker keeps its heap, and the tiles cut must not depend on the number of workers. Where the
+  step does not hold both at the depth asked, the surface is solved at a lower depth, said
+  before the start.
 - **Tiles** (`tiles: auto`, `core/products/meshTiles.js`): a scene whose solve takes more than
   12 GiB (4 GiB without Memory64), or more than the memory budget has free beside the open
   project, is solved in tiles on a 2-D grid over its two longest axes, each planned to at most
@@ -2717,7 +2722,10 @@ cleanup below is part of the method.
   octree is a level lower instead. Every
   tile is solved on the scene's own leaf grid (`build_on_grid`), so neighbouring tiles put
   vertices on the same lattice edges; a tile keeps the triangles whose centroid's cell is in
-  its core, and seam vertices are welded by lattice edge. Tiles trim against the scene's
+  its core, and seam vertices are welded by lattice edge, across tiles only (marching cubes
+  can put several vertices of one tile at one lattice point, and welding those would pinch
+  its surface). A triangle that would run a seam edge the way an earlier one does is dropped:
+  one lying almost in the plane between two cores can fall to both. Tiles trim against the scene's
   median support; floating pieces are judged on the stitched mesh. Each tile refills its own
   holes, and where the surface passes close to a lattice point two tiles can disagree about
   the edges of a cell, which leaves small openings along the seam: every boundary loop beside

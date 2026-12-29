@@ -147,6 +147,21 @@ describe('the plan of the tiles', () => {
     expect(solveTurns(plan, gib * GiB)).toBe(turns)
   })
 
+  // The outline of the kept ground is seen along the vertical: where that leans from the
+  // axis the tiles stand on, the relief moves samples sideways, and tiles overlap by more.
+  it.each([
+    ['overlap by twice the reach of the outline under a vertical along the third axis', [0, 0, 1], 26, 26],
+    ['overlap by as much under a lean that shifts no sample by a leaf', [0.005, 0, 1], 26, 26],
+    ['overlap by more under a vertical that leans, over relief', [0.5, 0, Math.sqrt(0.75)], 27, 52],
+  ])('%s', (_name, up, least, most) => {
+    const sub = terrain(20000)
+    const dense = { count: sub.pos.length / 3, pos: sub.pos, nrm: sub.nrm }
+    const settings = { planDepth: 7, up, trimKeepLeaves: 12, oneSolveBytes: 1, tileHeapBytes: 150e6 }
+    const { tiling } = prepareMesh(dense, { ...settings, tileMinCoreOverlaps: 1 })
+    expect(tiling.overlap).toBeGreaterThanOrEqual(least)
+    expect(tiling.overlap).toBeLessThanOrEqual(most)
+  })
+
   it('has no tile narrower than four overlaps, and no plan where the memory asks for one', () => {
     const pos = groundAndBlock(160, 2)
     const spans = ({ tiles }) =>
@@ -216,6 +231,7 @@ describe('tiled Poisson', () => {
     const parts = plan.tiles.map((t) => cutToCore(solve(tileInput(sub, plan, t, grid), g), plan, t, grid))
     const tiled = stitchTiles(parts, plan, grid)
     const whole = solve(sub, g)
+    expect(mostUses(tiled.idx)).toBe(2)
     expect(tiled.seamEdges).toBeGreaterThan(50)
     // Open edges along the seams, counted the same way in both meshes: the tiles add
     // next to none to what the one-piece solve has there (where the seams meet the
@@ -241,6 +257,65 @@ describe('tiled Poisson', () => {
     m.free()
     const js = supportMedian(sub.pos, null, st[10] * 2 ** TRIM_DENSITY_BACKOFF)
     expect(Math.abs(js - st[9]) / st[9]).toBeLessThan(1e-9)
+  })
+
+  // Two tiles cut at x = 5, on a grid of unit leaves; `parts`: each tile's [vertices, triangles].
+  const joined = (parts) => {
+    const tiles = [
+      { core: { a0: -Infinity, a1: 5, b0: -Infinity, b1: Infinity } },
+      { core: { a0: 5, a1: Infinity, b0: -Infinity, b1: Infinity } },
+    ]
+    const out = stitchTiles(
+      parts.map(([v, t]) => ({ pos: Float32Array.from(v.flat()), idx: Uint32Array.from(t.flat()) })),
+      { axes: [0, 1], tiles },
+      { origin: [0, 0, 0], leaf: 1, hi: [10, 10, 10] },
+    )
+    const uses = new Map()
+    for (let t = 0; t < out.idx.length; t += 3)
+      for (let e = 0; e < 3; e++) {
+        const [a, b] = [out.idx[t + e], out.idx[t + ((e + 1) % 3)]]
+        const k = `${Math.min(a, b)},${Math.max(a, b)}`
+        uses.set(k, (uses.get(k) ?? 0) + 1)
+      }
+    return { triangles: out.idx.length / 3, most: Math.max(...uses.values()) }
+  }
+
+  // A triangle almost in the plane between two tiles can fall to both.
+  const corner = [
+    [5, 3, 3.5],
+    [5, 3.5, 3],
+    [5.001, 4, 4],
+  ]
+  it.each([
+    ['its corners welded', corner],
+    ['one of them apart', [corner[0], corner[1], [5.3, 4, 4]]],
+  ])('keeps one of a triangle that both tiles kept, with %s', (_name, again) => {
+    expect(
+      joined([
+        [corner, [[0, 1, 2]]],
+        [again, [[0, 1, 2]]],
+      ]),
+    ).toEqual({ triangles: 1, most: 1 })
+  })
+
+  // Marching cubes puts several vertices at a lattice point that the surface passes.
+  it('welds no two vertices of one tile, however near each other', () => {
+    const vertices = [
+      [5, 3, 3],
+      [5, 3.00004, 3],
+      [5, 4, 3],
+      [4, 3, 3],
+      [6, 3, 3],
+      [4, 3, 4],
+      [6, 3, 4],
+    ]
+    const triangles = [
+      [0, 2, 3],
+      [2, 0, 4],
+      [1, 2, 5],
+      [2, 1, 6],
+    ]
+    expect(joined([[vertices, triangles]])).toEqual({ triangles: 4, most: 2 })
   })
 
   it('drops a piece by the samples it explains, not by its area', () => {
@@ -290,6 +365,19 @@ const poissonFn = ({
   const stats = m.stats()
   m.free()
   return { bytes, stats }
+}
+
+// The most triangles at one edge.
+const mostUses = (idx) => {
+  const uses = new Map()
+  for (let t = 0; t < idx.length; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const p = idx[t + e],
+        q = idx[t + ((e + 1) % 3)]
+      const k = p < q ? `${p},${q}` : `${q},${p}`
+      uses.set(k, (uses.get(k) ?? 0) + 1)
+    }
+  return Math.max(...uses.values())
 }
 
 const openEdges = (idx) => {

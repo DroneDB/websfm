@@ -306,9 +306,10 @@ export function solverFor(load, memory64, trims) {
 // triangle: of the solved surface (its tiles' parts, their join, the closing of their seams and
 // the simplification's structures) and of the mesh made (its arrays and colours). Measured
 // on blocks of 77 to 250 photos at 2.7 to 3.1 M solved triangles: 740 to 760 MiB for a mesh
-// of 1 M, 1.36 to 1.43 GiB for one of 2.5 to 2.9 M.
+// of 1 M, 1.36 to 1.43 GiB for one of 2.5 to 2.9 M; and on 9 M solved triangles kept
+// unsimplified: 5.4 GiB.
 const FINISH_SOLVED_BYTES = 180
-const FINISH_MESH_BYTES = 420
+const FINISH_MESH_BYTES = 480
 
 /** The memory of the join, the simplification and the colouring of a mesh whose solve makes
  *  `solved` triangles and that is simplified to at most `target` (0: not simplified). */

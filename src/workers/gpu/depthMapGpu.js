@@ -13,6 +13,7 @@ import { writeBufferChunked, writeR8TextureLayerChunked } from './upload.js'
 import { passTimer } from './gpuTiming.js'
 import { refineScale } from '../../core/dense/refineSchedule.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
+import { DEPTH_BAND_MARKS } from '../../core/vramPlan.js'
 
 // Learned GPU speed per device and kind of pass, in ms per workgroup (8×8 pixels) per
 // source view: a row's cost grows with the image's width and its sources, so the unit
@@ -97,6 +98,9 @@ const maskTexelCache = new WeakMap()
 
 // A source without a mask: every tap inside its clear rectangle.
 const NO_MASK = [0, 0, 0xffff, 0xffff]
+
+// Where a band's number stands in its control block (patchmatch.wgsl Ctrl.band), in bytes.
+const CTRL_BAND = 20
 
 // Pack one Src struct (96 bytes, std430) at byte offset `o` of DataView `dv`; `clear`
 // is the source's mask-free rectangle [x0, y0, x1, y1], 16 bits each (maskTexels.js).
@@ -470,7 +474,19 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   device.queue.writeBuffer(srcBuf, 0, sbuf)
 
   // ── Control uniform (32 bytes), rewritten before each dispatch ─────────────
-  const ctrlBuf = own(device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }))
+  const ctrlBuf = own(
+    device.createBuffer({
+      size: 32,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    }),
+  )
+  // Each band's number goes into its control block, and from there, after its pass and in the
+  // same submit, into its place here: a band that the driver cancelled (workQueue.js) leaves
+  // no mark, and nothing else tells. The marks of the last DEPTH_BAND_MARKS bands are kept.
+  const markBuf = own(
+    device.createBuffer({ size: DEPTH_BAND_MARKS * 4, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST }),
+  )
+  let bands = 0
   // `scale` = the sweep's refinement scale (refineSchedule.js), the value mvs.rs
   // derives from the same perturbStart and iteration; `rowOffset` the band's first row.
   const writeCtrl = (mode, parity, iter, rowOffset = 0) => {
@@ -481,6 +497,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
     d.setUint32(8, iter, true)
     d.setFloat32(12, refineScale(perturbStart, iter), true)
     d.setUint32(16, rowOffset, true)
+    d.setUint32(CTRL_BAND, ++bands, true)
     device.queue.writeBuffer(ctrlBuf, 0, b)
   }
 
@@ -618,6 +635,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
       pass.dispatchWorkgroups(mode === 1 ? gxSweep : gx, rows)
       pass.end()
       timed?.resolve(enc)
+      enc.copyBufferToBuffer(ctrlBuf, CTRL_BAND, markBuf, (bands % DEPTH_BAND_MARKS) * 4, 4)
       if (!batchRows) batchStart = performance.now()
       device.queue.submit([enc.finish()])
       timed?.read()
@@ -670,10 +688,13 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   const stateRead = own(
     device.createBuffer({ size: stateBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
   )
+  // The costs, and behind them the marks of the bands.
+  const marks = Math.min(DEPTH_BAND_MARKS, bands + 1)
   const costRead = own(
-    device.createBuffer({ size: costBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    device.createBuffer({ size: costBytes + marks * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
   )
   const enc = device.createCommandEncoder()
+  enc.copyBufferToBuffer(markBuf, 0, costRead, costBytes, marks * 4)
   enc.copyBufferToBuffer(stateBuf, 0, stateRead, 0, stateBytes)
   enc.copyBufferToBuffer(costBuf, 0, costRead, 0, costBytes)
   device.queue.submit([enc.finish()])
@@ -681,10 +702,15 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
 
   await Promise.all([stateRead.mapAsync(GPUMapMode.READ), costRead.mapAsync(GPUMapMode.READ)])
   if (batchRows) learn(performance.now() - batchStart)
+  const costRange = costRead.getMappedRange()
+  const marked = new Uint32Array(costRange, costBytes, marks)
+  for (let band = bands; band > 0 && band > bands - DEPTH_BAND_MARKS; band--)
+    if (marked[band % DEPTH_BAND_MARKS] !== band)
+      throw new Error('the GPU left out a part of a depth map and reported no error (its driver may have cancelled it)')
   // Unpacked straight from the mapped state ([d,nx,ny,nz]×npix), without a copy of it
   // (16 bytes a pixel more at the peak), then unmapped.
   const stateArr = new Float32Array(stateRead.getMappedRange())
-  const cost = new Float32Array(costRead.getMappedRange().slice(0))
+  const cost = new Float32Array(costRange.slice(0, costBytes))
   const depth = new Float32Array(npix)
   const normals = new Float32Array(npix * 3)
   for (let i = 0; i < npix; i++) {

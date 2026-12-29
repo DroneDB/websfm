@@ -123,10 +123,28 @@ export async function createSession(model, opts = {}, onLog, backendOverride) {
       logSeverityLevel: 3,
       ...opts,
     })
+    if (backend === 'webgpu') refuseEmptyAnswers(session)
     onLog?.(`ORT: session created in ${Math.round(performance.now() - t)} ms (${backend})`)
     return session
   } finally {
     clearInterval(watchdog)
+  }
+}
+
+// A driver can cancel work of the GPU without an error (workers/gpu/workQueue.js), and the
+// runtime then reads back what the buffers held: zeros, where they are new. No model here
+// answers with nothing but zeros, so such a run fails as any other on the GPU, and its caller
+// goes on as it does then. What an earlier run left in a buffer that is used again is not
+// seen by this, nor an answer that stays on the GPU.
+function refuseEmptyAnswers(session) {
+  const run = session.run.bind(session)
+  session.run = async (...args) => {
+    const results = await run(...args)
+    const here = Object.values(results).filter((t) => t.location === undefined || t.location.startsWith('cpu'))
+    // (`!Number(v)`: some outputs are BigInt)
+    if (here.some((t) => t.data.length) && here.every((t) => t.data.every((v) => !Number(v))))
+      throw new Error('the GPU gave an empty answer and reported no error (its driver may have cancelled the work)')
+    return results
   }
 }
 

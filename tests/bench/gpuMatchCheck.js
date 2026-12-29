@@ -73,10 +73,14 @@ async function atOnce(device) {
     ),
   )
   delete device.limits.maxComputeWorkgroupsPerDimension
-  const { retries } = endGpuMatchRun({ runId: 'q' })
+  const { retries, unproven } = endGpuMatchRun({ runId: 'q' })
   return inputs.map(({ nA, nB, shared, cross, kind }, k) => {
     const res = gpu[k].value
-    const err = gpu[k].reason ? String(gpu[k].reason.message ?? gpu[k].reason) : retries ? 'a pair was retried' : null
+    const err = gpu[k].reason
+      ? String(gpu[k].reason.message ?? gpu[k].reason)
+      : retries || unproven
+        ? 'a pair was retried'
+        : null
     const chunks = Math.ceil(Math.ceil(nA / 64) / BLOCKS_AT_ONCE)
     return {
       ...{ nA, nB, shared, cross, kind, ids: true, atOnce: true, chunks: res?.chunks ?? null },

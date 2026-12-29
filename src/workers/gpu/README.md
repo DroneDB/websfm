@@ -17,6 +17,11 @@ everything here touches
 
 ## Invariants (read before touching the math)
 
+- A driver can cancel queued work without an error (`workQueue.js` names one that does after
+  20 s), so results show that they were computed: a number of the call in every record of the
+  matcher, of each band of a depth map, and of each view of the texture. The matcher also gives
+  the GPU at most 5 s of work ahead. Proven with a fake device; to provoke it on a real one
+  resets its GPU again and again, and can hang the computer.
 - **Two kernels, one algorithm.** `patchmatch.wgsl` and
   `crates/reconstruction/src/mvs.rs` implement the *same* PatchMatch (cost, best-K,
   propagation, ACMH, prior, geometric pass). Change both in lockstep or not at all.

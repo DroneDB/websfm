@@ -61,7 +61,8 @@ struct Src {
 // (depthMapGpu.js), so no single command runs long enough to stall the screen an
 // integrated GPU also draws, or to trip the OS's GPU watchdog. A sweep updates one
 // checkerboard colour and reads only the other, so the bands give the same result.
-struct Ctrl { mode : u32, parity : u32, iter : u32, scale : f32, rowOffset : u32, pad0 : u32, pad1 : u32, pad2 : u32 };
+// `band`: the number of this dispatch, for the page alone (depthMapGpu.js).
+struct Ctrl { mode : u32, parity : u32, iter : u32, scale : f32, rowOffset : u32, band : u32, pad1 : u32, pad2 : u32 };
 
 // Depth-proposal half-span as a fraction of the current depth at scale 1 (mvs.rs).
 const DEPTH_PERTURB_REL : f32 = 0.5;

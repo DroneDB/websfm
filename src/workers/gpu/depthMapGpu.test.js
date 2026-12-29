@@ -60,9 +60,11 @@ describe('computeDepthMapGPU called again before it is done', () => {
 // A device that runs a whole call. Passes are under way until something waits for the
 // queue; `staged` counts the bytes uploaded meanwhile (upload.js). Readbacks answer at
 // once, or with `hold` when `answer()` says so. `slow` is the ms the clock moves in a wait for finished work, the browser's
-// fixed wait: Firefox answers late.
+// fixed wait: Firefox answers late. Of what a call computes only the marks of its bands are
+// played; `drop` counts the submits with a pass
+// that are answered and not done.
 function fakeState({ slow = 0 } = {}) {
-  const fake = { hold: false, busy: false, staged: 0, failing: null, calls: 0, widest: 0, held: 0, most: 0 }
+  const fake = { hold: false, busy: false, staged: 0, failing: null, calls: 0, widest: 0, held: 0, most: 0, drop: 0 }
   const pending = [] // the readbacks not answered
   // What the textures and buffers not destroyed take, and the most it was.
   const hold = (bytes) => {
@@ -98,9 +100,14 @@ function fakeState({ slow = 0 } = {}) {
       return { createView: () => ({}), destroy: hold(w * h * layers) }
     },
     createBuffer: ({ size }) => ({
+      get bytes() {
+        return (this.held ??= new ArrayBuffer(size))
+      },
       destroy: hold(size),
       unmap() {},
-      getMappedRange: () => new ArrayBuffer(size),
+      getMappedRange() {
+        return this.bytes
+      },
       mapAsync: () =>
         new Promise((resolve, reject) => {
           if (!fake.hold) return queueMicrotask(() => answerMap({ resolve, reject }))
@@ -109,6 +116,7 @@ function fakeState({ slow = 0 } = {}) {
     }),
     createCommandEncoder: () => {
       let compute = false
+      const copies = []
       return {
         beginComputePass: () => ({
           setPipeline() {},
@@ -116,16 +124,25 @@ function fakeState({ slow = 0 } = {}) {
           dispatchWorkgroups: () => (compute = true),
           end() {},
         }),
-        copyBufferToBuffer() {},
+        copyBufferToBuffer: (from, at, to, there, n) => {
+          if (n > 2 ** 16) return // planes
+          copies.push(() => new Uint8Array(to.bytes).set(new Uint8Array(from.bytes, at, n), there))
+        },
         copyTextureToTexture() {},
-        finish: () => ({ compute }),
+        finish: () => ({ compute, copies }),
       }
     },
     queue: {
-      writeBuffer: (_b, _o, data, _from, size) => upload(size ?? data.byteLength),
+      writeBuffer: (to, at, data, _from, size) => {
+        if (data instanceof ArrayBuffer) new Uint8Array(to.bytes).set(new Uint8Array(data), at)
+        upload(size ?? data.byteLength)
+      },
       writeTexture: (_to, _data, layout, size) => upload(layout.bytesPerRow * size.height),
       submit: (buffers) => {
-        if (buffers.some((b) => b.compute)) fake.busy = true
+        const compute = buffers.some((b) => b.compute)
+        if (compute) fake.busy = true
+        if (compute && fake.drop > 0) return void fake.drop--
+        for (const { copies } of buffers) for (const copy of copies ?? []) copy()
       },
       onSubmittedWorkDone: async () => {
         clock += slow
@@ -358,6 +375,19 @@ describe('computeDepthMapGPU with a device that answers', () => {
     const error = await call().catch((e) => e)
     expect(error.message).toBe('unmapped; device lost (unknown)')
     expect(error.deviceLost).toBe(true)
+  })
+
+  it.each([0, 3])('gives no map of which the driver left out a band (after %i)', async (before) => {
+    const fake = fakeState()
+    ensureDevice.mockResolvedValue(fake.state)
+    const submit = fake.state.device.queue.submit
+    let passes = 0
+    fake.state.device.queue.submit = (buffers) => {
+      if (buffers.some((b) => b.compute) && passes++ === before) fake.drop = 1
+      submit(buffers)
+    }
+    await expect(call()).rejects.toThrow(/left out a part of a depth map/)
+    expect((await call()).depth).toHaveLength(64 * 64)
   })
 
   it('fails a call that was alone and had no planes kept', async () => {

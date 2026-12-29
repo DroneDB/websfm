@@ -8,21 +8,22 @@
 // for independent noise on a right model, and over tens of thousands of observations it
 // comes out a fraction of a percent). What does separate such blocks is that deviation
 // with the number of observations and the residual size taken out of it: the part that
-// comes from the geometry alone, and so says how far the focal moves per pixel of error
-// that does not average out.
+// comes from the geometry alone, and so says how many pixels the focal moves for each
+// pixel of error that does not average out. A ratio of pixels, it does not change when the
+// photos are resized.
 
 import { formatFocalPx } from './sensorFormats.js'
 import { focalIsMeasured } from './selfCalSchedule.js'
 
 /**
- * The geometric weakness of a solved focal: (σf / f) · √observations / median residual.
- * Null when one of them is missing.
+ * The geometric weakness of a solved focal: σf · √observations / median residual, a number
+ * without a unit. Null when one of them is missing.
  */
-export function focalWeakness({ fx, sigmaPx, residualsPx }) {
+export function focalWeakness({ sigmaPx, residualsPx }) {
   const n = residualsPx?.length ?? 0
-  if (!(fx > 0) || !(sigmaPx > 0) || !n) return null
+  if (!(sigmaPx > 0) || !n) return null
   const median = Float64Array.from(residualsPx).sort()[n >> 1]
-  return median > 0 ? ((sigmaPx / fx) * Math.sqrt(n)) / median : null
+  return median > 0 ? (sigmaPx * Math.sqrt(n)) / median : null
 }
 
 // The sources resolveK reads off the photos' own tags, or guesses; every other source is a

@@ -342,6 +342,25 @@ export function withFocalSigma(calibration, summary) {
 }
 
 /**
+ * The calibration with the `focalUnfixed` records of `from`, the calibration of the model
+ * it was made from, on the same sensor groups (focalHold.js): a re-solve that keeps a
+ * focal held, or images added to the model, keep saying so. Mutates and returns it.
+ */
+export function withFocalUnfixedOf(calibration, from) {
+  const bySensor = new Map(
+    (from?.groups ?? []).filter((g) => g.sensorId != null && g.focalUnfixed).map((g) => [g.sensorId, g.focalUnfixed]),
+  )
+  for (const g of calibration?.groups ?? []) {
+    if (bySensor.has(g.sensorId)) g.focalUnfixed = { ...bySensor.get(g.sensorId) }
+  }
+  return calibration
+}
+
+/** The sensors whose focal a model holds because its photos do not fix it. */
+export const heldFocalSensors = (calibration) =>
+  new Set((calibration?.groups ?? []).filter((g) => g.focalUnfixed?.held).map((g) => g.sensorId))
+
+/**
  * The calibration with the focal–height warning (`focalHeight`: flying height, spread,
  * ratio, height per 0.01 % of focal, metres) on each sensor group the run's check
  * flagged (`summary.focalHeight`, focalHeight.js): the Quality Report shows it with the

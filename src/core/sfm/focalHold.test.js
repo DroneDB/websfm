@@ -5,9 +5,12 @@ import { resolveK } from './reconstruction.js'
 describe('focalWeakness', () => {
   it('takes the observation count and the residual size out of the stated deviation', () => {
     const residualsPx = [0.2, 0.5, 0.9, 0.5]
-    expect(focalWeakness({ fx: 2000, sigmaPx: 10, residualsPx })).toBeCloseTo((0.005 * 2) / 0.5, 10)
-    expect(focalWeakness({ fx: 2000, sigmaPx: 0, residualsPx })).toBeNull()
-    expect(focalWeakness({ fx: 2000, sigmaPx: 10, residualsPx: [] })).toBeNull()
+    const weakness = focalWeakness({ sigmaPx: 10, residualsPx })
+    expect(weakness).toBeCloseTo((10 * 2) / 0.5, 10)
+    // The same photos at twice the pixels: the same number.
+    expect(focalWeakness({ sigmaPx: 20, residualsPx: residualsPx.map((r) => 2 * r) })).toBeCloseTo(weakness, 10)
+    expect(focalWeakness({ sigmaPx: 0, residualsPx })).toBeNull()
+    expect(focalWeakness({ sigmaPx: 10, residualsPx: [] })).toBeNull()
   })
 })
 
@@ -31,6 +34,7 @@ describe('heldFocal', () => {
     ['a photo resized to half', { width: 2000, height: 1500 }, fromSensorWidth / 2],
     ['a portrait photo', { width: 3000, height: 4000 }, fromSensorWidth],
     ['no 35 mm equivalent', { focalLength35: null }, fromSensorWidth],
+    ['a photo at a digital zoom of 2', { digitalZoomRatio: 2 }, 2 * fromSensorWidth],
   ])("takes the camera model's sensor width for %s", (_, o, fx) => {
     const h = held(meta(o))
     expect(h.from).toBe('format')

@@ -44,12 +44,14 @@ const formatOf = (model) => {
  * The focal length in pixels of a photo from `focalMm` and its camera model's sensor size;
  * null for a model the table does not have. A photo cropped to another shape (16:9 of a
  * 4:3 sensor) keeps one of the sensor's sides whole, the one that gives more pixels per
- * millimetre; a resized photo scales with it.
+ * millimetre; a resized photo scales with it. A digital zoom (the EXIF ratio) enlarges the
+ * middle of the frame, so it lengthens the focal in pixels as much.
  */
 export function formatFocalPx(meta, focalMm) {
   const f = formatOf(meta?.model)
   if (!f || !(focalMm > 0) || !(meta.width > 0) || !(meta.height > 0)) return null
   const long = Math.max(meta.width, meta.height),
     short = Math.min(meta.width, meta.height)
-  return { fx: focalMm * Math.max(long / f.widthMm, short / f.heightMm), focalMm, widthMm: f.widthMm }
+  const zoom = meta.digitalZoomRatio > 1 ? meta.digitalZoomRatio : 1
+  return { fx: zoom * focalMm * Math.max(long / f.widthMm, short / f.heightMm), focalMm, widthMm: f.widthMm }
 }

@@ -3,7 +3,7 @@
     "cameras": "24 #cf9fc7b8ab4ea005",
     "points": "2441 #914f4f21775874b8",
     "summary": "#b9bc50698d192e17",
-    "logs": "188 #b7a13d28f3d318f1"
+    "logs": "189 #a5131ec856e2c393"
   },
   "calibrated": {
     "cameras": "18 #8366b65ea32387b8",
@@ -15,7 +15,7 @@
     "cameras": "9 #fb24b90b02e4a3ec",
     "points": "1208 #06fffdd659df1dd7",
     "summary": "#927280bab0eeb535",
-    "logs": "1191 #1dbbcad0eef534a1",
+    "logs": "1198 #2ab748bdbca3c845",
     "secondary": [
       {
         "cameras": "9 #01cc11e13eeceefd",
@@ -33,6 +33,6 @@
     "cameras": "12 #cf04e1eff6f121f2",
     "points": "1388 #f37f308cc3db8e32",
     "summary": "#f074e2c4dce8b252",
-    "logs": "140 #0305c6816a4d5955"
+    "logs": "141 #3df33fd20c26d717"
   }
 }

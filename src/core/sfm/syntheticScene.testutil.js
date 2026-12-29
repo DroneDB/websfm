@@ -99,6 +99,7 @@ const NADIR = [
  * @param {number} [o.altitudeStep]      odd strips flown this many metres higher (default 0:
  *                                        one flying height, 60 m, ±1.5 m)
  * @param {boolean} [o.flat]            level ground (default: gently rolling)
+ * @param {number} [o.gcpLift]           every other GCP stands this far above the ground
  * @param {number} [o.jitter]           the cameras' attitude scatter, radians (default 0.06)
  * @param {number} [o.tiltDeg]          every camera tilted this far off the nadir about its own x
  *                                        axis (default 0): an oblique block, the strips looking
@@ -136,6 +137,7 @@ export function aerialBlock({
   coarse = null,
   altitudeStep = 0,
   flat = false,
+  gcpLift = 0,
   jitter = 0.06,
   tiltDeg = 0,
   refraction = null,
@@ -447,7 +449,8 @@ export function aerialBlock({
     const ax = [cam.R[2][0], cam.R[2][1], cam.R[2][2]]
     const at = tiltDeg ? cam.C.map((v, i) => v - (ax[i] * cam.C[2]) / ax[2]) : cam.C
     const X = [at[0] + gauss() * 4, at[1] + gauss() * 4, 0]
-    X[2] = 3 * Math.sin(X[0] / 20) * Math.cos(X[1] / 15) + 1.5 * Math.sin(X[0] / 7 + X[1] / 9)
+    const ground = flat ? 0 : 3 * Math.sin(X[0] / 20) * Math.cos(X[1] / 15) + 1.5 * Math.sin(X[0] / 7 + X[1] / 9)
+    X[2] = ground + (g % 2) * gcpLift
     const observations = []
     for (const c of cams) {
       const p = project(c, X)

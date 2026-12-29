@@ -1883,7 +1883,7 @@ describe('reconstruct — self-calibration propagation and bookkeeping', () => {
 describe('reconstruct — a focal the photos do not fix', () => {
   // Level ground: seen straight down, the focal trades against the flying height; seen
   // obliquely it does not. The EXIF focal is 4 % long in both.
-  const run = async (tiltDeg, tags = () => ({})) => {
+  const run = async (tiltDeg, tags = () => ({}), scene = {}) => {
     const sc = aerialBlock({
       seed: 5,
       rows: 3,
@@ -1894,16 +1894,24 @@ describe('reconstruct — a focal the photos do not fix', () => {
       flat: true,
       jitter: 0.02,
       tiltDeg,
+      ...scene,
     })
     const trueFx = resolveK(sc.images[0].meta).fx / 1.04
     for (const im of sc.images) im.meta = { ...im.meta, ...tags(trueFx) }
+    if (scene.datum) for (const p of [...sc.gcps, ...sc.cameraPriors]) p.verticalDatum = scene.datum
     const warnings = []
     const out = await reconstruct(
-      { images: sc.images, pairs: sc.pairs, settings: { secondaryModels: false } },
+      {
+        images: sc.images,
+        pairs: sc.pairs,
+        gcps: sc.gcps,
+        cameraPriors: sc.cameraPriors,
+        settings: { secondaryModels: false },
+      },
       { onLog: (m, level) => level === 'warn' && warnings.push(m) },
     )
     expect(out.status).toBe('done')
-    expect(out.cameras).toHaveLength(15)
+    expect(out.cameras).toHaveLength(sc.images.length)
     const exif = resolveK(sc.images[0].meta).fx
     return { out, exif, trueFx, warned: warnings.some((m) => /not fixed by these photos/.test(m)) }
   }
@@ -1925,6 +1933,29 @@ describe('reconstruct — a focal the photos do not fix', () => {
     for (const c of out.cameras) expect(c.K.fx).toBeCloseTo(trueFx, 6)
     expect(out.summary.intrinsics[0].focalUnfixed).toMatchObject({ held: true, from: 'format' })
   }, 120_000)
+
+  // Control frees the held focal only where it states the flying height.
+  it.each([
+    ['camera positions at one height', { priors: true }, false],
+    ['camera positions at two heights', { priors: true, altitudeStep: 10, rows: 4, cols: 4 }, true],
+    ['GCPs on the level ground', { gcps: 5 }, false],
+    ['GCPs at different heights', { gcps: 5, gcpLift: 8 }, true],
+    [
+      'camera positions at one height and GCPs of the same datum',
+      { priors: true, gcps: 5, datum: 'ellipsoidal' },
+      true,
+    ],
+  ])(
+    'with %s',
+    async (_, scene, freed) => {
+      const { out, exif, trueFx } = await run(0, undefined, scene)
+      const fx = out.cameras[0].K.fx
+      if (freed) expect(Math.abs(fx / trueFx - 1)).toBeLessThan(0.02)
+      else expect(fx).toBeCloseTo(exif, 6)
+      expect(!!out.summary.intrinsics[0].focalUnfixed).toBe(!freed)
+    },
+    120_000,
+  )
 
   it('solves it against a far-off tag where oblique photos fix it', async () => {
     // The tag is 30 % short: the true focal is 37 % above it, past the guard's bound for a tag.

@@ -658,13 +658,16 @@ export const SFM_TUNING = {
   // Photos that look straight down on nearly flat ground do not fix the focal length: it
   // trades against the flying height. A camera group whose geometric weakness is above this
   // keeps the focal its metadata states instead of self-calibrating it. The weakness is the
-  // focal's standard deviation over the focal, times the square root of the number of
-  // observations, over the median residual. Raise it to self-calibrate weaker surveys.
+  // focal's standard deviation in pixels, times the square root of the number of
+  // observations, over the median residual in pixels. Raise it to self-calibrate weaker
+  // surveys.
   //
-  // focalHold.js. Measured 2026-12-29: surveys whose focal is fixed 0.06–0.54 (Waterbury,
-  // Aukerman, Zoo, Conch, Sheffield Cross, Wietrznia), flat nadir blocks whose solved focal
-  // was 5–11 % off 2.1–3.2 (Brighton, Sheffield Park 3).
-  focalWeaknessMax: 1.5,
+  // focalHold.js. Measured 2026-12-29: surveys whose focal is fixed 320–2,500 (Waterbury,
+  // Aukerman, Zoo, Conch, Sheffield Cross and its patches, Wietrznia 1,440, whose 2,663 px
+  // a second survey with the same camera model confirms at 2,674), flat nadir blocks whose
+  // solved focal was 5–11 % off 4,700–7,900 (Sheffield Park 3, Brighton), flat synthetic
+  // blocks 3,600 and more. The margin on each side is about a fifth.
+  focalWeaknessMax: 3000,
   // How far the heights above the ground can be off, in percent, when the focal is held at
   // the camera model's sensor width. It is what the log and the Quality Report state.
   //

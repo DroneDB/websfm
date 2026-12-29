@@ -5,6 +5,7 @@ import initRecon from '../../wasm/reconstruction/reconstruction.js'
 import { RECONSTRUCT_DEFAULTS } from '../defaults.user.js'
 import { SFM_TUNING } from '../tuning.js'
 import { controlNote, createBundleSession } from './bundleSession.js'
+import { createSelfCalFold } from './selfCalFold.js'
 import { createTrackStore, makeImageIds } from './trackStore.js'
 import { wholeDisagreement } from './verdict.js'
 
@@ -70,12 +71,12 @@ describe('controlNote', () => {
 })
 
 // What a refused position solve says about the model and the positions as a whole.
-describe('positions that disagree with the model as a whole', () => {
-  beforeAll(async () => {
-    const wasmUrl = new URL('../../wasm/reconstruction/reconstruction_bg.wasm', import.meta.url)
-    await initRecon({ module_or_path: await readFile(fileURLToPath(wasmUrl)) })
-  })
+beforeAll(async () => {
+  const wasmUrl = new URL('../../wasm/reconstruction/reconstruction_bg.wasm', import.meta.url)
+  await initRecon({ module_or_path: await readFile(fileURLToPath(wasmUrl)) })
+})
 
+describe('positions that disagree with the model as a whole', () => {
   const FEET = 3.280839895
   // Two strips flown towards each other over uneven ground, the cameras and the points
   // where they are. `offset`: metres each position is off along its own strip's direction
@@ -182,5 +183,85 @@ describe('positions that disagree with the model as a whole', () => {
     expect(bundles.controlHeld()).toBe(true)
     expect(bundles.refusedSolves()).toHaveLength(1)
     expect(wholeDisagreement(bundles.refusedSolves())).toBeUndefined()
+  })
+})
+
+describe('a focal the photos do not fix', () => {
+  // Twelve photos straight down on level ground, their tags saying 1000 px where the sensor
+  // table of the camera model gives 1123, and a thirteenth photo not yet registered.
+  it('holds every photo of the group, also one that registers later', async () => {
+    const K = { fx: 1000, fy: 1000, cx: 500, cy: 375 }
+    let seed = 11
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    const down = (tiltX, tiltY) => {
+      const [a, b] = [Math.cos(tiltX), Math.sin(tiltX)],
+        [c, d] = [Math.cos(tiltY), Math.sin(tiltY)]
+      return [
+        [c, b * d, a * d],
+        [0, -a, b],
+        [d, -b * c, -a * c],
+      ]
+    }
+    const poses = Array.from({ length: 12 }, (_, i) => {
+      const R = down((rnd() - 0.5) * 0.02, (rnd() - 0.5) * 0.02)
+      const C = [30 * (i % 4), 30 * Math.floor(i / 4), 100]
+      return { R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])) }
+    })
+    const points = Array.from({ length: 600 }, () => [rnd() * 190 - 50, rnd() * 160 - 50, 0])
+    const uuids = [...poses.map((_, i) => `c${i}`), 'later']
+    const pixel = (i, X) => {
+      const p = poses[i].R.map((r, k) => r[0] * X[0] + r[1] * X[1] + r[2] * X[2] + poses[i].t[k])
+      return { x: (K.fx * p[0]) / p[2] + K.cx + rnd() - 0.5, y: (K.fy * p[1]) / p[2] + K.cy + rnd() - 0.5 }
+    }
+    const imgs = uuids.map((uuid, i) => {
+      const xy = new Float64Array(2 * points.length).fill(NaN)
+      if (i < poses.length)
+        points.forEach((X, k) => {
+          const q = pixel(i, X)
+          if (q.x >= 0 && q.x <= 1000 && q.y >= 0 && q.y <= 750) xy.set([q.x, q.y], 2 * k)
+        })
+      const meta = { width: 1000, height: 750, model: 'FC300S', focalLength: 6.5 }
+      return { uuid, name: uuid, sensorId: 's', meta, kp: { n: points.length, xy } }
+    })
+    const tracks = createTrackStore(imgs.map((im) => im.kp.n))
+    points.forEach((X, k) => {
+      const seenBy = imgs.flatMap((im, i) => (Number.isFinite(im.kp.xy[2 * k]) ? [i] : []))
+      if (seenBy.length < 2) return
+      const p = tracks.addPoint(...X)
+      for (const i of seenBy) tracks.addView(p, i, k)
+    })
+    const source = 'EXIF 35mm-equivalent focal'
+    const cameras = new Map(poses.map((pose, i) => [uuids[i], { ...pose, K: { ...K, source } }]))
+    const Kmap = new Map(uuids.map((u) => [u, { ...K, source }]))
+    const sensorIntByUuid = new Map(uuids.map((u) => [u, 0]))
+    const selfCal = createSelfCalFold({
+      imgs,
+      cameras,
+      Kmap,
+      moveGcpObs: () => {},
+      sensorIntByUuid,
+      fiducialTransforms: new Map(),
+      log: () => {},
+    })
+    const bundles = createBundleSession({
+      cfg: { ...RECONSTRUCT_DEFAULTS, ...SFM_TUNING, selfCalStaged: true },
+      cameras,
+      tracks,
+      ids: makeImageIds(uuids),
+      keypointsAt: (i) => imgs[i].kp,
+      imageByUuid: (u) => imgs.find((im) => im.uuid === u),
+      sensorIntByUuid,
+      intrinsicsRecord: new Map([['s', { sensorId: 's', fxNominal: K.fx, source }]]),
+      selfCalRecord: { passes: [], adjustments: [] },
+      selfCal,
+      cameraPriors: [],
+      gcps: [],
+      modelReprojStats: () => ({ median: 0, mean: 0, p95: 0, max: 0, count: 0 }),
+      log: () => {},
+    })
+    await bundles.runBundleAdjust('post-filter bundle adjustment 1', 20, 'f', { lensSigma: true })
+    const held = (6.5 / 6.17) * 1000
+    expect(cameras.get('c0').K.fx).toBeCloseTo(held, 6)
+    expect(Kmap.get('later').fx).toBeCloseTo(held, 6)
   })
 })

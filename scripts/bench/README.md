@@ -26,6 +26,7 @@ are the disk's.
 | `suites/` | sets of runs with their manifests: the scoreboard, the regression gate, BAL against Ceres |
 | `checks/` | single checks the tests and docs call: the GPU depth and matching kernels, the texture lab |
 | `campaign/` | two frozen builds compared run by run, with intervals ([README](campaign/README.md)) |
+| `laptop/` | a run on another computer, with Windows ([README](laptop/README.md)) |
 | `inputs/` | frozen stage inputs: their maker and verifier ([Frozen stage inputs](#frozen-stage-inputs)) |
 | `hist/`, `synth/` | film blocks and synthetic satellite blocks: their setup, reference runs and scoring |
 | `configs/` | bench configs (local, gitignored: they name local paths) |
@@ -737,6 +738,14 @@ a number in flight): calls a second and the mean time per call. Time a change to
 `match.wgsl` in both browsers: Firefox's compiler ran the old 4×4 local-array tile ~6×
 slower than Chrome, and Firefox answers each GPU read on a 100 ms tick, so there the
 number of calls in flight (`MATCH_TUNING.gpuPairsInFlight`) sets the pace.
+
+`node scripts/bench/checks/gpu-match-pairs.mjs` matches 15 pairs of made photos on the GPU as the
+app does, 32 at once, and compares every pair with the processor. Each JSON argument is a case
+of its own, for example `'{"inFlight":24,"rounds":4}'`. It finds a GPU that is right on one pair
+and wrong under load: Linux's i915 driver ends work that has not finished 20 s after it was
+queued, the pair then has no match, and nothing says so. The matcher sees that and matches the pair
+again, which the check counts as "left out" and fails on too. On a computer without an installed
+Chrome, `WEBSFM_BENCH_CHROME` names the browser.
 
 `node scripts/bench/checks/gpu-depth-check.mjs` runs the PatchMatch kernel on this machine's GPU
 against the synthetic cases both kernels are held to (`tests/bench/patchmatchCases.js`):

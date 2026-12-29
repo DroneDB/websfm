@@ -27,7 +27,7 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') 
   })
 }
 
-let passes = new Map() // type → { count, ns }
+let passes = new Map() // type → { count, ns, longest }
 let intervals = [] // [begin, end] in the device's nanoseconds
 let dropped = 0
 const reading = new Set()
@@ -35,9 +35,10 @@ const timers = new WeakMap() // GPUDevice → timer
 
 function record(type, begin, end) {
   if (end < begin) return void dropped++ // the GPU's clock was reset between the two
-  const p = passes.get(type) ?? { count: 0, ns: 0n }
+  const p = passes.get(type) ?? { count: 0, ns: 0n, longest: 0n }
   p.count++
   p.ns += end - begin
+  if (end - begin > p.longest) p.longest = end - begin
   passes.set(type, p)
   intervals.push([begin, end])
 }
@@ -115,7 +116,7 @@ function idleBetween(list) {
 const ms = (ns) => Number(ns) / 1e6
 
 /**
- * What was timed since the last take, and start again: { passes: { type: { count, ms } },
+ * What was timed since the last take, and start again: { passes: { type: { count, ms, longestMs } },
  * idleMs, firstMs, lastMs (on the device's clock), dropped }, or null when nothing was.
  * Passes still being read back are not in it: takeGpuTimes() waits for them.
  */
@@ -123,7 +124,9 @@ export function takeGpuTimesNow() {
   if (!intervals.length && !dropped) return null
   const span = intervals.length ? idleBetween(intervals) : null
   const out = {
-    passes: Object.fromEntries([...passes].map(([type, p]) => [type, { count: p.count, ms: ms(p.ns) }])),
+    passes: Object.fromEntries(
+      [...passes].map(([type, p]) => [type, { count: p.count, ms: ms(p.ns), longestMs: ms(p.longest) }]),
+    ),
     idleMs: span ? ms(span.idle) : 0,
     firstMs: span ? ms(span.first) : null,
     lastMs: span ? ms(span.last) : null,

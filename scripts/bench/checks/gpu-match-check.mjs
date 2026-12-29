@@ -2,7 +2,8 @@
 // descriptor pairs from one tile (64×64) to 9000×9000, of floats and of stored bytes,
 // cached and uncached buffers, with and without the cross-check
 // (tests/bench/gpuMatchCheck.js), once with the packed dot product where the browser has it
-// and once with the shifts that stand in for it. Exit 1 on any disagreement. Uses the same Chrome flags as a GPU bench run (README ▸ Linux);
+// and once with the shifts that stand in for it. Exit 1 on any disagreement, and on a pair that
+// had to be made again. Uses the same Chrome flags as a GPU bench run (README ▸ Linux);
 // `--firefox` runs it in Firefox instead (WebGPU there reaches the GPU headless too).
 //
 //   node scripts/bench/checks/gpu-match-check.mjs [--headless] [--firefox]
@@ -49,6 +50,8 @@ try {
           `WASM ${c.cpu} / GPU ${c.gpu}${c.err ? ` — ${c.err}` : ''}`,
       )
     }
+    const { retries, unproven } = r.again
+    if (retries || unproven) console.log(`FAIL ${retries} pairs made again after a GPU error, ${unproven} left out`)
     if (!r.ok) code = 1
   }
   await browser.close()

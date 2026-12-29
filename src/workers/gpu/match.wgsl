@@ -19,7 +19,9 @@
 // the multiset second-smallest for s2 — identical to the crate's ascending strict-`<`
 // scan whatever order partial results combine in (pinned by nnSelect.test.js).
 //
-// Records are vec4<u32> = (best index, bits(s1), bits(s2), 0). Scores are bitcast
+// Records are vec4<u32> = (best index, bits(s1), bits(s2), the call). The last says which
+// call computed the record: a dispatch that the driver cancelled leaves what the buffer held
+// before, and nothing else tells (matchGpu.js). Scores are bitcast
 // INTO u32, never an index to f32: a small index bitcast to f32 is a denormal, and a
 // driver may flush denormals to zero on a float load/store.
 //
@@ -39,7 +41,7 @@ struct Params {
   nBlocks: u32,    // row blocks in this dispatch (pass 2 folds this many partials)
   doCols: u32,     // 1 ⇒ also produce the column top-2 (cross-check)
   firstChunk: u32, // pass 2: 1 ⇒ colOut holds no earlier result yet
-  _pad: u32,
+  call: u32,       // the number of this call, never 0
 };
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -70,6 +72,11 @@ fn merge(x: T2, y: T2) -> T2 {
 
 fn pack(t: T2) -> vec4<u32> {
   return vec4<u32>(t.b, bitcast<u32>(t.s1), bitcast<u32>(t.s2), 0u);
+}
+
+// A result for the page, with the call that computed it.
+fn proven(t: T2, call: u32) -> vec4<u32> {
+  return vec4<u32>(pack(t).xyz, call);
 }
 
 fn unpack(v: vec4<u32>) -> T2 {
@@ -180,7 +187,7 @@ fn nn2Tile(@builtin(local_invocation_id) lid: vec3<u32>,
         var cr = T2(NONE, SENT, SENT);
         for (var k = 0u; k < 16u; k++) { cr = merge(cr, unpack(sh[t * 16u + k])); }
         let col = colBase + t;
-        if (col < P.nB) { colPart[localBlock * P.nB + col] = pack(cr); }
+        if (col < P.nB) { colPart[localBlock * P.nB + col] = proven(cr, P.call); }
       }
       workgroupBarrier();
     }
@@ -188,7 +195,7 @@ fn nn2Tile(@builtin(local_invocation_id) lid: vec3<u32>,
 
   if (t < TA) {
     let row = rowBase + t;
-    if (row < P.nA) { rowOut[row] = pack(run); }
+    if (row < P.nA) { rowOut[row] = proven(run, P.call); }
   }
 }
 
@@ -197,7 +204,17 @@ fn colReduce(@builtin(global_invocation_id) gid: vec3<u32>) {
   let j = gid.x;
   if (j >= P.nB) { return; }
   var cr = T2(NONE, SENT, SENT);
-  if (P.firstChunk == 0u) { cr = unpack(colOut[j]); }
-  for (var k = 0u; k < P.nBlocks; k++) { cr = merge(cr, unpack(colPart[k * P.nB + j])); }
-  colOut[j] = pack(cr);
+  // Of this call only when everything it folds is.
+  var own = true;
+  if (P.firstChunk == 0u) {
+    let before = colOut[j];
+    cr = unpack(before);
+    own = before.w == P.call;
+  }
+  for (var k = 0u; k < P.nBlocks; k++) {
+    let part = colPart[k * P.nB + j];
+    cr = merge(cr, unpack(part));
+    own = own && part.w == P.call;
+  }
+  colOut[j] = proven(cr, select(0u, P.call, own));
 }

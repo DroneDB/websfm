@@ -384,8 +384,11 @@ if (measureGpu && !isFirefox) cfg.chromeArgs = [...(cfg.chromeArgs ?? []), '--en
 // and report its real peak. The app's preflight then sees the raised
 // jsHeapSizeLimit too.
 const jsFlags = ['--expose-gc', ...(cfg.maxOldSpaceMb ? [`--max-old-space-size=${Number(cfg.maxOldSpaceMb)}`] : [])]
+// The installed Chrome, or the one $WEBSFM_BENCH_CHROME names, on a computer that has none.
+const chromeOf = () =>
+  process.env.WEBSFM_BENCH_CHROME ? { executablePath: process.env.WEBSFM_BENCH_CHROME } : { channel: 'chrome' }
 const browser = await (isFirefox ? firefox : chromium).launchPersistentContext(profileDir, {
-  ...(isFirefox ? { firefoxUserPrefs: { 'dom.webgpu.enabled': cfg.gpu !== false } } : { channel: 'chrome' }),
+  ...(isFirefox ? { firefoxUserPrefs: { 'dom.webgpu.enabled': cfg.gpu !== false } } : chromeOf()),
   headless: !cfg.headed,
   // `chromeArgs`: extra Chrome flags. On Linux, headless Chrome only offers SwiftShader
   // WebGPU; `"headed": true, "chromeArgs": ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--ignore-gpu-blocklist"]`

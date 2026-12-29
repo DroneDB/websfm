@@ -34,11 +34,13 @@ try {
     await new Promise((r) => setTimeout(r, 300))
   }
   const browser = await chromium.launch({
-    channel: soft ? undefined : 'chrome',
+    ...(process.env.WEBSFM_BENCH_CHROME
+      ? { executablePath: process.env.WEBSFM_BENCH_CHROME }
+      : { channel: soft ? undefined : 'chrome' }),
     headless: soft || process.argv.includes('--headless'),
     args: soft
       ? ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader']
-      : ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--ignore-gpu-blocklist'],
+      : ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--use-angle=vulkan'],
   })
   const page = await browser.newPage()
   await page.goto(page_)

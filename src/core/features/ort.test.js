@@ -3,7 +3,7 @@ import { keypointsFromObjects } from './keypoints.js'
 
 // The backend of a learned detection or matching run in one worker, over the real choice
 // (ort.js, the adapter request) with ONNX Runtime faked: its sessions say what they ran on.
-const fake = vi.hoisted(() => ({ ran: [], hangsOnGpu: false, failsOnGpu: false }))
+const fake = vi.hoisted(() => ({ ran: [], hangsOnGpu: false, failsOnGpu: false, emptyOnGpu: false }))
 vi.mock('onnxruntime-web/webgpu', () => ({
   env: { wasm: {}, versions: { web: '0' } },
   Tensor: class {},
@@ -19,7 +19,10 @@ vi.mock('onnxruntime-web/webgpu', () => ({
         return Promise.resolve({
           keypoints: { data: new Float32Array(2), dims: [1, 1, 2] },
           scores: { data: new Float32Array(1), dims: [1, 1] },
-          descriptors: { data: new Float32Array(128), dims: [1, 1, 128] },
+          descriptors: {
+            data: new Float32Array(128).fill(fake.emptyOnGpu && backend === 'webgpu' ? 0 : 0.1),
+            dims: [1, 1, 128],
+          },
         })
       },
     }),
@@ -65,7 +68,7 @@ async function startWorker({ gpu = false } = {}) {
 
 beforeEach(() => {
   vi.useFakeTimers()
-  Object.assign(fake, { ran: [], hangsOnGpu: false, failsOnGpu: false })
+  Object.assign(fake, { ran: [], hangsOnGpu: false, failsOnGpu: false, emptyOnGpu: false })
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -108,9 +111,12 @@ describe.each(['detect', 'detectTiled', 'match', 'matchTiled'])('the backend of 
     expect(second.warnings).toHaveLength(1)
   })
 
-  it('is reported as the CPU after its GPU failed', async () => {
+  it.each([
+    ['failed', 'failsOnGpu'],
+    ['gave an empty answer without an error', 'emptyOnGpu'],
+  ])('is reported as the CPU after its GPU %s', async (_, how) => {
     const worker = await startWorker({ gpu: true })
-    fake.failsOnGpu = true
+    fake[how] = true
     expect((await worker[op]({ runId: 1 })).runBackend).toBe('wasm')
     expect(fake.ran.filter((b) => b === 'webgpu')).toHaveLength(1)
   })

@@ -58,7 +58,10 @@ describe('passTimer', () => {
     await time(timer, 'depth.first.sweep')
     await time(timer, 'depth.first.sweep')
     expect(await timing.takeGpuTimes()).toEqual({
-      passes: { 'depth.first.init': { count: 1, ms: 2 }, 'depth.first.sweep': { count: 2, ms: 4.5 } },
+      passes: {
+        'depth.first.init': { count: 1, ms: 2, longestMs: 2 },
+        'depth.first.sweep': { count: 2, ms: 4.5, longestMs: 3.5 },
+      },
       idleMs: 3,
       firstMs: 10,
       lastMs: 19,

@@ -2,7 +2,7 @@
 // what a run that failed leaves behind, whose laptop it is, and what the agent says of a run.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { once } from 'node:events'
-import { existsSync, readdirSync, utimesSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync, utimesSync } from 'node:fs'
 import { fakeLaptop } from './fakeWindows.mjs'
 
 const BALANCED = '381b4222-f694-41f0-9685-ff5bb260df2e'
@@ -143,12 +143,35 @@ describe.skipIf(process.platform === 'win32')('one run at a time', () => {
     expect((await laptop.ctl('start', '2')).error).toMatch(/a run is going on \(1\)/)
     second.kill()
   })
+
+  it("starts no run while the owner's program has work", async () => {
+    laptop.write('runs/2/job.json', { maxMinutes: 1, busyWith: 'ci.exe' })
+    const ci = { pid: 5, parent: 1, name: 'ci.exe', commandLine: 'ci.exe' }
+    laptop.windows({ processes: [ci, { pid: 6, parent: 5, name: 'build.exe', commandLine: 'build.exe' }] })
+    const held = await holding('2')
+    expect((await laptop.ctl('start', '2')).error).toMatch(/ci.exe has work/)
+    expect(laptop.says('agent-pid')).toBeNull()
+    laptop.windows({ processes: [] })
+    expect((await laptop.ctl('start', '2')).error).toMatch(/ci.exe does not run/)
+    laptop.windows({ processes: [ci] })
+    expect((await laptop.ctl('start', '2')).error).toBeUndefined()
+    held.kill()
+    // At the lowest priority there, and at the normal one on a computer without such a program.
+    const priority = () => /-Priority (\d+)/.exec(laptop.calls().findLast((c) => c.includes(' Register-')))[1]
+    expect(priority()).toBe('10')
+    laptop.write('runs/2/job.json', { maxMinutes: 1 })
+    const again = await holding('2')
+    rmSync(laptop.at('runs/2/agent.alive'), { force: true })
+    await laptop.ctl('start', '2')
+    expect(priority()).toBe('4')
+    again.kill()
+  })
 })
 
 describe.skipIf(process.platform === 'win32')('the agent', () => {
   const NEVER = 'setTimeout(() => {}, 60_000)'
   /** One run of agent.mjs with a sampler and a bench of a few lines. → done.json */
-  async function agentRun({ sampler = null, bench, trouble = {}, during = async () => {} }) {
+  async function agentRun({ sampler = null, bench, trouble = {}, during = async () => {}, busyWith }) {
     laptop.windows({ scheme: QUIET })
     const text =
       "import os, sys, time\nof = lambda name: sys.argv[sys.argv.index(name) + 1]\nopen(of('--out'), 'w').write('{}\\n')\n"
@@ -158,7 +181,15 @@ describe.skipIf(process.platform === 'win32')('the agent', () => {
     laptop.write('tree/scripts/bench/websfm/run-bench.mjs', `console.log('== gpu: nvidia ampere')\n${bench}`)
     laptop.write('runs/1/profile/a', 'x')
     laptop.write('runs/1/heartbeat', '')
-    const job = { gpu: 'nvidia', mode: 'time', maxMinutes: 1, heartbeatSeconds: 45, python: 'python3', task: 't' }
+    const job = {
+      gpu: 'nvidia',
+      mode: 'time',
+      maxMinutes: 1,
+      heartbeatSeconds: 45,
+      python: 'python3',
+      task: 't',
+      busyWith,
+    }
     laptop.write('runs/1/job.json', job)
     const env = Object.fromEntries(
       Object.entries(trouble).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]),
@@ -177,6 +208,31 @@ describe.skipIf(process.platform === 'win32')('the agent', () => {
   it('ends a run whose sampler ended, and says so', async () => {
     const done = await agentRun({ sampler: 'time.sleep(0.3)\nsys.exit(4)', bench: NEVER })
     expect(done).toMatchObject({ exit: 1, reason: 'the sampler ended before the run (exit 4)' })
+  })
+
+  // The sampler says `now` until the test tells it more (the file `owner`), then that.
+  const owner = (then) => `import json
+def line(programs, age=0): return json.dumps({'t': round(time.time() * 1000) - age, 'ownerPrograms': programs}) + '\\n'
+out = open(of('--out'), 'a')
+while os.path.exists(of('--out')) and not os.path.exists(of('--stop-file')):
+    out.write(line(0) if not os.path.exists(of('--out') + '.owner') else ${then})
+    out.flush()
+    time.sleep(0.05)
+`
+  it.each([
+    ['gets work', 'line(1)', /^ci.exe has work of the owner's$/],
+    ['is not seen any more', "'x' * 70000 + '\\n' + line(0, 20000)", /nothing tells whether ci.exe has work/],
+  ])("ends a run when the owner's program %s", async (_, then, reason) => {
+    const done = await agentRun({
+      sampler: owner(then),
+      bench: NEVER,
+      busyWith: 'ci.exe',
+      during: async () => {
+        while (!laptop.read('runs/1/console.log')?.includes('== gpu')) await new Promise((r) => setTimeout(r, 20))
+        laptop.write('runs/1/samples.jsonl.owner', '')
+      },
+    })
+    expect(done).toMatchObject({ exit: 1, reason: expect.stringMatching(reason), adapter: { ok: true } })
   })
 
   it("notes the GPU's target temperature, and the power as the run ends", async () => {

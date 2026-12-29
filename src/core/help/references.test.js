@@ -16,6 +16,8 @@ const everyMethod = methodsUsed({
   textured: true,
   dem: true,
   demFill: 'idw',
+  demSurface: true,
+  demArea: true,
   coregistration: { horizontal: true, vertical: true, tilt: 'plane' },
   groundClassified: true,
   aboveGroundClassified: true,

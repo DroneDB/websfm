@@ -61,13 +61,14 @@ export function colour(map: number, win: number, lens: number, photo: number, bx
 
 /**
  * The blended window: each cell's label and, where it has one, its colour as sRGB bytes
- * (colourGains.js linearToSrgb, its table of 65,537 steps).
+ * (colourGains.js encodeLinear: the highlight shoulder, then linearToSrgb's table of
+ * 65,537 steps).
  *
  * # Safety
  *
  * Every array must hold `n` cells.
  */
-export function compose(eff: number, base: number, table: number, n: number, labels: number, rgba: number): void;
+export function compose(eff: number, base: number, table: number, n: number, knee: number, white: number, top: number, labels: number, rgba: number): void;
 
 /**
  * orthoMosaic.js labelFromMap over `n` rectangles (c0, r0, c1, r1), each inside a tile:
@@ -120,7 +121,7 @@ export interface InitOutput {
     readonly blend_finish: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly chamfer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly colour: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number) => number;
-    readonly compose: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly compose: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly label: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly needs: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly release: (a: number, b: number) => void;

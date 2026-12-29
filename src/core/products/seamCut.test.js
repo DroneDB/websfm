@@ -257,3 +257,19 @@ describe('solveSeams', () => {
     expect(summary.changedCells).toBe(0)
   })
 })
+
+describe('a view with something in front of the cell', () => {
+  it('has no say in where the seam runs', () => {
+    // A row of 8 cells between view 0 (the left end) and view 1 (the right end). The two
+    // agree best between cells 2 and 3; view 1 is hidden at cells 5 and 6, where the
+    // colour it gives is that of what stands in front, and happens to match.
+    const sv = createSeamSurvey({ f: 1, cw: 8, ch: 1 })
+    const differ = [0, 100, 30, 30, 100, 0, 0, 0]
+    for (let p = 0; p < 8; p++) {
+      const hidden = p === 5 || p === 6
+      addSeamCandidate(sv, p, 0, p === 7 ? 10 : 1, 100, 100, 100)
+      addSeamCandidate(sv, p, 1, p === 0 ? 10 : 1, 100 + differ[p], 100, 100, hidden)
+    }
+    expect(Array.from(solveSeams(sv).labels)).toEqual([0, 0, 0, 1, 1, 1, 1, 1])
+  })
+})

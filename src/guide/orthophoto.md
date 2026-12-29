@@ -48,29 +48,32 @@ The line under the field shows the size the run will build.
 ## Ground sample distance
 <!-- param: gsd default: Auto -->
 The pixel size on the ground ([ground sample distance](help:ground-sample-distance)).
-**0** (Auto) takes two photo pixels a cell, up to 16,384 pixels a side, so the ortho
-follows the photos' resolution, not the surface's. For full detail set the photos'
-own GSD (the step shows it): four times the pixels, and a longer run. Finer
-than that adds size, not detail. The limit is 65,535 pixels a side.
+**0** (Auto) takes one photo pixel a cell, up to 16,384 pixels a side, so the ortho
+keeps the photos' detail and follows their resolution, not the surface's. A finer cell
+adds size, not detail; twice the cell is a quarter of the pixels, a smaller file and a
+shorter run. The limit is 65,535 pixels a side.
 
 ## Long side
 <!-- param: longSide default: Auto -->
-The number of pixels on the longer side; the cell size follows. **0** (Auto) takes two
-photo pixels a cell, as above.
+The number of pixels on the longer side; the cell size follows. **0** (Auto) takes one
+photo pixel a cell, as above.
 
 ## Occlusion tolerance
 <!-- param: depthTolRel default: 2 % -->
 A photo colours a point only where its [depth map](help:depth-map) agrees with the
 surface to within this share of the distance (2 % of 100 m is 2 m), so hidden ground
-behind a wall doesn't take the wall's colour. Too tight leaves holes; too loose gives
-doubled edges beside tall objects.
+behind a wall doesn't take the wall's colour. A point that no photo passes this test for
+takes the best photo anyway, one whose depth map is empty there first, so the orthophoto
+has no holes where depth is missing; a [masked](guide:masks) photo never does. Too tight
+takes more points from such photos; too loose gives doubled edges beside tall objects.
 
 ## Max match cost
 <!-- param: maxCost default: 0 (off) -->
 Optionally ignores a photo's colour where its depth map matched poorly (cost above
 this, 0–2). **0** turns it off, usually right since the depth maps are already
 filtered. Try 0.6 when water, blank walls or moving objects get wrong colours; lower
-values open holes.
+values open holes. A point where a photo was rejected is not coloured from a photo that
+fails the occlusion test: it stays empty, or is filled by **Gap interpolation**.
 
 ## View blending
 <!-- param: blend default: Mosaic -->

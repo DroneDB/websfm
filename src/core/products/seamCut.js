@@ -18,7 +18,9 @@
 //           levels after the gains. Where two photos agree (flat ground, well-aligned)
 //           a seam is cheap; through a building or a tree, whose relief displacement
 //           and parallax differ between the photos, it is expensive. Where one of the
-//           two photos does not see a cell its colour there is unknown: UNKNOWN_DIFF.
+//           two photos does not see a cell its colour there is unknown (UNKNOWN_DIFF):
+//           so it is for a view taken although something stands in front of the cell
+//           (ortho.js looseTier 2), whose colour there is the occluder's.
 //
 // The minimum is approximated by alpha-expansion (Boykov, Veksler & Zabih 2001): for
 // each label α in turn, a binary min cut decides which cells switch to α, over only
@@ -56,7 +58,9 @@ export function seamGrid(W, H, target = SEAM_CUT_CELLS) {
 export const seamSampleCol = ({ f }, i, W) => Math.min(W - 1, i * f + (f >> 1))
 
 // The per-cell candidates: up to K views, sorted by footprint (ties keep the lower
-// image index: maps are offered in ascending order), each with its sRGB colour.
+// image index: maps are offered in ascending order), each with its sRGB colour. A view
+// whose colour is that of what stands in front of the cell (`hidden`) keeps its footprint
+// negated, which costs the survey no byte more.
 export function createSeamSurvey({ f, cw, ch }, K = SEAM_CANDIDATES) {
   const n = cw * ch
   return {
@@ -71,16 +75,16 @@ export function createSeamSurvey({ f, cw, ch }, K = SEAM_CANDIDATES) {
   }
 }
 
-export function addSeamCandidate(sv, p, mi, s, r, g, b) {
+export function addSeamCandidate(sv, p, mi, s, r, g, b, hidden = false) {
   const { K, count, img, score, rgb } = sv
   const base = p * K
   let k = count[p]
   if (k === K) {
-    if (!(s < score[base + K - 1])) return
+    if (!(s < Math.abs(score[base + K - 1]))) return
     k = K - 1
   } else count[p]++
   // Insertion: shift the worse ones down one slot.
-  while (k > 0 && score[base + k - 1] > s) {
+  while (k > 0 && Math.abs(score[base + k - 1]) > s) {
     img[base + k] = img[base + k - 1]
     score[base + k] = score[base + k - 1]
     const o = 3 * (base + k)
@@ -90,12 +94,14 @@ export function addSeamCandidate(sv, p, mi, s, r, g, b) {
     k--
   }
   img[base + k] = mi
-  score[base + k] = s
+  score[base + k] = hidden ? -s : s
   const o = 3 * (base + k)
   rgb[o] = r
   rgb[o + 1] = g
   rgb[o + 2] = b
 }
+
+const DATA_MOST = 2 ** 26
 
 // Solve the labels. `gains` (3 per image, linear light, or null) are applied to the
 // candidate colours first, so a seam is priced on the colours the mosaic will show.
@@ -114,11 +120,13 @@ export function solveSeams(sv, gains = null, weights = {}) {
         for (let c = 0; c < 3; c++) rgb[3 * s + c] = linearToSrgb(gains[3 * mi + c] * srgbToLinear(rgb[3 * s + c]))
       }
   }
-  // Integer data costs per candidate slot.
+  // Integer data costs per candidate slot, held to DATA_MOST: a view of a lower tier
+  // (orthoWindow.js TIER_SCORE) costs that, more than any seam.
   const data = new Int32Array(n * K)
   for (let p = 0; p < n; p++) {
-    const s0 = score[p * K]
-    for (let k = 1; k < count[p]; k++) data[p * K + k] = Math.round(dataW * (score[p * K + k] / s0 - 1))
+    const s0 = Math.abs(score[p * K])
+    for (let k = 1; k < count[p]; k++)
+      data[p * K + k] = Math.min(DATA_MOST, Math.round(dataW * (Math.abs(score[p * K + k]) / s0 - 1)))
   }
   const slotOf = (p, l) => {
     const b = p * K,
@@ -128,7 +136,7 @@ export function solveSeams(sv, gains = null, weights = {}) {
   }
   // Colour difference of views a and b at cell x (candidate slots sa, sb).
   const diff = (sa, sb) => {
-    if (sa < 0 || sb < 0) return unknown
+    if (sa < 0 || sb < 0 || score[sa] < 0 || score[sb] < 0) return unknown
     const oa = 3 * sa,
       ob = 3 * sb
     return Math.abs(rgb[oa] - rgb[ob]) + Math.abs(rgb[oa + 1] - rgb[ob + 1]) + Math.abs(rgb[oa + 2] - rgb[ob + 2])

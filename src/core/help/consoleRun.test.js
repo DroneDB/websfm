@@ -59,7 +59,7 @@ describe('consoleRun', () => {
   it('lists a stage’s settings with their defaults', () => {
     const lines = runStageHelp('dem')
     expect(lines[0]).toMatch(/^run dem — /)
-    expect(lines.some((l) => /^ {2}aggregate = median\|max\|mean\|min/.test(l))).toBe(true)
+    expect(lines.some((l) => /^ {2}aggregate = auto\|surface\|median\|max\|mean\|min/.test(l))).toBe(true)
     expect(runStageHelp('nonsense')).toBeNull()
   })
 })

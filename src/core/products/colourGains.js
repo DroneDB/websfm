@@ -32,8 +32,64 @@ export function linearToSrgb(l) {
   return LIN_SRGB[l > 0 ? (l < 1 ? Math.round(l * LIN_STEPS) : LIN_STEPS) : 0]
 }
 
+// The highlight shoulder. Matching the exposures of a block brings back the range of its
+// light, which can be wider than 8 bits hold: a white roof shot with a short exposure then
+// lands far above white. Above the knee (sRGB 200) a pixel's brightest channel is
+// compressed, from the slope 1 there: the white of a photo (1) lands just under white
+// (sRGB 250), so a surface every photo has burnt out stays white, and what the matched
+// exposures put above it fills the rest, `top` landing on white. The colour keeps its hue.
+// One monotone curve for the whole ortho, so it draws no seam, and nothing at all where no
+// gain carries a highlight past white (top ≤ 1).
+export const HIGHLIGHT_KNEE = SRGB_LIN[200]
+const HIGHLIGHT_WHITE = SRGB_LIN[250]
+// The share of the sampled cells whose brightest channel may still clip.
+const HIGHLIGHT_CLIPPED = 0.001
+
+/** Where the shoulder puts a photo's own white: HIGHLIGHT_WHITE, and closer to white
+ *  while `top` is so near 1 that there is little to make room for. */
+export const highlightWhite = (top) => 1 - (1 - HIGHLIGHT_WHITE) * Math.min(1, Math.max(0, 4 * (top - 1)))
+
+/** The factor on a pixel's linear channels, its brightest being `m`. */
+export function highlightScale(m, top) {
+  if (!(top > 1 && m > HIGHLIGHT_KNEE)) return 1
+  const white = highlightWhite(top)
+  if (m > 1) return (white + (1 - white) * Math.min(1, (m - 1) / (top - 1))) / m
+  const d = m - HIGHLIGHT_KNEE
+  return (m - ((1 - white) / (1 - HIGHLIGHT_KNEE) ** 2) * d * d) / m
+}
+
+/** The brightest channel that is to land on white: of the sampled colours with their
+ *  photo's gains, the value all but HIGHLIGHT_CLIPPED of them stay under; 1 at least.
+ *  `samples`: lists of { img (per sample), rgb (3 linear per sample) }. */
+export function highlightTop(samples, gains) {
+  const n = samples.reduce((sum, s) => sum + s.img.length, 0)
+  if (!n) return 1
+  const peak = new Float32Array(n)
+  let k = 0
+  for (const { img, rgb } of samples)
+    for (let i = 0; i < img.length; i++) {
+      const g = 3 * img[i]
+      peak[k++] = Math.max(rgb[3 * i] * gains[g], rgb[3 * i + 1] * gains[g + 1], rgb[3 * i + 2] * gains[g + 2])
+    }
+  peak.sort()
+  return Math.max(1, peak[Math.floor((n - 1) * (1 - HIGHLIGHT_CLIPPED))])
+}
+
+/** Encode the linear colour (r, g, b) through the shoulder into rgba[o … o+2]. */
+export function encodeLinear(rgba, o, r, g, b, top) {
+  const k = highlightScale(Math.max(r, g, b), top)
+  rgba[o] = linearToSrgb(r * k)
+  rgba[o + 1] = linearToSrgb(g * k)
+  rgba[o + 2] = linearToSrgb(b * k)
+}
+
 const GAIN_SIGMA_S = 0.1 // spread of one sample's log colour ratio between two images
 const GAIN_PRIOR = 0.01 // an image's pull to its prior gain, as a fraction of its own overlap weight
+// With `chromaPrior`, red's and blue's pull to green's gain, as a fraction likewise. A free
+// gain per channel drifts in hue along a block and leaves near-white surfaces bluish; a
+// strong tie in turn keeps a change of white balance between two flights, which a free
+// gain removes. At this strength under a fifth of such a step stays at its border.
+export const GAIN_CHROMA_PRIOR = 0.05
 const GAIN_CLIP_LO = 4,
   GAIN_CLIP_HI = 250 // sRGB: a sample at either end is clipped, its ratio meaningless
 // The clamp: ±2 stops around the gain the photo's EXIF exposure implies (1 without it).
@@ -125,8 +181,17 @@ export function growable(Type, n = 1024) {
 // does not explain. The overall level stays the photos' own either way.
 //   nImages, nPoints — sizes; obsPt / obsImg — Int32 per observation; obsRgb — 3 per observation
 //   prior — Float64Array(nImages) of log gains, or null (all 0)
+//   chromaPrior — null, or how strongly red and blue keep to green (GAIN_CHROMA_PRIOR)
 // → { gains: Float64Array(3·nImages), summary }
-export function fitGains({ nImages: n, nPoints: L, obsPt: opt, obsImg: oimg, obsRgb: orgb, prior = null }) {
+export function fitGains({
+  nImages: n,
+  nPoints: L,
+  obsPt: opt,
+  obsImg: oimg,
+  obsRgb: orgb,
+  prior = null,
+  chromaPrior = null,
+}) {
   // Group the observations by sample point (a stable counting sort keeps images ascending).
   const O = opt.length
   const start = new Int32Array(L + 1)
@@ -179,7 +244,11 @@ export function fitGains({ nImages: n, nPoints: L, obsPt: opt, obsImg: oimg, obs
   }
   const iS = 1 / (GAIN_SIGMA_S * GAIN_SIGMA_S)
   let clamped = 0
-  for (let c = 0; c < 3 && pa.length; c++) {
+  // Green first: with `chromaPrior`, red and blue are pulled towards it, and take its level.
+  let green = null,
+    greenShift = 0
+  for (const c of [1, 0, 2]) {
+    if (!pa.length) break
     const diag = new Float64Array(n),
       rhs = new Float64Array(n),
       off = new Float64Array(pa.length)
@@ -198,17 +267,21 @@ export function fitGains({ nImages: n, nPoints: L, obsPt: opt, obsImg: oimg, obs
     // The prior: a fraction of each image's own overlap weight, plus 1 so an image with
     // no usable overlap stays at its prior log gain.
     const pw = new Float64Array(n)
+    const tied = chromaPrior != null && green
     for (let i = 0; i < n; i++) {
-      pw[i] = diag[i] * GAIN_PRIOR + 1
+      pw[i] = diag[i] * (tied ? chromaPrior : GAIN_PRIOR) + 1
       diag[i] += pw[i]
-      if (prior) rhs[i] += pw[i] * prior[i]
+      if (tied) rhs[i] += pw[i] * green[i]
+      else if (prior) rhs[i] += pw[i] * prior[i]
     }
     const x = solveGains(diag, off, pa, pb, rhs)
+    if (c === 1) green = x.slice()
     // The level stays the photos' own, as without a prior (the prior-weighted mean log
     // gain is 0): the exposures set only how the photos compare. Their median would brighten
     // or darken the whole product with how the exposures happen to be spread.
     let shift = 0
-    if (prior) {
+    if (tied) shift = greenShift
+    else if (prior) {
       let sw = 0
       for (let i = 0; i < n; i++) {
         shift += pw[i] * x[i]
@@ -216,6 +289,7 @@ export function fitGains({ nImages: n, nPoints: L, obsPt: opt, obsImg: oimg, obs
       }
       shift /= sw
     }
+    if (c === 1) greenShift = shift
     for (let i = 0; i < n; i++) {
       x[i] -= shift
       const centre = prior ? Math.exp(prior[i] - shift) : 1

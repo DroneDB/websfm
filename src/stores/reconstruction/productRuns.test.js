@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createProductRuns } from './productRuns.js'
 import { render } from '../../core/i18n/index.js'
 import { toasts } from '../../composables/useToasts.js'
-import { generateDem as workerGenerateDem } from '../../workers/computeClient.js'
+import { generateDem as workerGenerateDem, generateOrtho as workerGenerateOrtho } from '../../workers/computeClient.js'
 
 vi.mock('../../workers/computeClient.js', () => ({
   generateDem: vi.fn(),
@@ -11,6 +11,11 @@ vi.mock('../../workers/computeClient.js', () => ({
   demBlocks: vi.fn(),
   demCogAdd: vi.fn(),
   demFinish: vi.fn(),
+  throwIfCancelled: vi.fn(),
+  endWorkersAfter: vi.fn(() => () => {}),
+  endIdleWorkers: vi.fn(),
+  cancelRun: vi.fn(),
+  orthoOpenWork: vi.fn(async () => []),
   POOL_SIZE: 1,
   isAbort: (err) => err?.name === 'AbortError',
 }))
@@ -269,6 +274,44 @@ describe('a DEM of a cloud too large to stage, before its octree is built', () =
     expect(putRasterProduct.mock.calls[0][0]).toMatchObject({ points: 'ground' })
   })
 
+  it("sends the project's scene type with the settings, and says what Auto takes", async () => {
+    workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
+    const extract = vi.fn(async () => ({ cloud: flatCloud(3), plan: { complete: true } }))
+    const { log } = await run(extract, { projects: { currentProjectId: 'p', currentSceneType: 'object' } })
+    expect(workerGenerateDem.mock.calls.at(-1)[0].settings.sceneType).toBe('object')
+    expect(log.mock.calls.filter(([text]) => /^DEM: Auto → the median/.test(text))).toHaveLength(1)
+  })
+
+  it('gives every camera for the frame, and marks a disabled one as surveying nothing', async () => {
+    workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
+    const camera = {
+      R: [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ],
+      t: [0, 0, 0],
+      K: { fx: 1 },
+    }
+    const extract = vi.fn(async () => ({ cloud: flatCloud(3), plan: { complete: true } }))
+    await run(extract, {
+      images: { value: [{ uuid: 'a', enabled: false }, { uuid: 'b' }] },
+      mainSparseCloud: {
+        value: {
+          cameras: new Map([
+            ['a', camera],
+            ['b', camera],
+          ]),
+        },
+      },
+    })
+    const [{ cameras }] = workerGenerateDem.mock.calls.at(-1)
+    expect(cameras.map((c) => [c.uuid, c.surveys])).toEqual([
+      ['a', false],
+      ['b', true],
+    ])
+  })
+
   it('keeps the DEM there was when the wait is cancelled', async () => {
     const reconStatus = { value: 'idle' }
     const extract = vi.fn(async () => {
@@ -394,5 +437,26 @@ describe('the source of a DEM', () => {
     expect(extract).not.toHaveBeenCalled()
     expect(workerGenerateDem.mock.calls[0][0].points).toEqual({ pos: cloud.pos, count: 10 })
     expect(putRasterProduct).toHaveBeenCalled()
+  })
+})
+
+describe('the maps of an orthophoto', () => {
+  it('say which photos are masked', async () => {
+    workerGenerateOrtho.mockClear()
+    const cloud = { kind: 'dense', ...flatCloud(10) }
+    const { runs } = setup({
+      source: { cloud, kind: 'dense', count: 10 },
+      overrides: {
+        effectiveFrameSpec: vi.fn(async () => local),
+        images: { value: [{ uuid: 'a', mask: { blob: null } }, { uuid: 'b' }] },
+        depthMapInput: vi.fn(async () => ({ streamed: true, maps: [{ uuid: 'a' }, { uuid: 'b' }] })),
+      },
+    })
+    await runs.generateOrtho({ surface: 'plane' })
+    const [{ maps }] = workerGenerateOrtho.mock.calls.at(-1)
+    expect(maps.map((m) => [m.uuid, m.masked])).toEqual([
+      ['a', true],
+      ['b', false],
+    ])
   })
 })

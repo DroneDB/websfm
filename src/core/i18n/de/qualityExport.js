@@ -42,6 +42,7 @@ export default {
     texture: 'Mesh texturieren',
     mixed: '(Fotos mit unterschiedlichen Einstellungen erkannt)',
     lastRun: '(letzter Lauf: {n, plural, one {# Foto} other {# Fotos}})',
+    cellsFilled: '{pct, number, ::.0} % der Zellen gefüllt',
   },
 
   sparse: {
@@ -259,6 +260,10 @@ export default {
     poisson: 'Screened-Poisson-Oberflächenrekonstruktion',
     texture: 'Ansichtsauswahl über ein Markov-Zufallsfeld, globaler Nahtausgleich',
     idw: 'Lücken durch inverse Distanzgewichtung gefüllt',
+    demSurface:
+      'Höhe jeder Zelle aus der höchsten Gruppe ihrer Punkte; Durchblicke und Punkthaufen in der Luft ausgebessert',
+    demArea:
+      'Vermessenes Gebiet gefüllt: ebene Lücken aus ihrem Rand, die übrigen durch inverse Distanz in acht Richtungen, geglättet',
     coreg: 'An ein Referenz-DEM auf stabilem Gelände, verkettet wie in xDEM: {parts}',
     coregH: 'Lageverschiebung (Nuth & Kääb)',
     coregV: 'Höhenverschiebung',

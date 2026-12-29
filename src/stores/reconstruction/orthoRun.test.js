@@ -53,9 +53,9 @@ describe('an orthophoto over the pool, behind a real lens', () => {
   // that wanted it, with 7 workers in the pool (3 gave the same). Its maps were the ones
   // their files give back (depth and cost are stored compactly, depthMapCodec.js).
   it.each([
-    ['best, in a projected CRS', { blend: 'best' }, curved, 'd1d3bcd601642943', [1, 3, 7]],
-    ['a graph cut, multiband and colour balance, in a projected CRS', graphcut, curved, '5702aff9864eae90', [1, 3, 7]],
-    ['average, in a projected CRS', { blend: 'average' }, curved, '203ea4ba46d277f5', [3]],
+    ['best, in a projected CRS', { blend: 'best' }, curved, 'f233fa410130e354', [1, 3, 7]],
+    ['a graph cut, multiband and colour balance, in a projected CRS', graphcut, curved, '10c369ba5ff0fbc1', [1, 3, 7]],
+    ['average, in a projected CRS', { blend: 'average' }, curved, '34d407886ee897ea', [3]],
     [
       'feathered seams',
       { blend: 'mosaic', seamline: 'nadir', seamBlend: 'feather', seamWidth: 1 },
@@ -63,7 +63,7 @@ describe('an orthophoto over the pool, behind a real lens', () => {
       '147d353670e9f7b1',
       [7],
     ],
-    ['a graph cut, multiband and colour balance', graphcut, flat, '337fe6ab3d934119', [7]],
+    ['a graph cut, multiband and colour balance', graphcut, flat, '6fed5407b3ca6772', [7]],
   ])(
     'is the same with any number of workers: %s',
     async (_, settings, scene, digest, counts) => {
@@ -83,9 +83,9 @@ describe('an orthophoto over the pool, behind a real lens', () => {
   // flat scene: in the curved one above every block has a tile that takes the exact frame,
   // which the JavaScript computes (tile affines in the kernels: the strip below).
   it.each([
-    ['a graph cut, multiband and colour balance', graphcut, '337fe6ab3d934119', 3],
-    ['the same on one worker', graphcut, '337fe6ab3d934119', 1],
-    ['in groups of two blocks', { ...graphcut, groupBlocks: 2 }, '337fe6ab3d934119', 3],
+    ['a graph cut, multiband and colour balance', graphcut, '6fed5407b3ca6772', 3],
+    ['the same on one worker', graphcut, '6fed5407b3ca6772', 1],
+    ['in groups of two blocks', { ...graphcut, groupBlocks: 2 }, '6fed5407b3ca6772', 3],
     [
       'feathered seams',
       { blend: 'mosaic', seamline: 'nadir', seamBlend: 'feather', seamWidth: 1 },
@@ -108,7 +108,7 @@ describe('an orthophoto over the pool, behind a real lens', () => {
   it('is the same without shared memory: the photos go through files, and each worker gets the labels of its groups', async () => {
     vi.stubGlobal('crossOriginIsolated', false)
     const got = await run({ ...graphcut, orthoWorkers: 3 }, flat)
-    expect(got.digest).toBe('337fe6ab3d934119')
+    expect(got.digest).toBe('6fed5407b3ca6772')
     // The stored file: the horizontal predictor on every level (the digest is of its pixels).
     const tiff = await fromArrayBuffer(await got.record.cog.arrayBuffer())
     for (let i = 0, levels = await tiff.getImageCount(); i < levels; i++)
@@ -126,7 +126,7 @@ describe('an orthophoto over the pool, behind a real lens', () => {
     'lets go of its photos: none reaches the page, whose memory waits for a collection, and the workers end: %s',
     async (_, orthoWorkers) => {
       const got = await run({ ...graphcut, orthoWorkers }, flat)
-      expect(got.digest).toBe('337fe6ab3d934119')
+      expect(got.digest).toBe('6fed5407b3ca6772')
       expect(at.pool.photosAtPage).toBe(0)
       expect(at.pool.ended).toEqual(['']) // once, with no job under way
     },
@@ -138,7 +138,7 @@ describe('an orthophoto over the pool, behind a real lens', () => {
     // with its groups meanwhile and takes some of the first one's.
     at.pool = createPool({ writeMs: 1200, decodeMs: (k) => (k ? 0 : 3500) })
     const got = await run({ blend: 'best', orthoWorkers: 2, groupBlocks: 1 })
-    expect(got.digest).toBe('d1d3bcd601642943')
+    expect(got.digest).toBe('f233fa410130e354')
     expect(got.lines.join('\n')).toMatch(/offered to workers that finished early/)
     expect(at.pool.shares.length).toBeGreaterThan(2)
     expect(Math.max(...at.pool.waiting.values())).toBe(RASTER_TUNING.orthoBlocksWaiting)
@@ -151,7 +151,7 @@ describe('an orthophoto whose photos do not fit in memory', () => {
 
   it('keeps the rest in temporary files, with the same result', async () => {
     const got = await run(tight)
-    expect(got.digest).toBe('d1d3bcd601642943')
+    expect(got.digest).toBe('f233fa410130e354')
     once()
     expect(new Set(at.pool.shares).size).toBe(2)
     expect(at.disk.written).toBeGreaterThan(3)
@@ -219,7 +219,7 @@ describe('an orthophoto whose workers lose each other', () => {
       first = false
       return sent.then(() => Promise.reject(abort))
     }
-    expect((await run(split)).digest).toBe('d1d3bcd601642943')
+    expect((await run(split)).digest).toBe('f233fa410130e354')
   }, 60_000)
 })
 
@@ -245,7 +245,7 @@ describe('an orthophoto in which nothing moves', () => {
     }
     open()
     const { digest, lines } = await running
-    expect(digest).toBe('d1d3bcd601642943')
+    expect(digest).toBe('f233fa410130e354')
     const told = lines.filter((l) => said.test(l))
     expect(told).toHaveLength(1)
     expect(told[0]).toMatch(/^warn: .*; the longest operation still running is worker \d decoding photo \d+ \(\d+ s\)/)
@@ -306,7 +306,7 @@ describe('an orthophoto in which nothing moves', () => {
 describe('an orthophoto whose labels take far more than planned', () => {
   // A run of labels for every cell: 14 MB where 1.2 MB was planned.
   beforeEach(() => (at.longestRun = 1))
-  const flatDigest = '337fe6ab3d934119'
+  const flatDigest = '6fed5407b3ca6772'
   const mosaic = (orthoWorkers, megabytes) =>
     run({ ...graphcut, orthoWorkers, memBudgetBytes: megabytes * 2 ** 20 }, flat)
 

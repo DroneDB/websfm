@@ -13,7 +13,7 @@
 import { NO_LABEL, forTilesReaching, winCellToSfm } from './orthoWindow.js'
 import { blendFromMap, chamferTo, mapSight, sampleColour } from './orthoMosaic.js'
 import { multibandBegin, multibandAdd, multibandFinish } from './multiband.js'
-import { linearToSrgb, srgbToLinear } from './colourGains.js'
+import { encodeLinear, srgbToLinear } from './colourGains.js'
 
 /** A painter other than the CPU one could not paint a group; the CPU one paints it. */
 export class PaintFailed extends Error {
@@ -27,7 +27,20 @@ export class PaintFailed extends Error {
 export const gainsOf = (gains, mi) => (gains ? [gains[mi * 3], gains[mi * 3 + 1], gains[mi * 3 + 2]] : [1, 1, 1])
 
 // `kernel` (orthoKernel.js, or null): does the per-cell work where it can, with the same bits.
-export function createCpuPainter({ geom, gp, toSfm, opts, gains, seam3, ring3, depthTolRel, maxCost, clock, kernel }) {
+export function createCpuPainter({
+  geom,
+  gp,
+  toSfm,
+  opts,
+  gains,
+  top,
+  seam3,
+  ring3,
+  depthTolRel,
+  maxCost,
+  clock,
+  kernel,
+}) {
   const chamfer = (labels, w, x0, y0, x1, y1, mi, dist) => {
     if (!kernel?.chamfer(labels, w, x0, y0, x1, y1, mi, dist)) chamferTo(labels, w, x0, y0, x1, y1, mi, dist)
   }
@@ -94,6 +107,8 @@ export function createCpuPainter({ geom, gp, toSfm, opts, gains, seam3, ring3, d
         [g0, g1, g2] = gainsOf(gains, mi)
       const { P, g, px } = step
       const { msums } = win
+      // The ring takes only views that pass the depth test.
+      g.loose = false
       let t = performance.now()
       chamfer(eff, ew, x0, y0, x1, y1, mi, win.dist)
       const d = win.fallback // free now: the box's colour differences, 3 per cell
@@ -129,15 +144,13 @@ export function createCpuPainter({ geom, gp, toSfm, opts, gains, seam3, ring3, d
       if (!kernel?.blendFinish(st.mb.pyr, win.msums, a.b.ew, a.b.eh)) multibandFinish(st.mb.pyr, win.msums)
       clock('pyramid', t)
       const { rgba, labels, msums } = win
-      if (kernel?.compose(eff, msums, labels, rgba)) return
+      if (kernel?.compose(eff, msums, labels, rgba, top)) return
       for (let i = 0; i < n; i++) {
         const l = eff[i],
           o = 4 * i
         labels[i] = l
         if (l === NO_LABEL) continue
-        rgba[o] = linearToSrgb(msums[o])
-        rgba[o + 1] = linearToSrgb(msums[o + 1])
-        rgba[o + 2] = linearToSrgb(msums[o + 2])
+        encodeLinear(rgba, o, msums[o], msums[o + 1], msums[o + 2], top)
         rgba[o + 3] = 255
       }
     },

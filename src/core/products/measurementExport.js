@@ -66,6 +66,7 @@ export const MEASUREMENT_COLUMNS = [
   'volume_unit',
   'base',
   'coverage_pct',
+  'interpolated_pct',
   'ground_scale_factor',
   'vertices',
   'coordinate_frame',
@@ -169,7 +170,16 @@ export function describeMeasurement(record, ctx = {}) {
       f.length = round(record.distance)
     }
     if (record.kind === 'profile') {
-      profile = (record.profile ?? []).map((p) => [round(p.distance), p.z == null ? null : round(p.z)])
+      // Where the profile says which heights were filled, a third figure: 1 filled, 0
+      // measured, null without a height or a record of it.
+      const samples = record.profile ?? []
+      const known = samples.filter((p) => p.filled != null)
+      profile = samples.map((p) => [
+        round(p.distance),
+        p.z == null ? null : round(p.z),
+        ...(known.length ? [p.filled == null ? null : Number(p.filled)] : []),
+      ])
+      if (known.length) f.interpolated_pct = round((100 * known.filter((p) => p.filled).length) / known.length, 2)
       let lo = Infinity,
         hi = -Infinity
       for (const [, z] of profile)
@@ -193,6 +203,7 @@ export function describeMeasurement(record, ctx = {}) {
         f.volume_fill = round(v.fill)
         f.volume_net = round(v.net)
         f.coverage_pct = round(100 * v.coverage, 2)
+        if (Number.isFinite(v.interpolated)) f.interpolated_pct = round(100 * v.interpolated, 2)
         const b = v.base ?? {}
         f.base = b.kind === 'surface' ? `reference DEM "${b.name ?? ''}"` : (VOLUME_BASES[b.kind] ?? b.kind ?? null)
         if (b.kind === 'lowest' || b.kind === 'custom') f.base_height = round(b.height)
@@ -209,6 +220,11 @@ export function describeMeasurement(record, ctx = {}) {
 }
 
 // ── CSV ─────────────────────────────────────────────────────────────────────
+
+/** A profile's samples as CSV, a filled height said so; empty where it is not known. */
+export const profileCsv = (samples, unit, verticalUnit) =>
+  `distance (${unit}),elevation (${verticalUnit}),filled\n` +
+  samples.map((p) => `${p.distance},${p.z ?? ''},${p.filled == null ? '' : p.filled ? 'yes' : 'no'}`).join('\n')
 
 function csvCell(v) {
   if (v == null) return ''

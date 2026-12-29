@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import {
+  demAggregate,
+  demFillsArea,
+  planDemGrid,
+  emptyCells,
   rasterizeDem,
   suggestGsd,
   cellCenter,
@@ -156,10 +160,10 @@ describe('rasterizeDem median', () => {
       { x: 0, y: 0, z: 0 },
       { x: 99, y: 99, z: 1 },
     ]
-    expect(() => rasterizeDem(pts, { gsd: 1, memBudgetBytes: 100 * 100 * 24 - 1 })).toThrow(
+    expect(() => rasterizeDem(pts, { gsd: 1, aggregate: 'median', memBudgetBytes: 100 * 100 * 24 - 1 })).toThrow(
       /DEM did not start: it needs about 273 KB of memory and 234 KB is available/,
     )
-    expect(rasterizeDem(pts, { gsd: 1, memBudgetBytes: 100 * 100 * 24 })).not.toBeNull()
+    expect(rasterizeDem(pts, { gsd: 1, aggregate: 'median', memBudgetBytes: 100 * 100 * 24 })).not.toBeNull()
   })
 })
 
@@ -500,7 +504,13 @@ describe('rasterizeDemBlocks (a DEM past one plane, SAT-3)', () => {
   })
 
   it('leaves out points beyond the bounds rather than piling them on the edge', async () => {
-    const opts = { gsd: 2, fillMethod: 'none', maxGrid: Infinity, bounds: { minX: 10, minY: 10, maxX: 50, maxY: 40 } }
+    const opts = {
+      gsd: 2,
+      aggregate: 'median',
+      fillMethod: 'none',
+      maxGrid: Infinity,
+      bounds: { minX: 10, minY: 10, maxX: 50, maxY: 40 },
+    }
     const whole = rasterizeDem(points, opts)
     const geom = demGeometry(points, opts)
     const out = new Float32Array(geom.width * geom.height)
@@ -559,7 +569,7 @@ describe('DEM support', () => {
       pos,
       2,
       geom,
-      { fillRadius: 0, blockSize: 2 },
+      { aggregate: 'median', fillRadius: 0, blockSize: 2 },
       { onBlock: (b) => seen.push(Array.from(b.measured)) },
     )
     expect(seen).toEqual([
@@ -578,5 +588,53 @@ describe('rasterizeDem aggregate', () => {
     // 400 cells × 24 B fit; the median's extra 400 × 4 + 400 × 8 B do not.
     const g = rasterizeDem(pts, { gsd: 1, aggregate: 'median', memBudgetBytes: 400 * 24 + 1000 })
     expect(g.aggregate).toBe('mean')
+  })
+})
+
+describe('planDemGrid', () => {
+  const cells = 1000,
+    points = 1000,
+    fill = 500_000
+  const bytes = (aggregate, budget = Infinity, more = {}) =>
+    planDemGrid({ cells, points, budget, aggregate, ...more }).needBytes
+  const surface = bytes('surface'),
+    mean = bytes('mean')
+  // The fill nobody asked for gives way first, then the aggregate.
+  it.each([
+    ['all of it', surface + fill, {}, ['surface', true]],
+    ['the surface without the fill before the mean with it', mean + fill, {}, ['surface', false]],
+    ['the mean without it where the surface has no room', surface - 1, {}, ['mean', false]],
+    ['a fill the user asked for, with the mean', mean + fill, { keptFill: fill }, ['mean', true]],
+  ])('keeps %s', (_, budget, more, [aggregate, filled]) => {
+    const plan = planDemGrid({ cells, points, budget, aggregate: 'surface', fill, keptFill: 0, ...more })
+    expect([plan.aggregate, plan.filled, plan.needBytes <= budget]).toEqual([aggregate, filled, true])
+    expect(plan.askedBytes).toBe(surface + fill)
+  })
+})
+
+describe('emptyCells', () => {
+  it('counts the cells no point of the bounds falls in, inside the area', () => {
+    const geom = { width: 10, height: 10, gsd: 1, originX: 0, originY: 10 }
+    // Two points in one cell, one in another, one outside the bounds.
+    const pos = Float64Array.from([0.5, 9.5, 0, 0.6, 9.4, 0, 4.5, 4.5, 0, 8.5, 1.5, 0])
+    const bounds = { minX: 0, minY: 0, maxX: 6, maxY: 10 }
+    expect(emptyCells(pos, 4, geom, { bounds })).toBe(98)
+    expect(emptyCells(pos, 4, geom, { bounds, covers: (x) => x < 5 })).toBe(48)
+  })
+})
+
+describe("a DEM's Auto settings", () => {
+  it.each([
+    ['aerial', 'surface', true],
+    ['object', 'median', false],
+    [null, 'surface', true],
+  ])('follow the scene type %s', (sceneType, aggregate, fills) => {
+    const settings = { aggregate: 'auto', fillArea: 'auto', sceneType }
+    expect([demAggregate(settings), demFillsArea(settings)]).toEqual([aggregate, fills])
+  })
+
+  it('give way to what the user chooses', () => {
+    const chosen = { aggregate: 'surface', fillArea: 'on', sceneType: 'object' }
+    expect([demAggregate(chosen), demFillsArea(chosen)]).toEqual(['surface', true])
   })
 })

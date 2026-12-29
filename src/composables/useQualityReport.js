@@ -734,6 +734,8 @@ export function useQualityReport() {
         textured: recon.clouds.some((c) => c.kind === 'mesh' && !c.imported && c.texture),
         dem: !!recon.dem,
         demFill: recon.dem?.fillMethod ?? null,
+        demSurface: recon.dem?.aggregate === 'surface',
+        demArea: recon.dem?.areaFilled > 0,
         // The main DEM's own co-registration, else the georeference's.
         coregistration:
           recon.dem?.coregistration?.steps ?? (recon.georef?.coregistered ? recon.coregistration?.steps : null) ?? null,

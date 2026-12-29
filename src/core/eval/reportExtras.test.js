@@ -62,6 +62,13 @@ describe('runStripRows', () => {
     ])
   })
 
+  it('says how many cells of a DEM were filled, in the language of the report', () => {
+    const dem = { width: 10, height: 10, count: 75, filled: 25 }
+    const settings = (lang) => runStripRows({ dem }, lang).find((r) => r.stage === 'DEM').settings
+    expect(settings('en')).toBe('size=10×10 px · 25.0% of cells filled')
+    expect(settings('de')).toBe('size=10×10 px · 25,0 % der Zellen gefüllt')
+  })
+
   it('has a row per stage with a record, in run order, with the recorded times', () => {
     const rows = runStripRows({
       detect: { maxDim: 2400, maxKeypoints: 10000, mixed: true, kpCapHitPct: 50 },

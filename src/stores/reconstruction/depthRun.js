@@ -1899,6 +1899,8 @@ export function createDepthRun({
         }),
       )
       if (writeFailure) throw writeFailure
+      // The end, also where no map had anything to judge or to write.
+      report(2, n, n)
       logFlatFill((m, level) => log(m, level, 'Dense'), counts)
     } catch (err) {
       throwIfCancelled()

@@ -1287,6 +1287,8 @@ describe('saved depth maps whose files are gone', () => {
     await store.computeDepthMaps({ ...filtered, flatFill: false })
     const alone = await run(filtered)
     expect([[...new Set(alone.seen.map(([phase]) => phase))], alone.last]).toEqual([['fill'], 1])
+    // Also where no map has anything to rewrite.
+    expect((await run({ ...filtered, flatFill: false })).last).toBe(1)
     // A run that takes the fill out of the kept maps, computes one and fills them all.
     await removeMap('b')
     const full = await run(filtered)

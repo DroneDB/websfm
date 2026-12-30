@@ -1273,6 +1273,7 @@ describe('filterDepthMapsGeometric (cross-view consistency)', () => {
       { minGeomAngleDeg: 0 },
       { minGeomAngleDeg: 25 },
       { maxViews: 2, minConsistent: 3 },
+      { maxViews: 3, viewsByPlace: true, mapViews: 6 },
     ]) {
       const want = await filterDepthMapsGeometricStreamed(metas, io, { minConsistent: 2, ...opts }, () => {})
       const byView = await filterDepthMapsGeometricStreamed(
@@ -1711,6 +1712,7 @@ describe('user-facing numeric options (engine-boundary sanitizing)', () => {
       minConsistent: 2, // blank = auto; an unknown scene type gets the aerial value
       minGeomAngleDeg: DEPTHMAP_DEFAULTS.minGeomAngleDeg,
       twoPhotoDepths: DEPTHMAP_DEFAULTS.twoPhotoDepths,
+      viewsByPlace: false,
     }
     expect(filterSettings(blank)).toEqual(want)
     expect(filterSettings({ ...blank, sceneType: 'object' }).minConsistent).toBe(1)
@@ -1987,6 +1989,40 @@ describe('filterDepthMapsGeometricStreamed — candidate cache bound', () => {
     // vouch for nothing), and here keeps exactly the pixels judging every view keeps.
     const all = await filterDepthMapsGeometricStreamed(metas, io, { ...opts, maxViews: 0 }, () => {})
     expect([out.totals.kept, out.totals.considered]).toEqual([all.totals.kept, all.totals.considered])
+  })
+
+  // Eight cameras beside the reference over a plane at depth 100. Near its right edge it has a
+  // floater at depth 60 that the two nearest put there too. The next three see its left part
+  // alone; the last three see the right edge, and the plane behind the floater.
+  it.each([
+    { viewsByPlace: false, left: 60 },
+    { viewsByPlace: true, left: 0 },
+  ])('asks about the edge of a map the views that see it: %j', ({ viewsByPlace, left }) => {
+    const [w, h, f] = [256, 8, 200]
+    const cx = (w - 1) / 2,
+      cy = (h - 1) / 2,
+      x = ((250 - cx) / f) * 60
+    const maps = [0, 20, 22, -66, -67, -68, 71, 72, 73].map((X, i) => {
+      const depth = new Float32Array(w * h).fill(100)
+      const u = Math.floor(cx + (f * (x - X)) / 60)
+      if (i < 3) for (let v = 0; v < h; v++) depth.fill(60, v * w + u, v * w + u + (i ? 2 : 1))
+      return {
+        width: w,
+        height: h,
+        K: { fx: f, fy: f, cx, cy },
+        R: [
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+        t: [-X, 0, 0],
+        depth,
+        cost: new Float32Array(w * h),
+      }
+    })
+    filterDepthMapsGeometric(maps, { minConsistent: 2, maxViews: 5, viewsByPlace })
+    expect(maps[0].depth[4 * w + 250]).toBe(left)
+    expect(maps[0].depth[4 * w + 200]).toBe(100)
   })
 })
 

@@ -58,6 +58,7 @@ export {
   logFilterCache,
   applyPackedMask,
   filterSettings,
+  filterViewsAtMost,
   autoMinConsistent,
   filterConfig,
   logFilterTotals,

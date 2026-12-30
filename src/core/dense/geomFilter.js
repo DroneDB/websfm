@@ -59,8 +59,9 @@ export function filterCandidates(maps) {
 }
 
 // Per block of the reference map: the subset of its map-level candidates (order kept)
-// that survive that block's own slice. Row-major blocks of FILTER_BLOCK px.
-function blockCandidates(ref, others, mapCand) {
+// that survive that block's own slice, the first `most` of them at most. Row-major blocks of
+// FILTER_BLOCK px.
+function blockCandidates(ref, others, mapCand, most = Infinity) {
   const bw = Math.ceil(ref.width / FILTER_BLOCK),
     bh = Math.ceil(ref.height / FILTER_BLOCK)
   const out = new Array(bw * bh)
@@ -75,9 +76,8 @@ function blockCandidates(ref, others, mapCand) {
         va,
         Math.min(ref.height, va + FILTER_BLOCK),
       )
-      out[by * bw + bx] = corners
-        ? Int32Array.from(mapCand.filter((ci) => !sliceMisses(corners, others[ci])))
-        : new Int32Array(0)
+      const reach = corners ? mapCand.filter((ci) => !sliceMisses(corners, others[ci])) : []
+      out[by * bw + bx] = Int32Array.from(reach.slice(0, most))
     }
   }
   return { bw, lists: out }
@@ -412,15 +412,25 @@ export function filterSettings(settings = {}) {
     twoPhotoDepths: TWO_PHOTO_DEPTHS.includes(settings.twoPhotoDepths)
       ? settings.twoPhotoDepths
       : DEPTHMAP_DEFAULTS.twoPhotoDepths,
+    viewsByPlace: boolOpt(settings.viewsByPlace, false),
   }
 }
 
+// The most views one of `n` maps is judged against with these settings: their depth planes
+// are held at once (depthSplit.js filterSplit).
+export function filterViewsAtMost(n, settings = {}) {
+  const { maxViews, mapViews } = filterConfig(settings)
+  return maxViews > 0 ? Math.min(n - 1, mapViews) : n - 1
+}
+
 export function filterConfig(opts = {}) {
-  const { minNcc, maxGeomCost, minConsistent, minGeomAngleDeg, twoPhotoDepths } = filterSettings(opts)
+  const { minNcc, maxGeomCost, minConsistent, minGeomAngleDeg, twoPhotoDepths, viewsByPlace } = filterSettings(opts)
   const cull = boolOpt(opts.cull, true)
-  // At most this many candidate views per reference, the nearest cameras first (0 =
-  // every view that overlaps it): see DENSE_TUNING.filterMaxViews.
+  // At most this many candidate views, the nearest cameras first (0 = every view that
+  // overlaps it), per reference or, with `viewsByPlace`, per block of it, out of its first
+  // `mapViews`: see DENSE_TUNING.filterMaxViews and filterMapViews.
   const maxViews = numOpt(opts.maxViews, DENSE_TUNING.filterMaxViews, { int: true, min: 0 })
+  const mapViews = viewsByPlace ? numOpt(opts.mapViews, DENSE_TUNING.filterMapViews, { int: true, min: 1 }) : maxViews
   // Where only one other view sees a pixel at all, one agreeing view is enough
   // (DENSE_TUNING.filterTwoPhotoStereo).
   const twoPhotoStereo = twoPhotoDepths !== 'none' && boolOpt(opts.twoPhotoStereo, DENSE_TUNING.filterTwoPhotoStereo)
@@ -438,6 +448,8 @@ export function filterConfig(opts = {}) {
   return {
     minNcc,
     maxViews,
+    viewsByPlace,
+    mapViews,
     twoPhotoStereo,
     connect,
     freeSpace,
@@ -486,11 +498,15 @@ export function requiredConsistentViews(minConsistent, nOverlapping) {
 // many of them must agree (`need`). A lone map has no cross-view evidence — the test
 // is meaningless, not "everything fails". `need` is taken from the culled candidate
 // count also when the cull is off, so the cull still never changes a verdict.
-// The `cfg.maxViews` candidates a reference is judged against: the nearest cameras
+// The `cfg.mapViews` candidates a reference is judged against: the nearest cameras
 // whose baseline gives at least the filter's parallax at the reference's median depth
 // first (nearer views see the same surface most alike), then the nearest of the rest.
 // Plain nearest-first would pick the views that can vouch for nothing: cameras at
 // almost the reference's own position (the three cameras of one aerial station).
+// Of these each block asks the first `cfg.maxViews` that reach it. The cameras nearest to the
+// reference's own see its middle, but few of them see its edges: twelve for the whole map
+// left a pixel there with two or three views, so two chance matches kept a point in the air
+// that twenty others see past.
 function capViews(ref, mi, cand, centres, cfg) {
   const step = Math.max(1, Math.floor(ref.depth.length / 4096))
   const sample = []
@@ -502,16 +518,21 @@ function capViews(ref, mi, cand, centres, cfg) {
   const base = (ci) => Math.hypot(centres[ci][0] - C[0], centres[ci][1] - C[1], centres[ci][2] - C[2])
   const wide = cand.filter((ci) => base(ci) >= minBase)
   const narrow = cand.filter((ci) => base(ci) < minBase)
-  return [...wide, ...narrow].slice(0, cfg.maxViews)
+  return [...wide, ...narrow].slice(0, cfg.mapViews)
 }
 
 function referencePlan(ref, mi, others, centres, cfg, checkViews) {
   if (!checkViews) return { cand: [], lists: null, need: cfg.minConsistent }
   const all = referenceCandidates(ref, mi, others, centres)
-  const culled = cfg.maxViews > 0 && all.length > cfg.maxViews ? capViews(ref, mi, all, centres, cfg) : all
+  const capped = cfg.maxViews > 0 && all.length > cfg.maxViews
+  const culled = capped ? capViews(ref, mi, all, centres, cfg) : all
   const need = requiredConsistentViews(cfg.minConsistent, culled.length)
   if (!cfg.cull) return { cand: others.map((_, ci) => ci).filter((ci) => ci !== mi), lists: null, need }
-  return { cand: culled, lists: blockCandidates(ref, others, culled), need }
+  if (!(capped && cfg.viewsByPlace)) return { cand: culled, lists: blockCandidates(ref, others, culled), need }
+  const lists = blockCandidates(ref, others, culled, cfg.maxViews)
+  // A view that no block asks is not read.
+  const asked = new Set(lists.lists.flatMap((l) => [...l]))
+  return { cand: culled.filter((ci) => asked.has(ci)), lists, need }
 }
 
 // Math.hypot(x, y) > limit, asked of it only where the sum of the squares, which is within a

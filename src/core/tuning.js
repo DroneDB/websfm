@@ -1657,11 +1657,19 @@ export const DENSE_TUNING = {
   // views, nearest cameras first (0 = all). More views judge a pixel on more evidence but
   // cost time, and memory where the views' depth maps are held at once.
   //
+  // Per map up to Medium, per place of the map above it (filterMapViews).
   // A pixel that fails is tested against every candidate, and the candidates' planes are
   // resident while a reference is judged unless one worker cannot hold them (then one at a
   // time, depthSplit.js filterSplit): with ~50 overlapping views a map on a 58-scan film
   // block at High, that was 5.4 GB per worker and 25 min on the one worker it allowed.
   filterMaxViews: 12,
+  // Above Medium the views are chosen for each place of a depth map instead of once for the
+  // whole map, out of at most this many. The edges of a photo are then checked against as many
+  // photos as its middle, which removes points in the air. More covers the edges better, and
+  // costs time and memory.
+  //
+  // geomFilter.js capViews and blockCandidates. NUMBERS
+  filterMapViews: 36,
   // Ground seen by two photos (all, joined or none), as the Depth Maps setting of that name:
   // set here it holds whatever the dialog says.
   //

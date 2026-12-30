@@ -26,6 +26,7 @@ import {
   depthWasmPlanesAvailable,
   filterConfig,
   filterSettings,
+  filterViewsAtMost,
   autoMinConsistent,
   logFilterCache,
   logFilterTotals,
@@ -729,6 +730,9 @@ export function createDepthRun({
             notes.push(() => saySmallerTiles({ tilePx: vram.tile, ...vram.short }, limits))
           }
         }
+        // Maps above Medium choose the views that check them for each place
+        // (DENSE_TUNING.filterMapViews).
+        resolved.viewsByPlace = Math.min(resolved.maxDim, nativeLong) > qualityToMaxDim('medium', nativeLong)
         return { resolved, vramTilePx, gpu, report: () => notes.forEach((note) => note()) }
       }
       // Each map's size of work: its working pixels and sources (core/dense/depthDecision.js).
@@ -1799,7 +1803,7 @@ export function createDepthRun({
     const pixels = run.metas.reduce((m, x) => Math.max(m, x.width * x.height), 0)
     const poolBudget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     const budget = bigArrayCaps().wasm && settings.ramBudgetBytes > 0 ? settings.ramBudgetBytes : poolBudget
-    const views = DENSE_TUNING.filterMaxViews > 0 ? Math.min(n - 1, DENSE_TUNING.filterMaxViews) : n - 1
+    const views = filterViewsAtMost(n, settings)
     const sizes = { n, views, budget, poolSize: POOL_SIZE, mapsPerWorker: DENSE_TUNING.filterMapsPerWorker }
     // Where the filter takes the views one at a time, no measured plane is kept here either.
     const { byView } = filterSplit({ ...sizes, planeBytes: 4 * pixels })
@@ -1994,14 +1998,14 @@ export function createDepthRun({
     const own = judge ? entries.map((_, i) => i).filter((i) => judge.has(entries[i].uuid)) : null
     // Memory, not only the map count, bounds the split: each reference is judged with
     // all its candidate views resident at once (core/dense/geomFilter.js), up to
-    // DENSE_TUNING.filterMaxViews depth planes. 3 workers at High on 58 film maps (27 MP, 108 MB a plane)
+    // filterViewsAtMost depth planes. 3 workers at High on 58 film maps (27 MP, 108 MB a plane)
     // filled the tab's buffer pool in 35 s. Where one worker cannot hold that, it takes the
     // views one at a time (core/dense/depthSplit.js filterSplit). The judging reads go into
     // wasm memory (depthFileReader.js `local`), so the whole limit holds them where it exists.
     const planeBytes = run.metas.reduce((m, x) => Math.max(m, 4 * x.width * x.height), 0)
     const poolBudget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     const budget = bigArrayCaps().wasm && settings.ramBudgetBytes > 0 ? settings.ramBudgetBytes : poolBudget
-    const views = DENSE_TUNING.filterMaxViews > 0 ? Math.min(n - 1, DENSE_TUNING.filterMaxViews) : n - 1
+    const views = filterViewsAtMost(n, settings)
     const { workers, byView, perWorker } = filterSplit({
       n: own ? own.length : n,
       views,

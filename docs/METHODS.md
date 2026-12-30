@@ -2196,7 +2196,12 @@ plus an absolute `minNcc` floor.
 - **Candidate views**: at most `DENSE_TUNING.filterMaxViews` (12) overlapping maps per
   reference: first the nearest cameras whose baseline reaches the parallax gate at the
   reference's median depth, then the nearest of the rest (plain nearest-first picks
-  cameras that vouch for nothing, such as the cameras of one aerial station). As a rule
+  cameras that vouch for nothing, such as the cameras of one aerial station). The cameras
+  nearest to the reference's own see its middle, but few of them see its edges, where a pixel
+  was judged by two or three views: two chance matches, over water or on a repeated pattern,
+  then keep a point in the air that twenty other views see past. Above Medium each block of
+  64 px therefore asks the first twelve views that reach it, out of the first
+  `DENSE_TUNING.filterMapViews` (36). As a rule
   every candidate plane is resident while a reference is judged, so the cap bounds memory.
   Where one worker cannot hold them (very large maps: `filterSplit`), a reference takes its
   candidates one at a time (`judgeByView`): per pixel it counts the views that agree, that

@@ -779,20 +779,15 @@ export function makeDenseOps({ rasterize }) {
       const loopMs = performance.now() - tLoop
       emit('progress', [0, maps.length, msg('progress.label.filteringDepth'), LOOP_SHARE])
       const tFilt = performance.now()
-      filterDepthMapsGeometric(
-        maps,
-        { maxGeomCost, minConsistent, minNcc, minGeomAngleDeg, twoPhotoDepths: input.settings?.twoPhotoDepths },
-        (m, l, c) => emit('log', [m, l, c]),
-        {
-          onProgress: (d, t, lbl) =>
-            emit('progress', [
-              d,
-              t,
-              msg('progress.label.crossView', { detail: lbl }),
-              LOOP_SHARE + (1 - LOOP_SHARE) * (t > 0 ? d / t : 0),
-            ]),
-        },
-      )
+      filterDepthMapsGeometric(maps, filterSettings(input.settings), (m, l, c) => emit('log', [m, l, c]), {
+        onProgress: (d, t, lbl) =>
+          emit('progress', [
+            d,
+            t,
+            msg('progress.label.crossView', { detail: lbl }),
+            LOOP_SHARE + (1 - LOOP_SHARE) * (t > 0 ? d / t : 0),
+          ]),
+      })
       if (fillApplies(input.settings)) {
         // The maps are computed: a fill that fails is left out and they are kept.
         try {

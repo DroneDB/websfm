@@ -36,11 +36,12 @@ does not say: `dem.mjs --heights`), and whether they are the same.
 |---|---|
 | `positions.mjs` | camera centres against truth or RTK: after a similarity fit (H and V, dome, rotation) and with no fit; whether the run was held to positions |
 | `checkpoints.mjs` | surveyed points the run never got, triangulated from fixed image marks with its cameras, with no fit: horizontal and vertical errors, mean height error, bend, tilt, scale, and the marks' reprojection with the worst mark ([below](#surveyed-checkpoints)) |
-| `dem.mjs` | height differences on common cells (median, NMAD, RMSE), covered cells, sideways shift |
+| `dem.mjs` | height differences on common cells (median, NMAD, RMSE, share over 1 m), covered cells, sideways shift, roughness on flat ground; `--crop cameras.json` keeps the area inside the outline of the true cameras |
 | `ortho-shift.mjs` | block shift of one or two orthophotos against a reference, covered cells, matched blocks and those beyond the search, with the app's sharpness and seam figures |
+| `ortho-quality.mjs` | one orthophoto, or a textured OBJ export seen from above, against the true orthophoto: covered area, holes, clipped spots, colour error, detail (correlation of the fine part of blocks brought together: median and worst tenth), shift |
 | `mesh-distance.mjs` | distance between two meshes, both ways, with the share within thresholds, inside the outline of the truth. The distance is to the nearest point, so a mesh raised by d reads d·cos(slope), and one moved sideways over flat ground reads near 0: `dem.mjs` and `ortho-shift.mjs` measure that |
 | `dense.mjs` | dense cloud against the true surface: bias and NMAD of the signed distance, unsigned median and p95, coverage |
-| `depth.mjs` | share of depth pixels within 1 % of the true or reference depth, coverage; a photo with no map has none of its pixels. `withinOfTruthPct` holds both and is the figure for a limit |
+| `depth.mjs` | share of depth pixels within 1 % of the true or reference depth, coverage; a photo with no map has none of its pixels. `withinOfTruthPct` holds both and is the figure for a limit. Against a truth, a georeferenced run also gets `pointError`: how far the points of its maps lie from the true ones in the world, which alone shows a camera that is off |
 | `leftout.mjs` | photos left out: the seeded variants, and the shift and colour of their prediction by one or two runs on one fixed grid. `steep` (blocks seen up to 30° from the vertical) is the figure for a limit; `oblique` is for the reader: a height error moves the prediction there by more than itself |
 | `compare.mjs` | whether two outputs of `dense`, `depth` or `mesh-distance` can be compared |
 | `warps.mjs`, `repeatability.mjs` | homography warps of photos, and keypoint repeatability on them (3 px) |

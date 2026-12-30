@@ -12,6 +12,8 @@ import {
   autoSolveDepth,
   meshDepthBasis,
   resolveMeshDepth,
+  wholeArgs,
+  wholeTask,
   robustBox,
   estimatePointSpacing,
   parseMeshStats,
@@ -475,6 +477,36 @@ describe('the size of a mesh', () => {
     const cloud = { count: side * side, pos, nrm: new Float32Array(3 * side * side).fill(1) }
     const ctx = prepareMesh(cloud, { mergeCell: 1, trianglesPerSample: 1e9, ...more })
     expect(ctx.depth).toBe(depth)
+  })
+
+  // Leaves twice as large at the first triangle too many made the mesh twice as coarse.
+  it('solves a cloud past the cap with leaves only as much larger as that takes', () => {
+    const n = 50_000
+    const pos = scatter(n, [256, 256, 0])
+    const cloud = { count: n, pos, nrm: new Float32Array(3 * n).fill(1) }
+    const planOf = (trianglesPerSample) => prepareMesh(cloud, { mergeCell: 1, trianglesPerSample })
+    const within = planOf(1)
+    expect([within.depth, wholeArgs(wholeTask(within)).grid]).toEqual([7, undefined])
+    const cap = MESH_TUNING.solveMaxTriangles
+    // A surface of `over` times the cap at the leaves of the depth asked.
+    const at = (over) => {
+      const per = (over * cap) / within.inCount
+      const ctx = planOf(per)
+      expect(ctx.inCount * per).toBeLessThanOrEqual(cap)
+      // The solver gets the leaves that the plan counted, on an octree of the depth it says.
+      const { grid, depth } = wholeArgs(wholeTask(ctx))
+      expect(depth).toBe(ctx.depth)
+      if (ctx.leafScale > 1) expect(grid).toEqual([...ctx.grid.origin, ctx.grid.leaf])
+      expect(ctx.grid.leaf / ctx.leaf).toBeCloseTo(1, 2)
+      return ctx.leaf / within.leaf
+    }
+    // Each with a cloud 1 % larger: at the cap, between two depths, and where the depth changes.
+    for (const over of [0.995, 1.4, 2, 2.82, 3.5]) {
+      const [leaf, next] = [at(over), at(1.01 * over)]
+      expect(Math.abs(next / leaf - 1)).toBeLessThan(0.02)
+      expect(leaf / Math.max(1, Math.sqrt(over))).toBeGreaterThanOrEqual(1)
+      expect(leaf / Math.max(1, Math.sqrt(over))).toBeLessThan(1.2)
+    }
   })
 
   // Ground that few photos see is kept near its points: for Auto, and with a vertical to

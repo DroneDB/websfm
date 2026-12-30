@@ -639,15 +639,24 @@ export function tileTask(share, i) {
 // The one solve over all of prepareMesh's samples as such a task, with the octree the plan
 // counted of these samples on their own grid, so that the solver does not count it again. A
 // tile has none: the plan only bounds it, from the columns of the whole scene's octree.
-export const wholeTask = ({ sub, solveArgs, load }) => ({
+// `grid` only where the plan enlarged the leaves: else the solver makes the same grid itself.
+export const wholeTask = ({ sub, solveArgs, load, grid, leafScale }) => ({
   whole: true,
   input: { pos: sub.pos, nrm: sub.nrm, wgt: sub.wgt },
   solveArgs,
   load,
+  ...(leafScale > 1 && { grid }),
 })
 
+const gridArg = ({ origin, leaf }) => [...origin, leaf]
+
 // What the solver gets for the task of the whole cloud.
-export const wholeArgs = ({ input, solveArgs, load }) => ({ ...input, ...solveArgs, load })
+export const wholeArgs = ({ input, solveArgs, load, grid }) => ({
+  ...input,
+  ...solveArgs,
+  load,
+  ...(grid && { grid: gridArg(grid) }),
+})
 
 // What the solver gets for a tile's task: its samples, on the scene's grid, the floaters
 // kept (a piece a border cuts is none) and trimmed against the scene's median support.
@@ -656,7 +665,7 @@ export const tileArgs = ({ index, input, grid, tiling, solveArgs, medianSupport 
   ...solveArgs,
   minComponentShare: 0,
   medianSupport,
-  grid: [...grid.origin, grid.leaf],
+  grid: gridArg(grid),
   tile: { index, count: tiling.tiles.length },
 })
 
@@ -849,8 +858,9 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const extent = extentOf(kept)
 
   // 3. Depth: Auto from the cloud (autoSolveDepth), or the one set; `planDepth` is the
-  // lower one a memory plan tries in its place. Auto's surface is then simplified to the
-  // triangle limit, while a depth set by hand is the mesh asked for.
+  // lower one a memory plan tries in its place, and `planLeafScale` how many times larger
+  // than those of its depth the leaves are (leavesWithin). Auto's surface is then simplified
+  // to the triangle limit, while a depth set by hand is the mesh asked for.
   const fixed = cfg.depth > 0 ? cfg.depth >>> 0 : 0
   const auto = fixed ? null : autoSolveDepth({ count: srcCount, spacing, extent }, cfg)
   const simplifyTo = fixed ? 0 : cfg.maxTriangles
@@ -892,7 +902,8 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
       'Products',
     )
   }
-  const leaf = extent > 0 ? extent / Math.pow(2, depth) : 0
+  const leafScale = cfg.planLeafScale ?? 1
+  const leaf = extent > 0 ? (extent / Math.pow(2, depth)) * leafScale : 0
 
   // 4. Stray-point pre-filter.
   if (cfg.isolatedCellLeaves > 0 && leaf > 0 && srcCount > 0) {
@@ -911,22 +922,26 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
 
   // 5. Subsample with support weights, relative to a local origin.
   const origin = kept.min.map((v, d) => (v + kept.max[d]) / 2)
-  const inCell = meshInputCell(extentOf(kept), depth, cfg.inputLeafCellsPerPoint)
+  const inCell = meshInputCell(extentOf(kept), depth, cfg.inputLeafCellsPerPoint) * leafScale
   const thin = inCell > spacing * 1.01
   const sub = subsampleForMesh(srcPos, srcNrm, thin ? inCell : 0, origin, keep, kept)
   const inCount = sub.pos.length / 3
   // The solve makes triangles in the leaves the samples fill. Where those are far more than
-  // the area predicts (a noisy object's cloud), Auto's solve is held to the same cap.
+  // the area predicts (a noisy object's cloud), Auto's solve is held to the same cap, by
+  // leaves larger by as much as that takes.
   const solveCap = Math.max(MESH_TUNING.solveMaxTriangles, cfg.maxTriangles || 0)
-  if (!fixed && depth > MESH_TUNING.autoDepthRange[0] && inCount * cfg.trianglesPerSample > solveCap) {
+  const filled = inCount * cfg.trianglesPerSample
+  if (!fixed && depth > MESH_TUNING.autoDepthRange[0] && filled > solveCap) {
+    const larger = leavesWithin(depth, leafScale, filled / solveCap)
+    const times = (2 ** (depth - larger.planDepth) * larger.planLeafScale) / leafScale
     onLog(
-      `Mesh: at depth ${depth} the cloud fills ${inCount.toLocaleString('en')} leaves, about ` +
-        `${Math.round(inCount * cfg.trianglesPerSample).toLocaleString('en')} triangles to solve, more than ` +
-        `${solveCap.toLocaleString('en')}: one level coarser`,
+      `Mesh: at depth ${depth} the cloud fills ${inCount.toLocaleString('en')} leaves of ${fmt(leaf)}, about ` +
+        `${Math.round(filled).toLocaleString('en')} triangles to solve, more than ` +
+        `${solveCap.toLocaleString('en')}: leaves ${times.toFixed(3)} times as large, at depth ${larger.planDepth}`,
       'info',
       'Products',
     )
-    return prepareMesh(dense, { ...settings, planDepth: depth - 1 }, onLog)
+    return prepareMesh(dense, { ...settings, ...larger }, onLog)
   }
   if (thin && inCount < srcCount) {
     onLog(
@@ -972,7 +987,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     nearKeep,
     up: nearKeep ? cfg.up : null,
   }
-  const grid = poissonGrid(sub.pos, depth)
+  const grid = poissonGrid(sub.pos, depth, leafScale)
   // What the step holds beside the solves: the input it was handed, and the samples here
   // and on their way to the solver. Of the rest, the solves leave room for the join, the
   // simplification and the colouring that follow them (`finish`).
@@ -1035,6 +1050,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     simplifyTo,
     depth,
     leaf,
+    leafScale,
     origin,
     sub,
     inCount,
@@ -1062,6 +1078,18 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     // Where only that does not fit: what the step would have to hold with it. Else 0.
     finishShortBytes: without?.fits ? heldBytes + without.largest + finish : 0,
   }
+}
+
+// The leaves of a solve that would make `over` (> 1) times the triangles it is held to, with
+// leaves `leafScale` times those of `depth`: larger by what the excess asks, on an octree of
+// the same depth over a larger cube, so that a cloud a little larger than the limit is solved
+// a little coarser. Twice the leaves of a depth are those of the depth above. The leaves that
+// a cloud fills fall with the leaf to a power of 1.7 (a noisy one) to 2 (a plane): the power
+// here is lower, so that one step is enough, and a step is at least 1 %, so that it ends.
+const FILL_POWER = 1.5
+function leavesWithin(depth, leafScale, over) {
+  const scale = leafScale * Math.max(1.01, over ** (1 / FILL_POWER))
+  return scale < 2 ? { planDepth: depth, planLeafScale: scale } : { planDepth: depth - 1, planLeafScale: 1 }
 }
 
 // How many whole cells a sample can lie beside the place under it seen along `up`, over the

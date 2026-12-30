@@ -1839,7 +1839,8 @@ export const MESH_TUNING = {
   autoDepthFallback: 8,
   // Auto solves the surface as fine as the leaf size asks, up to this many predicted
   // triangles (or the triangle limit, where that is larger), and then simplifies it to the
-  // limit.
+  // limit. A cloud that would make more is solved with leaves only as much larger as that
+  // takes.
   //
   // products/mesh.js autoSolveDepth. A fine surface simplified keeps the accuracy of the
   // fine solve; a surface solved coarse to the same triangle count is several times farther
@@ -1848,14 +1849,14 @@ export const MESH_TUNING = {
   // Solved triangles a filled leaf makes, to hold that cap where a cloud fills far more
   // leaves than its area says (a noisy object's).
   //
-  // products/mesh.js prepareMesh: 2.0 to 2.4 on aerial blocks, 3.3 on an object in a noisy
-  // setting.
+  // products/mesh.js prepareMesh (leavesWithin): 2.0 to 2.4 on aerial blocks, 3.3 on an
+  // object in a noisy setting.
   trianglesPerSample: 2.4,
   // No solve takes a heap larger than this: it is tiled. A tab holds the cloud and the page
   // beside the heap, and one has crashed beside a solve of 15.5 GiB.
   largestSolveBytes: 12 * 2 ** 30,
   // The most solves that may follow one another for that fine solve: where the memory budget
-  // asks for more, Auto solves at twice the leaf.
+  // asks for more, Auto solves a level lower.
   //
   // meshTiles.js solveTurns. A fine solve of an aerial block of about 80 photos is 9 tiles,
   // one at a time in a memory budget of 4 GB: minutes more, and worth it.

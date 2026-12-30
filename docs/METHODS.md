@@ -2859,8 +2859,11 @@ cleanup below is part of the method.
   N·(s·2^d / E)² leaves, and a leaf yields ≈ 1.6 triangles (fitted on six meshes,
   0.9–1.4× the real count; never more leaves than points). So the solve of a small block is
   set by its spacing and that of a large one by the cap. A thick, noisy cloud fills far more
-  leaves than its area says, so the cap is checked again on the samples: at 2.4 solved
-  triangles a filled leaf, the depth is lowered while they pass it.
+  leaves than its area says, so the cap is checked again on the samples, at 2.4 solved
+  triangles a filled leaf. Where they pass it by a factor r, the leaves are made r^(2/3) times
+  as large on an octree of the same depth over a larger cube (`leavesWithin`), so that a cloud
+  a little past the cap is solved a little coarser; leaves twice as large are those of the
+  next lower depth.
 - **Simplification** (`completeMesh`, `meshDecimate.js`; Garland & Heckbert 1997): where
   the solved surface has more triangles than `maxTriangles` (the cards: 350 k / 1 M / 4 M),
   quadric edge collapse brings it to that size before it is coloured and textured; open
@@ -2871,7 +2874,7 @@ cleanup below is part of the method.
   count.
 - **Where the memory is short** (`solveTurns`): tiles run side by side as far as the step's
   working memory (the memory budget) holds them. Where the fine solve's tiles would follow one another more than
-  `maxSolveTurns` times (16), Auto solves at twice the leaf and simplifies to the same
+  `maxSolveTurns` times (16), Auto solves one octree level lower and simplifies to the same
   size, with a notice. The rule reads the memory alone, so the number of workers never
   changes the mesh.
 - **What the cameras did not see** is closed by the solve and the hole refill (walls under

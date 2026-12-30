@@ -149,7 +149,7 @@ export function makeMeshOps() {
 
   // The mesh prepared so that the memory free for the step (`settings.stepBytes`) holds its
   // solves: at the depth asked, in one solve or in tiles, else at the highest depth below it
-  // that fits. Auto's fine solve is made at twice the leaf where its solves would follow one
+  // that fits. Auto's fine solve is made a level lower where its solves would follow one
   // another more than MESH_TUNING.maxSolveTurns times, as `settings.workingBytes` holds them
   // side by side (the simplified mesh keeps its size).
   // What changes the result is said before the solve. `maxSolveBytes`: the most of any
@@ -178,11 +178,11 @@ export function makeMeshOps() {
     if (fine.ctx.requestedDepth === 'auto' && turns > fine.ctx.cfg.maxSolveTurns && fine.ctx.depth > coarsest) {
       log(
         `Mesh: at depth ${fine.ctx.depth} this memory would solve ${fine.ctx.tiling.tiles.length} tiles in ${turns} turns ` +
-          `(more than ${fine.ctx.cfg.maxSolveTurns}): trying twice the leaf, for a mesh of the same size`,
+          `(more than ${fine.ctx.cfg.maxSolveTurns}): trying depth ${fine.ctx.depth - 1}, for a mesh of the same size`,
         'info',
         'Products',
       )
-      // One level coarser than the depth that was taken: where a cap on the triangles or
+      // One level below the depth that was taken: where a cap on the triangles or
       // the depth range set it, twice the point spacings would give the same depth again.
       asked = at({ planDepth: fine.ctx.depth - 1 })()
     }

@@ -32,8 +32,8 @@ when the cloud is too sparse for it.
 A solve may use all that the memory budget has free. One that doesn't fit is made in tiles,
 else at the highest depth below that fits, with a notice before it starts; when neither
 helps, the mesh does not start. With a small memory budget the tiles are solved one after
-another, which takes longer; where that would be more than 16 solves in a row, Auto solves at
-twice the leaf, with the same notice: the mesh has the same size and is less accurate.
+another, which takes longer; where that would be more than 16 solves in a row, Auto solves one
+octree level lower, with the same notice: the mesh has the same size and is less accurate.
 
 The surface is closed where the cameras saw nothing: walls under a straight-down flight and
 the space under overhangs are bridged, not measured. Add oblique photos where those

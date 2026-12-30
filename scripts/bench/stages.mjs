@@ -13,6 +13,7 @@
 
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { availableParallelism } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -44,13 +45,13 @@ export function runStages(wanted, { noise = true, proof = false } = {}) {
   if (has('dem', 'ortho')) out.push('dem')
   if (has('mesh')) out.push('mesh')
   if (has('ortho')) out.push('truthdem', 'ortho')
-  // The textured mesh is exported from here, so the noisy mesh comes after it.
-  if (has('texture')) out.push('importfile:mesh', 'adopt:mesh', 'texture:truth', 'meshexport')
   if (noise && has('dem', 'mesh')) {
     out.push('importfile:noisy', 'adopt:cloud:noisy')
     if (has('dem')) out.push('dem:noisy')
     if (has('mesh')) out.push('mesh:noisy')
   }
+  // Last: the page writes a textured mesh, once there is one, for every later mesh export.
+  if (has('texture')) out.push('importfile:mesh', 'adopt:mesh', 'texture:truth', 'meshexport')
   return out
 }
 
@@ -98,6 +99,16 @@ const sourceOf = (prefix, extra = {}) => ({
   textured: `${prefix}.export-obj.zip`,
   ...extra,
 })
+
+/** Runs the `tasks` (functions that return a promise), `n` at a time. */
+async function atMost(n, tasks) {
+  const queue = [...tasks]
+  await Promise.all(
+    Array.from({ length: n }, async () => {
+      while (queue.length) await queue.shift()()
+    }),
+  )
+}
 
 /** The focal length of a run's cameras beside the truth's, in per cent: the mean. */
 function focalError(chain, survey) {
@@ -217,7 +228,8 @@ async function main() {
     }),
     ...(values.proof && { truth: await truthSource(dir, survey, truth) }),
   }
-  const results = {}
+  const results = {},
+    scores = []
   for (const stage of wanted) {
     results[stage] = {}
     for (const [name, source] of Object.entries(sources)) {
@@ -226,10 +238,15 @@ async function main() {
       // dense.mjs takes the run that says what the cloud's file holds.
       const given = stage === 'cloud' && source.cloudCameras ? { ...source, cameras: source.cloudCameras } : source
       const out = join(dir, 'scores', `${name}-${stage}.json`)
-      results[stage][name] = await measure(stage, given, truth, out)
-      console.log(`scored ${stage}: ${name}`)
+      // Its place now, so that the table's order does not follow which scorer ends first.
+      results[stage][name] = null
+      scores.push(async () => {
+        results[stage][name] = await measure(stage, given, truth, out)
+        console.log(`scored ${stage}: ${name}`)
+      })
     }
   }
+  await atMost(availableParallelism(), scores)
   const notes = Object.fromEntries(Object.entries(NOTES).filter(([s]) => wanted.includes(s)))
   const text = table(results, notes)
   const made = existsSync(join(dir, 'prepared.json')) ? await readJson(join(dir, 'prepared.json')) : null

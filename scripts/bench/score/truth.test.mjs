@@ -18,6 +18,7 @@ import { truePlanes } from '../truth/planes.mjs'
 import { cameraPoint, openSurvey, rayTable, worldPoint } from '../truth/survey.mjs'
 import { plantedCameras, readTies, recordedPixel, trueTies, writeColmapModel } from '../truth/ties.mjs'
 import { table } from '../truth/measures.mjs'
+import { runStages } from '../stages.mjs'
 
 const lens = {
   width: 160,
@@ -270,6 +271,22 @@ describe('the sampled cloud', () => {
     expect(measured.sigma).toBeCloseTo(0.03, 2)
     expect(measured.angleSigma).toBeCloseTo(0.1, 2)
     expect(Math.abs(measured.bias)).toBeLessThan(0.002)
+  })
+})
+
+describe('the run of the true inputs', () => {
+  it('makes what a stage needs and no more, and every mesh before a textured one is there', () => {
+    expect(runStages(['dem'])).not.toContain('depth')
+    const all = runStages(['depth', 'cloud', 'dem', 'ortho', 'mesh', 'texture'])
+    for (const [first, then] of [
+      ['depth', 'truthdepth'],
+      ['truthdepth', 'dense'],
+      ['truthdem', 'ortho'],
+      ['ortho', 'dem:noisy'],
+      ['mesh:noisy', 'texture:truth'],
+    ])
+      expect(all.indexOf(first)).toBeLessThan(all.indexOf(then))
+    expect(new Set(all).size).toBe(all.length)
   })
 })
 

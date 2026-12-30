@@ -6,6 +6,12 @@
 // or by the map's median where it has none). The run's depths are brought to the truth's
 // units by the similarity between the two sets of camera centres.
 //
+// A depth is measured in its own camera, so a camera that is off can leave every depth
+// right. With the truth's cameras and a run with a georeference, `pointError` therefore
+// says where the points of the maps lie in the world: the distance from where the run puts
+// a pixel (its camera, its georeference, its depth) to where that pixel of the photo is in
+// truth, with no fit.
+//
 //   node scripts/bench/score/depth.mjs --maps <dir/index.json> --run <out.json>
 //     (--truth <cameras.json> --truth-depth <dir> | --reference-maps <dir/index.json> --reference-run <out.json>)
 //     [--tolerance 0.01] [--out x.json]
@@ -17,8 +23,9 @@ import { dirname, join, resolve } from 'node:path'
 import { fromFile } from 'geotiff'
 import { fitSimilarity } from '../../../src/core/products/georef.js'
 import { numberArg, required, runScorer } from './lib/cli.mjs'
-import { photoPixel, pointAt } from './lib/camera.mjs'
-import { byStem, fileSha256, lensOf, readCameras, readJson, readRun } from './lib/inputs.mjs'
+import { depthAt, photoPixel, pointAt } from './lib/camera.mjs'
+import { byStem, fileSha256, lensOf, modelToEnu, readCameras, readJson, readRun } from './lib/inputs.mjs'
+import { createHistogram } from './lib/stats.mjs'
 
 const NEEDED =
   'a depth export is needed: a folder with index.json {maps: [{name, file, width, height, K}]} and each file the ' +
@@ -85,6 +92,54 @@ export function compareDepth(map, lens, truth, scale, tolerance = 0.01) {
       if (Math.abs(z * scale - t) <= tolerance * t) within++
     }
   return { known, estimated, within }
+}
+
+/**
+ * How far the run's points lie from the true ones, over every `stride`-th pixel both ways of
+ * the maps: see the head of this file.
+ *
+ * @param truth  {cameras: Map stem → {R, C, lens}, map(stem) → {width, height, depth}}
+ * @param place  the run's frame → the truth's (metres)
+ */
+export async function pointError({ maps, cameras, truth, place, stride = 2, thresholds = [0.05, 0.1] }) {
+  const distances = createHistogram()
+  const within = thresholds.map(() => 0)
+  for (const [name, map] of [...maps].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const truly = truth.cameras.get(name)
+    if (!truly) continue
+    const run = cameras.get(name),
+      lens = lensOf(run, name),
+      plane = await truth.map(name),
+      depth = await map.load()
+    const { R, t } = run
+    for (let v = 0; v < map.height; v += stride)
+      for (let u = 0; u < map.width; u += stride) {
+        const z = depth[v * map.width + u]
+        if (!(z > 0)) continue
+        const P = [((u - map.K.cx) / map.K.fx) * z, ((v - map.K.cy) / map.K.fy) * z, z]
+        const [x, y] = rawPixel(P[0] / z, P[1] / z, lens, z)
+        const zt = depthAt(plane.depth, plane.width, plane.height, x, y)
+        if (!(zt > 0)) continue
+        // Rᵀ·(P − t): the point in the run's frame.
+        const q = [P[0] - t[0], P[1] - t[1], P[2] - t[2]]
+        const there = place([0, 1, 2].map((i) => R[0][i] * q[0] + R[1][i] * q[1] + R[2][i] * q[2]))
+        const c = pointAt(truly.lens, x, y, zt)
+        const d = Math.hypot(
+          ...[0, 1, 2].map(
+            (i) => there[i] - truly.C[i] - truly.R[0][i] * c[0] - truly.R[1][i] * c[1] - truly.R[2][i] * c[2],
+          ),
+        )
+        distances.add(d)
+        thresholds.forEach((limit, k) => d <= limit && within[k]++)
+      }
+  }
+  if (!distances.count) return { available: false, reason: 'no point of a map has a true depth' }
+  return {
+    points: distances.count,
+    median: distances.quantile(0.5),
+    p90: distances.quantile(0.9),
+    withinPct: Object.fromEntries(thresholds.map((t, k) => [t, (100 * within[k]) / distances.count])),
+  }
 }
 
 // Of nothing estimated, nothing is right: 0, so that the worst map does not stop the score.
@@ -216,6 +271,15 @@ runScorer(import.meta.url, {
     const against = synthetic ? 'truth' : 'reference',
       tolerance = numberArg(v, 'tolerance', 0.01)
     const score = await depthScore({ maps, cameras: run.cameras, truth, tolerance })
+    if (synthetic && run.georef) {
+      const file = await readCameras(v.truth)
+      score.pointError = await pointError({
+        maps,
+        cameras: run.cameras,
+        truth: { cameras: file.cameras, map: truth.map },
+        place: modelToEnu(run, file.origin).point,
+      })
+    }
     return {
       against,
       basis: {

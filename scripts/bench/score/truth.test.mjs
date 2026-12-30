@@ -142,12 +142,16 @@ describe('the true sparse model', () => {
     const points = await trueTies(await ties(truth), runCameras(), truth)
     const dir = tempDir('colmap-')
     const cameras = Object.fromEntries(Object.keys(CENTRES).map((n) => [n, truth.camera(n)]))
-    await writeColmapModel(dir, { cameras, lens, points })
+    // One camera with a lens of its own.
+    cameras['d.jpg'] = { ...cameras['d.jpg'], lens: { ...lens, k1: -0.04 } }
+    const written = await writeColmapModel(dir, { cameras, lens, points })
+    expect(written.lenses).toBe(2)
     const files = Object.fromEntries(
       ['cameras.txt', 'images.txt', 'points3D.txt'].map((f) => [f, readFileSync(join(dir, f), 'utf8')]),
     )
     const read = readColmapModel(parseColmapModel(files))
     const sparse = colmapToSparse(read, (name) => name)
+    expect(sparse.lensByUuid.get('d.jpg').k1).toBeCloseTo(-0.04, 12)
     const lensRead = sparse.lensByUuid.get('a.jpg')
     for (const [k, v] of Object.entries({ k1: lens.k1, k2: lens.k2, k3: lens.k3, p1: lens.p1, p2: lens.p2 }))
       expect(lensRead[k]).toBeCloseTo(v, 12)
@@ -159,7 +163,8 @@ describe('the true sparse model', () => {
     for (let i = 0; i < sparse.points.length; i++)
       sparse.points.forEachPixel(i, (name, x) => {
         const p = cameraPoint(truth.camera(name), sparse.points.xyz(i))
-        expect(x).toBeCloseTo((lens.fx * p[0]) / p[2] + lens.cx, 3)
+        // The observations were made through the common lens.
+        if (name !== 'd.jpg') expect(x).toBeCloseTo((lens.fx * p[0]) / p[2] + lens.cx, 3)
         seen++
       })
     expect(seen).toBe(points.reduce((n, p) => n + p.views.length, 0))

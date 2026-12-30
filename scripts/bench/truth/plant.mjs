@@ -27,16 +27,18 @@ const out = resolve(values.out)
 
 const exported = await readJson(`${chain.prefix}.cameras.json`)
 const cameras = plantedCameras(exported.cameras, values.plant, chain.run)
-const [first] = Object.values(exported.cameras)
-const lensText = (c) => JSON.stringify([c.K, c.dist, c.width, c.height])
-if (first.selfCal || Object.values(exported.cameras).some((c) => lensText(c) !== lensText(first)))
-  throw new Error('the replay takes one Brown lens for all photos')
+if (Object.values(exported.cameras).some((c) => c.selfCal || c.fiducial || c.refraction))
+  throw new Error('the replay takes Brown lenses alone')
 
 const replay = join(out, 'replay')
 const colmap = join(replay, 'colmap')
 await writeColmapModel(colmap, {
-  cameras,
-  lens: { width: first.width, height: first.height, ...first.K, ...first.dist },
+  cameras: Object.fromEntries(
+    Object.entries(cameras).map(([name, c]) => [
+      name,
+      { ...c, lens: { width: c.width, height: c.height, ...c.K, ...c.dist } },
+    ]),
+  ),
   points: runTies(await readTies(chain.prefix), chain.run.cameras),
 })
 const { images, sceneType, crs, memBudgetGb, expect, depth, stallMinutes } = chain.config

@@ -168,15 +168,23 @@ export const colmapLens = ({ fx, fy, cx, cy, k1 = 0, k2 = 0, k3 = 0, p1 = 0, p2 
 
 /**
  * cameras.txt, images.txt and points3D.txt in `dir`, written by the app's own COLMAP writer.
- * `cameras`: name → {R, t}, all with `lens` {width, height, fx, …}. `points`:
- * [{xyz, views: [{name, x, y}]}], pixel centres at whole numbers.
+ * `cameras`: name → {R, t, lens?}; a camera without a lens of its own has `lens`
+ * {width, height, fx, …}. `points`: [{xyz, views: [{name, x, y}]}], pixel centres at whole
+ * numbers.
  */
 export async function writeColmapModel(dir, { cameras, lens, points }) {
-  const images = Object.entries(cameras).map(([name, { R, t }], i) => ({
+  const lenses = new Map()
+  const lensId = (own) => {
+    const camera = { ...colmapLens(own), width: own.width, height: own.height }
+    const key = JSON.stringify(camera)
+    if (!lenses.has(key)) lenses.set(key, { cameraId: lenses.size + 1, ...camera })
+    return lenses.get(key).cameraId
+  }
+  const images = Object.entries(cameras).map(([name, camera], i) => ({
     imageId: i + 1,
-    q: rotationToQuat(R),
-    t,
-    cameraId: 1,
+    q: rotationToQuat(camera.R),
+    t: camera.t,
+    cameraId: lensId(camera.lens ?? lens),
     name,
     points2D: [],
   }))
@@ -184,19 +192,15 @@ export async function writeColmapModel(dir, { cameras, lens, points }) {
   const points3D = []
   for (const { xyz, views } of points) {
     const point3dId = points3D.length + 1
-    const track = []
-    for (const v of views) {
+    const seen = views.filter((v) => byName.has(stem(v.name)))
+    if (seen.length < MIN_VIEWS) continue
+    const track = seen.map((v) => {
       const image = byName.get(stem(v.name))
-      if (!image) continue
-      track.push([image.imageId, image.points2D.push([v.x + 0.5, v.y + 0.5, point3dId]) - 1])
-    }
-    if (track.length >= MIN_VIEWS) points3D.push({ point3dId, xyz, rgb: [128, 128, 128], error: 0, track })
+      return [image.imageId, image.points2D.push([v.x + 0.5, v.y + 0.5, point3dId]) - 1]
+    })
+    points3D.push({ point3dId, xyz, rgb: [128, 128, 128], error: 0, track })
   }
-  const model = {
-    cameras: [{ cameraId: 1, ...colmapLens(lens), width: lens.width, height: lens.height }],
-    images,
-    points3D,
-  }
+  const model = { cameras: [...lenses.values()], images, points3D }
   await mkdir(dir, { recursive: true })
   for (const [name, parts] of Object.entries(serializeColmapModelParts(model))) {
     const file = await open(join(dir, name), 'w')
@@ -206,5 +210,5 @@ export async function writeColmapModel(dir, { cameras, lens, points }) {
       await file.close()
     }
   }
-  return { cameras: images.length, points: points3D.length }
+  return { cameras: images.length, lenses: lenses.size, points: points3D.length }
 }

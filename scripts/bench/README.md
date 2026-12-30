@@ -22,7 +22,7 @@ are the disk's.
 | `websfm/` | the headless WebSfM run (`run-bench.mjs`) and its build config |
 | `ref/` | the reference tools on a bench config: COLMAP, Metashape (and its Python), ODM; [ODX beside a WebSfM run](#odx-beside-a-websfm-run) |
 | `score/` | scorers: cameras against a reference, ETH3D dense (ours and ETH3D's own evaluator), LiDAR, point classes |
-| `prep/` | turning a downloaded dataset into bench reference data (EuroSDR, quarry, Mill19, Strecha) |
+| `prep/` | turning a downloaded dataset into bench reference data (EuroSDR, quarry, Mill19, Strecha, UseGeo) |
 | `suites/` | sets of runs with their manifests: the scoreboard, the regression gate, BAL against Ceres |
 | `checks/` | single checks the tests and docs call: the GPU depth and matching kernels, the texture lab |
 | `campaign/` | two frozen builds compared run by run, with intervals ([README](campaign/README.md)) |
@@ -409,6 +409,12 @@ sample), under `stages.dense.lidarCheck`. Two fusions of one model share its dom
 compare them on the `dome*` fields. A stage may carry a tag to repeat it with other
 settings on the same inputs: `"stages": "…,depth,dense,dense:loose"` runs the dense
 stage again with config key `dense:loose`.
+
+`noiseClasses` names the point classes of the scan that are no surface (7 and 18 when not
+given). This check sees the flat cells only; a dense cloud, a DEM or a mesh by class of
+surface, with the points in the air and the raised things lacking, is
+[score/README.md ▸ Against a laser scan](score/README.md#against-a-laser-scan), which reads
+the same `reference.lidar` (with `surface` and `mask`).
 
 ## Accuracy: point classes (`classify-score.mjs`)
 

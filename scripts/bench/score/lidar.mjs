@@ -19,37 +19,29 @@
 // off, and its heights are ellipsoidal while the LiDAR heights are national-datum
 // (NAP: ~43 m apart on the Dutch coast). So the check first fits a horizontal shift and
 // a vertical offset, and only the shape that remains is reported: tilt, dome, scatter.
-import { readFile, readdir, writeFile, mkdir, stat, open } from 'node:fs/promises'
-import { join, extname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readFile, writeFile, mkdir, stat } from 'node:fs/promises'
+import { join, basename } from 'node:path'
 import proj4 from 'proj4'
 import { SHARED } from '../lib/paths.mjs'
-import initLaz, { decompress_points } from '../../../src/wasm/lazcodec/lazcodec.js'
-import { decompressLazRecords } from '../../../src/core/io/laz.js'
-import { readLasHeader } from '../../../src/core/io/las.js'
+import { forEachLasBlock, recordFields, scanFiles, scanHeader } from './lib/lasPoints.mjs'
 
-const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const DEFS = {
   'EPSG:28992':
     '+proj=sterea +lat_0=52.15616055555555 +lon_0=5.38763888888889 +k=0.9999079 ' +
     '+x_0=155000 +y_0=463000 +ellps=bessel ' +
     '+towgs84=565.417,50.3319,465.552,-0.398957,0.343988,-1.8774,4.0725 +units=m +no_defs',
 }
-const NOISE_CLASSES = new Set([7, 18]) // ASPRS low / high noise
-
-let lazReady = null
-const ensureLaz = () =>
-  (lazReady ??= readFile(join(repo, 'src/wasm/lazcodec/lazcodec_bg.wasm')).then((bytes) =>
-    initLaz({ module_or_path: bytes }),
-  ))
+/** The classes of points that are no surface: ASPRS low and high noise, or what `noiseClasses` names. */
+export const noiseClasses = (cfg) => new Set(cfg.noiseClasses ?? [7, 18])
 
 /** Build (or load from cache) the height grid. */
 export async function loadLidarGrid(cfg, log = console.log) {
   const cell = Number(cfg.cell ?? 0.5)
-  const files = (await readdir(cfg.dir)).filter((f) => ['.laz', '.las'].includes(extname(f).toLowerCase())).sort()
-  if (!files.length) throw new Error(`lidar: no .laz/.las in ${cfg.dir}`)
-  const sizes = await Promise.all(files.map((f) => stat(join(cfg.dir, f)).then((s) => s.size)))
-  const key = `${files.length}-${sizes.reduce((a, b) => a + b, 0)}-${cell}`
+  const files = await scanFiles(cfg.dir)
+  const sizes = await Promise.all(files.map((f) => stat(f).then((s) => s.size)))
+  const noisy = noiseClasses(cfg)
+  const own = cfg.noiseClasses ? `-n${[...noisy].join('.')}` : ''
+  const key = `${files.length}-${sizes.reduce((a, b) => a + b, 0)}-${cell}${own}`
   const cacheDir = join(SHARED, 'cache')
   const base = join(cacheDir, `lidar-${key}`)
   try {
@@ -69,14 +61,11 @@ export async function loadLidarGrid(cfg, log = console.log) {
     maxX = -Infinity,
     maxY = -Infinity
   for (const f of files) {
-    const fh = await open(join(cfg.dir, f))
-    const b = Buffer.alloc(227)
-    await fh.read(b, 0, 227, 0)
-    await fh.close()
-    maxX = Math.max(maxX, b.readDoubleLE(179))
-    minX = Math.min(minX, b.readDoubleLE(187))
-    maxY = Math.max(maxY, b.readDoubleLE(195))
-    minY = Math.min(minY, b.readDoubleLE(203))
+    const { bounds } = await scanHeader(f)
+    maxX = Math.max(maxX, bounds.max[0])
+    minX = Math.min(minX, bounds.min[0])
+    maxY = Math.max(maxY, bounds.max[1])
+    minY = Math.min(minY, bounds.min[1])
   }
   if (![minX, minY, maxX, maxY].every(Number.isFinite)) throw new Error('lidar: headers carry no extent')
   const x0 = Math.floor(minX),
@@ -88,50 +77,37 @@ export async function loadLidarGrid(cfg, log = console.log) {
     sum = new Float64Array(n)
   const lo = new Float32Array(n).fill(Infinity),
     hi = new Float32Array(n).fill(-Infinity)
-  await ensureLaz()
   let total = 0,
     noise = 0
   const t0 = Date.now()
   for (const f of files) {
-    const bytes = new Uint8Array(await readFile(join(cfg.dir, f)))
-    // The codec decodes at most 512 MiB of records per call and has no streaming
-    // decoder, so an oversized strip contributes its first points only; the
-    // neighbouring strips overlap it. (The same cap stops the app importing it.)
-    const recLen = new DataView(bytes.buffer).getUint16(105, true)
-    const maxPoints = Math.floor((512 * 1024 * 1024) / recLen)
-    // Uncompressed LAS: the records are the bytes after the header (no codec, no cap).
-    const las = readLasHeader(bytes)
-    const { header: h, records } = las.isLaz
-      ? decompressLazRecords(bytes, { decompress: decompress_points, maxPoints })
-      : {
-          header: las,
-          records: bytes.subarray(las.offsetToPoints, las.offsetToPoints + las.count * las.recordLength),
+    const h = await forEachLasBlock(
+      f,
+      (dv, count_, h) => {
+        const { classification } = recordFields(h.format)
+        for (let i = 0, p = 0; i < count_; i++, p += h.recordLength) {
+          if (noisy.has(classification(dv, p))) {
+            noise++
+            continue
+          }
+          const x = dv.getInt32(p, true) * h.scale[0] + h.offset[0]
+          const y = dv.getInt32(p + 4, true) * h.scale[1] + h.offset[1]
+          const z = dv.getInt32(p + 8, true) * h.scale[2] + h.offset[2]
+          const ix = Math.floor((x - x0) / cell),
+            iy = Math.floor((y - y0) / cell)
+          if (ix < 0 || iy < 0 || ix >= nx || iy >= ny) continue
+          const k = iy * nx + ix
+          count[k]++
+          sum[k] += z
+          if (z < lo[k]) lo[k] = z
+          if (z > hi[k]) hi[k] = z
         }
-    if (h.truncatedFrom)
-      log(`lidar: ${f} decoded ${h.count.toLocaleString()} of ${h.truncatedFrom.toLocaleString()} points (codec limit)`)
-    const dv = new DataView(records.buffer, records.byteOffset, records.byteLength)
-    const modern = h.format >= 6
-    for (let i = 0, p = 0; i < h.count; i++, p += h.recordLength) {
-      const cls = modern ? dv.getUint8(p + 16) : dv.getUint8(p + 15) & 31
-      if (NOISE_CLASSES.has(cls)) {
-        noise++
-        continue
-      }
-      const x = dv.getInt32(p, true) * h.scale[0] + h.offset[0]
-      const y = dv.getInt32(p + 4, true) * h.scale[1] + h.offset[1]
-      const z = dv.getInt32(p + 8, true) * h.scale[2] + h.offset[2]
-      const ix = Math.floor((x - x0) / cell),
-        iy = Math.floor((y - y0) / cell)
-      if (ix < 0 || iy < 0 || ix >= nx || iy >= ny) continue
-      const k = iy * nx + ix
-      count[k]++
-      sum[k] += z
-      if (z < lo[k]) lo[k] = z
-      if (z > hi[k]) hi[k] = z
-    }
+      },
+      { log: (m) => log(`lidar: ${m}`) },
+    )
     total += h.count
     log(
-      `lidar: ${f} ${h.count.toLocaleString()} points (format ${h.format}) — ${((Date.now() - t0) / 1000).toFixed(0)} s`,
+      `lidar: ${basename(f)} ${h.count.toLocaleString()} points (format ${h.format}) — ${((Date.now() - t0) / 1000).toFixed(0)} s`,
     )
   }
   const mean = new Float32Array(n).fill(NaN),
@@ -204,6 +180,38 @@ const quantile = (a, q) => {
 }
 
 /**
+ * The horizontal shift of points [x, y, h] against a height `sample(x, y)` (NaN where it has
+ * none): the one at which the height differences spread least, by grid search in steps of
+ * 0.5 m within ±`range` m, then of 0.1 m.
+ * → { dx, dy, cost: the median distance of the differences from their median, Infinity where
+ *   no shift has 50 of them }
+ */
+export function bestShift(sample, points, { range = 12 } = {}) {
+  const cost = (dx, dy) => {
+    const dz = []
+    for (const [x, y, h] of points) {
+      const z = sample(x + dx, y + dy)
+      if (Number.isFinite(z)) dz.push(h - z)
+    }
+    if (dz.length < 50) return Infinity
+    const m = median(dz)
+    return median(dz.map((v) => Math.abs(v - m)))
+  }
+  let best = { dx: 0, dy: 0, cost: Infinity }
+  const search = (x0, y0, reach, step) => {
+    for (let dx = x0 - reach; dx <= x0 + reach; dx += step)
+      for (let dy = y0 - reach; dy <= y0 + reach; dy += step) {
+        const c = cost(dx, dy)
+        if (c < best.cost) best = { dx, dy, cost: c }
+      }
+  }
+  // ±12 m: a standalone receiver's along-track lag reached −6 m on ZM (the old edge).
+  search(0, 0, range, 0.5)
+  search(best.dx, best.dy, 0.5, 0.1)
+  return best
+}
+
+/**
  * @param {number[][]} pointsEnu   reconstruction points in the positionCheck ENU frame
  * @param {{lat,lon,h}} origin     that frame's geodetic origin
  */
@@ -226,28 +234,7 @@ export function lidarCheckGrid(pts, grid, { flatRangeM = 0.15 } = {}) {
   // Horizontal shift by grid search on a subsample: the robust spread of dz is
   // smallest when the two surfaces line up (slopes and edges carry the signal).
   const sub = pts.filter((_, i) => i % Math.max(1, Math.floor(pts.length / 20000)) === 0)
-  const spread = (dx, dy, list) => {
-    const dz = []
-    for (const [x, y, h] of list) {
-      const z = sample(x + dx, y + dy)
-      if (Number.isFinite(z)) dz.push(h - z)
-    }
-    if (dz.length < 50) return { cost: Infinity, dz }
-    const m = median(dz)
-    return { cost: median(dz.map((v) => Math.abs(v - m))), dz }
-  }
-  let best = { dx: 0, dy: 0, cost: Infinity }
-  // ±12 m: a standalone receiver's along-track lag reached −6 m on ZM (the old edge).
-  for (let dx = -12; dx <= 12; dx += 0.5)
-    for (let dy = -12; dy <= 12; dy += 0.5) {
-      const c = spread(dx, dy, sub).cost
-      if (c < best.cost) best = { dx, dy, cost: c }
-    }
-  for (let dx = best.dx - 0.5; dx <= best.dx + 0.5; dx += 0.1)
-    for (let dy = best.dy - 0.5; dy <= best.dy + 0.5; dy += 0.1) {
-      const c = spread(dx, dy, sub).cost
-      if (c < best.cost) best = { dx, dy, cost: c }
-    }
+  const best = bestShift(sample, sub)
   // Residuals on flat cells at that shift; fit offset + plane, then + dome (r²).
   const rows = []
   for (const [x, y, h] of pts) {

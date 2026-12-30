@@ -724,6 +724,57 @@ describe('a depth run', () => {
     const asked = resume ? { ...resume.settings, useGpu: false } : { ...settings, keepMaps }
     return recon.computeDepthMaps(asked, null, { resume })
   }
+  // The automatic detail: High where the time of its maps says so, else Medium. The project
+  // keeps it, so a run continued after a reload and every later run use the same.
+  const quick = { done: true, failed: null, ms: 1000, units: 1e12, whole: true, samples: [] }
+  // A run with the automatic detail in a tab that opened the project as the app does.
+  const { maxDim: _size, ...unsized } = settings // a size set by hand takes the detail's place
+  const automatic = { ...unsized, quality: 'auto' }
+  const inNewTab = async (root) => {
+    const tab = await open(root)
+    await tab.projects.switchProject(PROJECT)
+    tab.projects.endSwitch()
+    tab.images.whenComputeReady = async () => {}
+    return tab
+  }
+  const noSpeed = { done: false, failed: 'no speed', ms: 0, units: 0, samples: [] }
+  it.each([
+    ['High on a quick computer', quick, noSpeed, 'high'],
+    ['Medium with no estimate', noSpeed, quick, 'medium'],
+  ])('a run takes %s, and the project keeps it', async (_, timing, later, detail) => {
+    const measure = vi.spyOn(workers, 'measureDepthMaps').mockResolvedValue(timing)
+    const root = memoryDirectory()
+    await prepare(await open(root))
+    stopBefore = (pass) => pass === 'geometric'
+    await (await inNewTab(root)).recon.computeDepthMaps(automatic)
+    await settled()
+    expect((await opfs.readProject(PROJECT)).depthDetail).toBe(detail)
+    const [journal] = await opfs.loadRunJournals(PROJECT)
+    expect(journal.settings.quality).toBe(detail)
+
+    stopBefore = () => false
+    // A choice made again would now be the other one.
+    measure.mockResolvedValue(later)
+    const continued = await inNewTab(root)
+    await continued.recon.computeDepthMaps({ ...journal.settings, useGpu: false }, null, { resume: journal })
+    await (await inNewTab(root)).recon.computeDepthMaps(automatic)
+    await settled()
+    expect((await opfs.loadDepthIndex(PROJECT)).settings.quality).toBe(detail)
+    expect((await opfs.readProject(PROJECT)).depthDetail).toBe(detail)
+  })
+
+  it('a run is made at the other detail where the question before the start is answered so', async () => {
+    vi.spyOn(workers, 'measureDepthMaps').mockResolvedValue(quick)
+    const confirmStart = vi.fn(async (notice) => notice.other ?? true)
+    const root = memoryDirectory()
+    await prepare(await open(root))
+    await (await inNewTab(root)).recon.computeDepthMaps(automatic, null, { confirmStart })
+    await settled()
+    expect(confirmStart.mock.calls[0][0]).toMatchObject({ detail: 'high', other: 'medium' })
+    expect((await opfs.loadDepthIndex(PROJECT)).settings.quality).toBe('medium')
+    expect((await opfs.readProject(PROJECT)).depthDetail).toBe('medium')
+  })
+
   // A project as `prepare` leaves it, the maps of an uninterrupted run, and a copy to run in.
   async function uninterrupted() {
     const whole = memoryDirectory()

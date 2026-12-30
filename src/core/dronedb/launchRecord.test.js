@@ -41,6 +41,7 @@ describe('launch record', () => {
     ['with a photo of unknown size', { photos: [{ ...photo, width: null, height: undefined }] }],
     ['with a name that only looks like climbing', { photos: [{ ...photo, path: 'a..b/..c.jpg' }] }],
     ['just inside the age limit', { createdAt: '2026-12-24T19:55:00Z' }],
+    ['whose detail is automatic', { limits: { ...limits, detail: 'auto' } }],
     ['written a few seconds ahead', { createdAt: '2026-12-24T20:05:30Z' }],
   ])('accepts one %s', (_name, change) => {
     expect(readChanged(change).ok).toBe(true)
@@ -70,6 +71,7 @@ describe('launch record', () => {
     ['with no memory budget', { limits: { ...limits, memBudgetGb: 0 } }, 'invalid', 'limits'],
     ['with an unknown detail', { limits: { ...limits, detail: 'best' } }, 'invalid', 'limits'],
     ['with an unknown highest detail', { limits: { ...limits, maxDetail: 'best' } }, 'invalid', 'limits'],
+    ['with an automatic highest detail', { limits: { ...limits, maxDetail: 'auto' } }, 'invalid', 'limits'],
     ['with an unknown mesh quality', { limits: { ...limits, meshQuality: 1 } }, 'invalid', 'limits'],
   ])('refuses one %s', (_name, change, reason, field) => {
     expect(readChanged(change)).toEqual({ ok: false, reason, ...(field && { field }) })

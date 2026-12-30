@@ -623,6 +623,7 @@ const exportingFootprints = computed(
       :model="reconstructionStore.mainSparseCloud"
       :scene-type="currentSceneType"
       :prefill="depthMapsPrefill"
+      :preview-detail="reconstructionStore.previewDepthDetail"
       @close="depthMapsOpen = false"
       @run="onDepthMapsRun"
     />

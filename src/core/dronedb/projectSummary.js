@@ -5,13 +5,15 @@
 // utils/projectFile.js.
 import { imageFileSize } from '../io/imageDuplicates.js'
 import { DATASET_DOCUMENT_PATH, isSafeArchiveEntry } from '../io/projectArchive.js'
-import { DEPTHMAP_DEFAULTS, DEPTHMAP_QUALITY_META } from '../defaults.user.js'
-import { askedDepthScale, depthMapScale, nearestDetail } from './capacityGate.js'
+import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
+import { DEPTH_QUALITY_ORDER } from '../dense/depthMap.js'
+import { DETAIL_SCALE, askedDepthScale, depthMapScale, nearestDetail } from './capacityGate.js'
 import { HUB_BUILD_NUMBER } from './hubBuild.js'
 
 export { DATASET_DOCUMENT_PATH }
 export const DATASET_SCHEMA = 1
-const DETAIL_LEVELS = DEPTHMAP_QUALITY_META.map((q) => q.id)
+// The details a project can be at: a depth-map quality, never 'auto'.
+const DETAIL_LEVELS = DEPTH_QUALITY_ORDER
 
 /** A project or photo ID that is safe as the name of a file or folder. */
 export const isSafeId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)
@@ -41,19 +43,21 @@ export function referencePhotos(records, { datasetHashes = null, hasOriginal = (
 }
 
 /**
- * The detail a project is worked on at: that of its depth maps, else of its last Depth
- * Maps run or, for a project that has neither, null.
+ * The detail a project is worked on at: that of its depth maps, else the one it keeps, else
+ * of its last Depth Maps run or, for a project that has none of them, null.
  *
  * @param {object[]} records photo records of project.json
- * @param {{ maps?: object[]|null, settings?: object|null }} made `maps` the entries of the
- *   index of the depth maps; `settings` the last run's settings of the Depth Maps dialog,
- *   which keeps only what differs from the defaults
+ * @param {{ maps?: object[]|null, kept?: string|null, settings?: object|null }} made `maps`
+ *   the entries of the index of the depth maps; `kept` the detail the project keeps;
+ *   `settings` the last run's settings of the Depth Maps dialog, which keeps only what
+ *   differs from the defaults
  * @returns {string|null} depth-map quality ('low' … 'ultra')
  */
-export function projectDetail(records, { maps, settings }) {
+export function projectDetail(records, { maps, kept = null, settings }) {
   const photos = (records ?? []).map((r) => ({ uuid: r.uuid, width: r.meta?.width, height: r.meta?.height }))
   const scale =
     depthMapScale(maps ?? [], photos) ??
+    DETAIL_SCALE[kept] ??
     (settings ? askedDepthScale({ ...DEPTHMAP_DEFAULTS, ...settings }, photos) : null)
   return scale ? nearestDetail(scale) : null
 }

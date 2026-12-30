@@ -18,10 +18,12 @@ another colour, common in trees, water and plain ground, are usually removed by 
 cross-view check before fusion.
 
 ## Quality
-<!-- param: quality  default: Medium -->
-**Medium** works at a quarter of the native resolution and is the normal start. **Low**
-is a preview; **High** and **Ultra** keep finer detail at a steep cost in time and
-memory. A photo too large for one pass (past the GPU's texture limit or its memory)
+<!-- param: quality  default: Automatic -->
+**Automatic** takes **High** when its depth maps are estimated at 30 minutes or less, the
+memory budget takes it with no coarser point cloud and the free storage holds it, else
+**Medium**. It is shown with its reason before the start, and the project keeps the detail
+for later runs. **Medium** works at a quarter of the native resolution, **High** at a half.
+**Low** is a preview; **Ultra** costs the most. A photo too large for one pass (past the GPU's texture limit or its memory)
 runs in tiles, which can change the map slightly; a notice says so. If the quality still doesn't fit the memory
 budget, the run works at the largest size that does and says so in the log; on very
 large photos, a higher limit in Settings ▸ Compute allows a larger size.

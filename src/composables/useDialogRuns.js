@@ -12,7 +12,7 @@ import { useImageViewSettings } from './useImageViewSettings.js'
 import { useLog } from './useLog.js'
 import { useDemCoregistration } from './useDemCoregistration.js'
 import { showToast } from './useToasts.js'
-import { confirmDialog } from './useConfirmations.js'
+import { chooseDialog, confirmDialog } from './useConfirmations.js'
 import { useProjectMerge } from './useProjectMerge.js'
 import { useDetectTargets } from './useDetectTargets.js'
 import { useAutoMaskRun } from './useAutoMaskRun.js'
@@ -20,6 +20,8 @@ import { startRunTime, watchRunTimes } from './useRunTimes.js'
 import { useStorageForecast } from './useStorageForecast.js'
 import { isImageEnabled } from '../core/imageEnabled.js'
 import { qualityToMaxDim } from '../core/dense/depthMap.js'
+import { FORECAST_VIEWS } from '../core/storageForecast.js'
+import { detailName } from '../core/dense/depthDetail.js'
 import { holdCloudArrays } from '../stores/reconstruction/cloudLod.js'
 
 // What each run-style dialog does on Run, lifted out of App.vue: close the dialog,
@@ -160,15 +162,24 @@ export function useDialogRuns({
     openImageTab(id)
     patchImageView({ showDepth: false, showMask: true })
   }
-  // What the run has to tell before it starts (on the processor, or long): the user who
-  // pressed Run decides. A console line, a script or a workflow is told and goes on.
-  const confirmDepthStart = (notice) =>
-    confirmDialog({
+  // What the run has to tell before it starts (on the processor, long, or the automatic
+  // detail it chose): the user who pressed Run decides. A console line, a script or a
+  // workflow is told and goes on. → true, false, or the other detail that was taken.
+  async function confirmDepthStart(notice) {
+    const asked = {
       title: tx(notice.title),
       message: tx(notice.message),
       confirmLabel: t('depthMaps.notice.start'),
       danger: false,
+    }
+    if (!notice.other) return confirmDialog(asked)
+    const answer = await chooseDialog({
+      ...asked,
+      confirmLabel: t('depthMaps.auto.start', { detail: tx(detailName(notice.detail)) }),
+      altLabel: t('depthMaps.auto.use', { detail: tx(detailName(notice.other)) }),
     })
+    return answer === 'alt' ? notice.other : answer === 'confirm'
+  }
   async function onDepthMapsRun(settings) {
     depthMapsOpen.value = false
     if (!(await roomForRun('depth', depthInput(settings)))) return
@@ -177,8 +188,7 @@ export function useDialogRuns({
   }
   async function onDenseRun(settings) {
     denseOpen.value = false
-    // A point seen in two maps at least: the forecast leans high.
-    if (!(await roomForRun('dense', { maps: reconstructionStore.depthMapsMeta, views: 2 }))) return
+    if (!(await roomForRun('dense', { maps: reconstructionStore.depthMapsMeta, views: FORECAST_VIEWS }))) return
     startRunTime('dense')
     runDensify(settings)
   }

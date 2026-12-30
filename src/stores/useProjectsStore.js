@@ -55,7 +55,7 @@ import { rememberCrsDefs, setFetchedDefListener } from '../core/crs.js'
 import { msg, userError } from '../core/i18n/msg.js'
 
 // A project's entry in the list, from its own project.json (rebuildIndex).
-const ENTRY_KEYS = ['crsDefs', 'createdWithVersion', 'location', 'lastExportedAt']
+const ENTRY_KEYS = ['crsDefs', 'createdWithVersion', 'location', 'lastExportedAt', 'depthDetail']
 function listEntryOf(id, data) {
   const created = data.createdAt ?? data.lastModified ?? new Date().toISOString()
   const entry = {
@@ -475,6 +475,9 @@ export const useProjectsStore = defineStore('projects', () => {
       newLease?.()
       return null
     }
+    // The detail its depth maps are made at is what project.json says, not the list.
+    if (data.depthDetail) p.depthDetail = data.depthDetail
+    else delete p.depthDetail
     // Coordinate systems this project fetched from epsg.io, put back first, so they
     // resolve offline in a browser that never fetched them (crs.js rememberCrsDefs).
     if (data.crsDefs) {
@@ -509,6 +512,17 @@ export const useProjectsStore = defineStore('projects', () => {
   // The capture type: 'aerial' (mapping, with a CRS and the map) or 'object'. It sets
   // the defaults that depend on it (detection resolution, depth-map consistent views,
   // the dense cloud's position, the aerial-only tools); results made before are kept.
+  // The detail a project's depth maps are made at, so that a continued or repeated run uses
+  // the same (core/dense/depthDetail.js). A project that is not kept holds it in memory.
+  async function setDepthDetail(id, depthDetail) {
+    const p = projects.value.find((p) => p.id === id)
+    if (!p || p.depthDetail === depthDetail) return
+    p.depthDetail = depthDetail
+    if (!persistenceAvailable.value) return
+    await opfs.updateProject(id, (data) => ({ ...data, depthDetail }))
+    await saveIndex()
+  }
+
   async function setSceneType(id, sceneType) {
     assertOwned(id)
     const p = projects.value.find((p) => p.id === id)
@@ -1206,6 +1220,7 @@ export const useProjectsStore = defineStore('projects', () => {
     switchProject,
     takeFormatNotes,
     setSceneType,
+    setDepthDetail,
     renameProject,
     deleteProjectById,
     folderSupported,

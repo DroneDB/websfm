@@ -21,6 +21,7 @@ import { checkNumberFields } from '../../../utils/numberFields.js'
 import { depthMapEffects, keepMapsEffect } from '../../../core/stepEffects/depthMaps.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps } from '../../../core/dense/depthReuse.js'
 import { flatFillOn } from '../../../core/dense/flatFill.js'
+import { AUTO_DETAIL, BASE_DETAIL, detailLine } from '../../../core/dense/depthDetail.js'
 import { TWO_PHOTO_DEPTHS } from '../../../core/dense/geomFilter.js'
 import { expectedDepthMethod } from '../../../stores/reconstruction/depthChoice.js'
 import { depthRunSettings } from '../../../core/runSettings.js'
@@ -48,6 +49,8 @@ const props = defineProps({
   region: { type: Object, default: null },
   // Settings to open on over the last run's (a detail offered for this computer), or null.
   prefill: { type: Object, default: null },
+  // (run settings) → what the automatic detail would be (depthDetail.js chooseDepthDetail).
+  previewDetail: { type: Function, default: null },
 })
 const emit = defineEmits(['close', 'run'])
 
@@ -116,9 +119,43 @@ function selectQuality(id) {
   // Picking a card IS a resolution choice; drop the override that would mask it.
   settings.value.maxDim = null
 }
+// What the run receives: the store keys kept maps on exactly this (depthReuse.js).
+// (core/runSettings.js, shared with the Workflow Builder.)
+const runSettings = computed(() =>
+  depthRunSettings(settings.value, {
+    useGpu: useGpu.value,
+    ...memoryRuntime.value,
+  }),
+)
+
+// Automatic: what a run would choose now, from the same facts, with nothing measured. Null
+// while it is read, or without a model.
+const automatic = computed(() => settings.value.quality === AUTO_DETAIL && !resolutionOverridden.value)
+const choice = ref(null)
+let reading = 0
+watch(
+  [automatic, runSettings, () => props.model, () => props.region, () => props.cameraKeys],
+  async () => {
+    const read = ++reading
+    choice.value = null
+    if (!automatic.value || !props.previewDetail) return
+    const got = await props.previewDetail({ ...runSettings.value }).catch(() => null)
+    if (read === reading) choice.value = got
+  },
+  { immediate: true },
+)
+// The detail the steps below speak of: the automatic one, else the chosen one.
+const detail = computed(() =>
+  settings.value.quality === AUTO_DETAIL ? (choice.value?.detail ?? BASE_DETAIL) : settings.value.quality,
+)
+
 const qualityNote = computed(() => {
   if (resolutionOverridden.value) {
     return t('depthMaps.quality.overridden', { px: settings.value.maxDim })
+  }
+  if (automatic.value) {
+    if (!choice.value) return ''
+    return choice.value.untimed ? t('depthMaps.auto.pending') : detailLine(choice.value)
   }
   const rec = qualityRec.value
   if (!rec) return ''
@@ -137,13 +174,17 @@ const fillClipped = computed({
 // the run's, from what this computer's profile has; until that is read, by the GPU).
 const autoMethod = ref(null)
 watch(
-  [gpuOn, useGpu, () => settings.value.quality, () => settings.value.maxDim, () => settings.value.maxSources],
+  [gpuOn, useGpu, detail, () => settings.value.maxDim, () => settings.value.maxSources],
   async () => {
     try {
       const sizes = props.images.flatMap(({ meta }) =>
         meta?.width > 0 ? [{ width: meta.width, height: meta.height }] : [],
       )
-      autoMethod.value = await expectedDepthMethod({ useGpu: gpuOn.value, sizes, settings: { ...settings.value } })
+      autoMethod.value = await expectedDepthMethod({
+        useGpu: gpuOn.value,
+        sizes,
+        settings: { ...settings.value, quality: detail.value },
+      })
     } catch {
       autoMethod.value = null // no worker to ask: by the GPU
     }
@@ -160,25 +201,20 @@ const nativeLong = computed(() =>
   props.images.reduce((m, im) => Math.max(m, im.meta?.width || 0, im.meta?.height || 0), 0),
 )
 const effects = computed(() =>
-  depthMapEffects(settings.value, {
-    registered: props.registered,
-    nativeLong: nativeLong.value,
-    sceneType: props.sceneType,
-    method: method.value,
-  }),
+  depthMapEffects(
+    { ...settings.value, quality: detail.value },
+    {
+      registered: props.registered,
+      nativeLong: nativeLong.value,
+      sceneType: props.sceneType,
+      method: method.value,
+    },
+  ),
 )
 // One list of steps (useStepLayout.js): the steps register for the chain; each step's
 // tuning folds in place.
 provideStepLayout('depth-maps')
 
-// What the run receives: the store keys kept maps on exactly this (depthReuse.js).
-// (core/runSettings.js, shared with the Workflow Builder.)
-const runSettings = computed(() =>
-  depthRunSettings(settings.value, {
-    useGpu: useGpu.value,
-    ...memoryRuntime.value,
-  }),
-)
 const keptMaps = computed(() => {
   const m = props.model
   if (!m || !props.savedMaps.length) return 0
@@ -193,12 +229,15 @@ const keptMaps = computed(() => {
     cloud: m,
     // As the run resolves it, short of a memory step-down the run alone can judge.
     key: depthMapsKey(
-      depthRunShape(runSettings.value, {
-        method: method.value,
-        nativeLong: nativeLong.value,
-        sceneType: props.sceneType,
-        region: props.region,
-      }),
+      depthRunShape(
+        { ...runSettings.value, quality: detail.value },
+        {
+          method: method.value,
+          nativeLong: nativeLong.value,
+          sceneType: props.sceneType,
+          region: props.region,
+        },
+      ),
     ),
     cameraKeys: props.cameraKeys,
   }).length

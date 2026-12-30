@@ -39,6 +39,7 @@ import {
   fittingDetail,
   photoPixels,
 } from '../core/dronedb/capacityGate.js'
+import { AUTO_DETAIL, BASE_DETAIL, detailName } from '../core/dense/depthDetail.js'
 
 // The steps as the log names them, with the console source of each.
 const STEPS = {
@@ -52,8 +53,6 @@ const STEPS = {
   mesh: ['Build Mesh', 'Products'],
   texture: ['Texture Mesh', 'Products'],
 }
-
-const detailName = (detail) => msg(`depthMaps.quality.${detail}.label`)
 
 function reasonOf(step, v) {
   if (v.reason === 'photos') return msg('capacity.reason.photos', { n: v.photos, max: v.maxPhotos })
@@ -135,7 +134,12 @@ function createRunGuards({ interactive }) {
     const maps = recon.depthMapsMeta.length ? recon.depthMapsMeta : [...recon.depthMaps.values()]
     return depthMapScale(maps, allPhotos()) ?? DETAIL_SCALE[recon.depthSummary?.settings?.quality] ?? null
   }
-  const depthScale = (settings) => askedDepthScale(settings, enabledPhotos())
+  // The automatic detail takes High only within the limits: its least is what is checked,
+  // unless the project keeps a detail already.
+  const depthScale = (settings) => {
+    const quality = settings.quality === AUTO_DETAIL ? (recon.keptDepthDetail() ?? BASE_DETAIL) : settings.quality
+    return askedDepthScale({ ...settings, quality }, enabledPhotos())
+  }
 
   function stop(step, verdict, rerun) {
     const reason = reasonOf(step, verdict)

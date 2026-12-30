@@ -335,7 +335,7 @@ export const WORKFLOW_BLOCKS = [
     ['depthMaps'],
     { ...DEPTHMAP_DEFAULTS },
     [
-      { key: 'quality', label: 'Quality', type: 'select', options: ['low', 'medium', 'high', 'ultra'] },
+      { key: 'quality', label: 'Quality', type: 'select', options: ['auto', 'low', 'medium', 'high', 'ultra'] },
       { key: 'maxSources', label: 'Source views', type: 'number' },
       { key: 'geomConsistency', label: 'Geometric consistency', type: 'boolean' },
     ],

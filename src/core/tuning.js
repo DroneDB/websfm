@@ -1462,6 +1462,11 @@ export const DENSE_TUNING = {
   //
   // stores/reconstruction/depthRun.js.
   depthFillShare: 0.05,
+  // Depth maps at the automatic detail are High while their time at High is estimated at no
+  // more than this (s), else Medium. A larger value chooses High on slower computers.
+  //
+  // core/dense/depthDetail.js pickDepthDetail.
+  depthHighMaxS: 1800,
   // A Full run on the GPU expected to take longer than this (s) says so before it starts,
   // with how to choose Fast.
   depthLongRunS: 1800,

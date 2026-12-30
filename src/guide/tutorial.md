@@ -62,7 +62,7 @@ stage and points out weak spots, such as images with few matches. See
 [Quality Report](guide:quality-report).
 
 ## 5 · Compute depth maps
-**Reconstruct ▸ Depth Maps**, keep **Medium**, **Run**. For every photo, WebSfM now
+**Reconstruct ▸ Depth Maps**, keep **Automatic**, **Run**. For every photo, WebSfM now
 estimates the distance to every pixel, using its neighbours ([depth map](help:depth-map)).
 This is the slowest step. With a graphics card (WebGPU, available in current Chrome
 and Edge) it takes under a minute. Without one it runs on the processor's cores, and the

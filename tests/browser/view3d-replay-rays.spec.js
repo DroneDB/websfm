@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // the last one, Alt+click on a tie point draws its rays to the cameras that see it, and
 // View ▸ Present ▸ Summary Image downloads a 1200×630 PNG. Run in every engine
 // (canvas, WebGL and download paths differ between them).
-const fixture = readFileSync(new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url))
+const fixture = readFileSync(new URL('../fixtures/projects/v1002/aukerman-5.websfm', import.meta.url))
 
 async function openFixture(page) {
   await page.addInitScript(() => localStorage.setItem('consoleOpen', 'false'))

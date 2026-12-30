@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 // Evaluate ▸ Accuracy ▸ Since the fit before (AccuracyHistory.vue): the last two fits'
 // independent checks side by side, what changed between them, and every fit kept. The
 // recording itself is checked in stores/reconstruction/georeferencing.test.js.
-const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1002/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

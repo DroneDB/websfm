@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 // a date on the photograph; the five Aukerman photos of the fixture carry none. The
 // models are not in the repository (npm run fetch:models), so without them the test is
 // skipped.
-const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1002/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

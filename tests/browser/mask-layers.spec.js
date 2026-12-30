@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 // they run again. Then the Masks dialog: the photo it opened on, a preview that saves
 // nothing, one mask file for the photos chosen, and its settings kept for the next time;
 // and View ▸ Masks, which only shows.
-const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1002/aukerman-5.websfm', import.meta.url)
 const W = 400
 const H = 300
 

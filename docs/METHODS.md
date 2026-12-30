@@ -2035,11 +2035,15 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   largest plane is 4 B/px. The kernels still take and return Float32 normals (a tile's seed
   normals are decoded from its crop).
 - **Stored maps** (`core/dense/depthMapCodec.js`) take 9 B/px: depth in 16 bits, linear in
-  inverse depth between the nearest and farthest depth of the map (code 0: no value; the
-  range is the first 8 bytes of the file), the cost in one byte in steps of 0.01, the
-  normal octahedral in 2 × 12 bits, the colour in 3 bytes. Inverse depth spreads the steps
-  as a pixel of disparity does, so the far end of a map loses no more pixels of accuracy
-  than the near end. A cost is read as the middle of its step, so a gate at a multiple of
+  the logarithm of the depth between the nearest and farthest depth of the map (code 0: no
+  value; the range is the first 8 bytes of the file), the cost in one byte in steps of 0.01,
+  the normal octahedral in 2 × 12 bits, the colour in 3 bytes. A step is ln(far/near)/65534
+  of the depth, the same share everywhere, so the rounding is at most half of that: 0.001 %
+  where the far end is 4 times the near end, 0.01 % where it is 10⁶ times. The planes are
+  stored before the filter, when a map can have a few wrong pixels close to the camera: in
+  equal steps of inverse depth, those pixels would take nearly all the codes and leave the
+  scene steps of centimetres. The logarithm is a table of straight pieces, found by the
+  upper bits of the Float32 (`depthCoder`). A cost is read as the middle of its step, so a gate at a multiple of
   0.01 (fusion, filter, orthophoto) decides as on the cost itself. A plane is decoded as it
   is read into the Float32 and Int16 arrays the stages work on, so only the files are
   smaller, not the memory. The filter only takes pixels out, so it writes a depth plane back

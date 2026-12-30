@@ -6,7 +6,7 @@ import { unzipStore } from '../../src/utils/zip.js'
 // Export ▸ Orthophoto ▸ MBTiles / XYZ tiles on the saved five-photo Aukerman project
 // (EPSG:32617): Web Mercator tiles that cover the orthophoto, readable as MBTiles
 // (SQLite) and as a {z}/{x}/{y} zip.
-const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1002/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

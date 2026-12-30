@@ -18,7 +18,7 @@
 import { isNewerVersion } from './appVersion.js'
 import { msg } from './i18n/msg.js'
 
-export const PROJECT_FORMAT_VERSION = 1001
+export const PROJECT_FORMAT_VERSION = 1002
 export const PROJECT_FORMAT_MIN = PROJECT_FORMAT_VERSION
 
 /** The format a project.json was saved in; one without the field is upstream's first. */

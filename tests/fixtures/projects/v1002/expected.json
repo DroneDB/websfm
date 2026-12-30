@@ -1,0 +1,26 @@
+{
+  "formatVersion": 1002,
+  "depthMap": {
+    "uuid": "858c9e0b-372b-4446-945d-b98361e77e0b",
+    "sha256": "6ca5575bea9de646e8a4ef36c7f6ece86928499c5ac3bb7e1aea9ca7fb6d4e47"
+  },
+  "appVersion": "1.2.1",
+  "crs": "EPSG:32617",
+  "images": 5,
+  "cameras": 5,
+  "sparsePoints": 757,
+  "densePoints": 66777,
+  "depthMaps": 5,
+  "meshTriangles": 7624,
+  "dem": {
+    "width": 247,
+    "height": 273
+  },
+  "ortho": {
+    "width": 565,
+    "height": 624
+  },
+  "markers": 2,
+  "scaleBars": 1,
+  "poses": 5
+}

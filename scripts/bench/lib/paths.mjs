@@ -29,6 +29,8 @@ export const local = existsSync(localFile) ? JSON.parse(readFileSync(localFile, 
 
 export const EVAL = resolve(process.env.WEBSFM_EVAL ?? local.eval ?? join(repo, 'bench-out'))
 export const DATA = process.env.WEBSFM_DATA ?? local.data ?? null
+// The folder of the synthetic surveys with truth, one folder a set (synth/survey/).
+export const SYNTH = process.env.WEBSFM_SYNTH ?? local.synth ?? null
 // The Python with Metashape's module ($METASHAPE_PYTHON, "python" in paths.local.json).
 export const PYTHON =
   process.env.METASHAPE_PYTHON ?? local.python ?? join(homedir(), 'miniconda3/envs/hist_env3/bin/python')

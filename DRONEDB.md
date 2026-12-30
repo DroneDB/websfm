@@ -139,16 +139,17 @@ number in for a later one.
 
 ### Runs on real computers
 
-The limits come from one workstation with a large GPU. On each computer below, run the 77
-photos of the Aukerman set, and one selection at the limit of photos for Medium detail. All
-products must complete. If one does not, lower the limits in the Hub and run again.
+The limits come from one workstation with a large GPU. They are pixels, not photos: all depth
+maps of a project together. On each computer below, run the 77 photos of the Aukerman set,
+and one selection at the limit for Medium detail. The table gives that limit as photos of one
+size. All products must complete. If one does not, lower the limits in the Hub and run again.
 
 | Computer | Limit for 12 MP | 20 MP | 48 MP |
 | --- | --- | --- | --- |
-| Laptop, 8 GB, integrated graphics | 77 | 69 | 29 |
-| Laptop, 16 GB, integrated graphics | 363 | 218 | 91 |
-| 32 GB with a GPU of 6 to 8 GB | 1,859 | 1,859 | 860 |
-| Apple Mac, 16 GB, in Chrome and in Safari | 363 in Chrome | 218 in Chrome | 91 in Chrome |
+| Laptop, 8 GB, integrated graphics | 116 | 69 | 29 |
+| Laptop, 16 GB, integrated graphics | 364 | 218 | 91 |
+| 32 GB with a GPU of 6 to 8 GB | 3,440 | 2,064 | 860 |
+| Apple Mac, 16 GB, in Chrome and in Safari | 364 in Chrome | 218 in Chrome | 91 in Chrome |
 
 Safari does not report the memory size, so it gets the limits of the 8 GB row. On the
 32 GB computer, also run High detail at its limit: 860, 516 or 215 photos of 12, 20 or

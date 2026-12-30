@@ -254,7 +254,7 @@ async function main() {
   await writeFile(
     join(dir, 'stages.json'),
     JSON.stringify(
-      { set, chain: chain.dir, commit: chain.record.commit, quality: ran, inputs: made, stages: results },
+      { set, chain: chain.dir, commit: chain.record.commit, quality: ran, inputs: made, stages: results, notes },
       null,
       2,
     ) + '\n',

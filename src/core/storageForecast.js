@@ -37,6 +37,15 @@ function orthoPhotoBytes({ photos = [], gsd, photoGsd }) {
   return photos.reduce((n, p) => n + pixelsAt(p), 0) * scale * scale * ORTHO_PHOTO_PIXEL_BYTES
 }
 
+// A point is taken to be seen in this many maps, at the least: the forecast of a dense cloud
+// leans high.
+export const FORECAST_VIEWS = 2
+
+/** The points a dense cloud of these maps ({ width, height, validPx? }) will have at most,
+ *  each seen in `views` maps. */
+export const forecastDensePoints = (maps = [], views = FORECAST_VIEWS) =>
+  maps.reduce((n, m) => n + (m.validPx ?? (m.width || 0) * (m.height || 0)), 0) / Math.max(1, views || 1)
+
 /**
  * Bytes `stage` will write:
  *   detect  { images, maxKeypoints }
@@ -53,10 +62,8 @@ export function forecastRunBytes(stage, input = {}) {
       return Math.max(0, input.images | 0) * Math.max(0, input.maxKeypoints || 0) * KEYPOINT_BYTES
     case 'depth':
       return (input.sizes ?? []).reduce((n, s) => n + pixelsAt(s, input.maxDim) * DEPTH_PIXEL_BYTES, 0)
-    case 'dense': {
-      const px = (input.maps ?? []).reduce((n, m) => n + (m.validPx ?? (m.width || 0) * (m.height || 0)), 0)
-      return Math.round((px / Math.max(1, input.views || 1)) * DENSE_POINT_BYTES)
-    }
+    case 'dense':
+      return Math.round(forecastDensePoints(input.maps, input.views ?? 1) * DENSE_POINT_BYTES)
     case 'dem':
     case 'ortho':
       return Math.round(

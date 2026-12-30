@@ -22,20 +22,25 @@ const STEP = {
   ortho: 'Orthophoto',
 }
 
+/** The open project's shortfall of browser storage for `bytes` more (storageShortfall's
+ *  verdict), or null: they fit, or the project is a folder on disk or is not kept. */
+export async function projectStorageShortfall(bytes) {
+  const projects = useProjectsStore()
+  const entry = projects.currentProject
+  if (!entry || !projects.persistenceAvailable || isFolderProject(entry) || !bytes) return null
+  const estimate = await opfs.getQuota().catch(() => null)
+  const v = storageShortfall(bytes, estimate, { chromium: useBrowserWarning().isChromium })
+  return v.short ? v : null
+}
+
 /** `moveCurrentProjectToFolder()` (useProjectLifecycle) → true once the project moved. */
 export function useStorageForecast({ moveCurrentProjectToFolder }) {
   const { log } = useLog()
-  const projects = useProjectsStore()
 
   /** → true to run `stage` (`input` as forecastRunBytes takes it), false not to. */
   async function roomForRun(stage, input) {
-    const entry = projects.currentProject
-    if (!entry || !projects.persistenceAvailable || isFolderProject(entry)) return true
-    const bytes = forecastRunBytes(stage, input)
-    if (!bytes) return true
-    const estimate = await opfs.getQuota().catch(() => null)
-    const v = storageShortfall(bytes, estimate, { chromium: useBrowserWarning().isChromium })
-    if (!v.short) return true
+    const v = await projectStorageShortfall(forecastRunBytes(stage, input))
+    if (!v) return true
     log(
       `${STEP[stage]} will write about ${formatBytes(v.needBytes)}, and browser storage reports ` +
         `${formatBytes(v.freeBytes)} free for this site`,

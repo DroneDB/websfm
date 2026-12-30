@@ -10,6 +10,7 @@ import { timeFor, timeText } from '../runTimes.js'
 import { project } from './denseGeometry.js'
 import { cropK, cropPlane } from './depthTiles.js'
 import { depthRangeOf } from './depthMap.js'
+import { workingPixels } from './memBudget.js'
 
 const D = scoped('depthMaps')
 
@@ -19,6 +20,15 @@ export const depthStep = (method) => `depth-${method}`
 // A unit of depth-map work is one working pixel matched against one source view in the
 // first pass. `maps` = [{ uuid, pixels, sources }].
 const passUnits = (maps) => maps.reduce((a, m) => a + m.pixels * m.sources, 0)
+
+/** The work of each of `images`' maps at a working size, as `maps` below takes it: those of
+ *  `indices` that have a source view (`views`: depthMap.js depthRunViews). */
+export const depthMapWork = (images, views, indices, maxDim) =>
+  indices.flatMap((i) => {
+    const im = images[i]
+    const sources = views.get(i).length
+    return sources ? [{ uuid: im.uuid, pixels: workingPixels(im.width, im.height, maxDim), sources }] : []
+  })
 
 /**
  * The units a run in `phase` (its journal's) has left: `now` in the pass under way, `later` in

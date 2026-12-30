@@ -109,9 +109,11 @@ describe('serializeDepthMap', () => {
 })
 
 describe('stored depth', () => {
-  // Flat ground seen from above, an ordinary photo, a range with a horizon in it, and one
-  // from the nearest depth that is searched.
+  // Flat ground seen from above (from a power of two, where a Float32 is coarsest), an
+  // ordinary photo, a range with a horizon in it, and one from the nearest depth that is
+  // searched.
   it.each([
+    [64, 64],
     [100, 100],
     [99.99, 100.01],
     [40, 170],

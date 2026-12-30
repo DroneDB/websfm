@@ -20,9 +20,9 @@ normals are reused later as the input to meshing, so they are not a debug
 by-product.
 
 The project keeps each map in a compact form, 9 bytes a pixel: the depth in 16
-bits, in even steps of *inverse* depth between the nearest and the farthest value
-of the map (so a near surface, where a photo resolves more, gets the finer
-steps), the cost in one byte, the normal in 3 bytes (an octahedral encoding, to
+bits, in even steps of the *logarithm* of the depth between the nearest and the
+farthest value of the map (so every depth is rounded by the same share of itself),
+the cost in one byte, the normal in 3 bytes (an octahedral encoding, to
 within a tenth of a degree) and the colour of the photo in 3 bytes.
 
 ![A photo of a box on textured ground beside its depth map, near yellow to far blue on a log scale, one pixel circled on the box in both. Below, a side view of that pixel's ray from the camera to the box face: its length, 6.5 m, is the stored depth, and an arrow at the hit point shows the surface normal.](assets/depth-map.svg)

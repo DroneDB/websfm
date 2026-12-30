@@ -35,6 +35,7 @@ does not say: `dem.mjs --heights`), and whether they are the same.
 | Scorer | What it reports |
 |---|---|
 | `positions.mjs` | camera centres against truth or RTK: after a similarity fit (H and V, dome, rotation) and with no fit; whether the run was held to positions |
+| `checkpoints.mjs` | surveyed points the run never got, triangulated from fixed image marks with its cameras, with no fit: horizontal and vertical errors, mean height error, bend, tilt, scale, and the marks' reprojection with the worst mark ([below](#surveyed-checkpoints)) |
 | `dem.mjs` | height differences on common cells (median, NMAD, RMSE), covered cells, sideways shift |
 | `ortho-shift.mjs` | block shift of one or two orthophotos against a reference, covered cells, matched blocks and those beyond the search, with the app's sharpness and seam figures |
 | `mesh-distance.mjs` | distance between two meshes, both ways, with the share within thresholds, inside the outline of the truth. The distance is to the nearest point, so a mesh raised by d reads d·cos(slope), and one moved sideways over flat ground reads near 0: `dem.mjs` and `ortho-shift.mjs` measure that |
@@ -103,6 +104,23 @@ completeness vertically (turned to the surface's normal). One product a run:
 
 What it cannot say: how a lens or the absolute positions are off where the scan's own
 cameras are what it was adjusted to, and anything finer than the scan's noise.
+
+## Surveyed checkpoints
+
+`checkpoints.mjs --run <out.json> --points <file> --marks <marks.json>` needs a georeferenced
+run with its cameras exported (`exportCameras`). The points file holds `label lat lon h`
+lines, ellipsoidal heights, in the datum of the run's camera positions; marks.json holds
+`{label: {photo: [x, y, …]}}` in pixel edges. `prep/eurosdr_marks.py` writes both for the
+EuroSDR RPAS set.
+
+A point is the least squares of its marks' reprojection, in the run's model, taken through the
+run's georeference and compared in east-north-up metres about the surveyed points (so the
+scale of a map projection plays no part). Nothing is fitted to the points: `bend`, `tilt`,
+`scalePct` and `rotationDeg` describe what is left and are not removed. A point with fewer
+than 3 marks in registered photos is left out and listed (`points.skipped`), so read an error
+with `points.used`, and compare two runs only when their points and marks are the same.
+`marks.worst` is the mark that lies furthest from the point of the other marks: a wrong mark
+shows there at its full size. `positionsInSolve` says what held the run.
 
 ## Inputs
 

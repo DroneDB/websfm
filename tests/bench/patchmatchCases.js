@@ -122,13 +122,16 @@ const SHALLOW = [[0.05, -0.15, -0.99], -4.0]
 
 // What both kernels must reach. Each case switches one mechanism of the search on, at
 // the app's own settings otherwise (bilateral NCC, the pyramid): best-K and ACMH view
-// selection, the sparse window, the planar prior on a textureless strip, the geometric
-// pass. `min`: lower bounds on scoreDepth's shares, `maxMedian`: an upper bound on the
-// median error. Measured 2026-11-04, Rust / WebGPU on SwiftShader / WebGPU on an NVIDIA
-// Turing (within 1 % · median error):
+// selection, the start of best-K where a survey searches nearer than its tie points (one level
+// and one sweep, which leave nothing else to find the ground), the sparse window, the planar
+// prior on a textureless strip, the geometric pass. `min`: lower bounds on scoreDepth's shares,
+// `maxMedian`: an upper bound on the median error. Measured 2026-11-04, Rust / WebGPU on
+// SwiftShader / WebGPU on an NVIDIA Turing, `start` 2026-12-30 with a Blackwell as the last
+// (within 1 % · median error):
 //   bestk    0.891 / 0.891 / 0.890 · 0.440 / 0.437 / 0.439 %
 //   acmh     0.857 / 0.857 / 0.853 · 0.461 / 0.463 / 0.459 %
 //   shallow  1.000 / 1.000 / 1.000 · 0.074 / 0.074 / 0.078 %   (within 0.2 %: 0.915 / 0.912 / 0.910)
+//   start    0.565 / 0.572 / 0.572 · 0.854 / 0.834 / 0.834 %   (without its split start: 0.461 · 1.115 %)
 //   step2    0.800 / 0.798 / 0.797 · 0.540 / 0.536 / 0.545 %
 //   prior    0.883 / 0.867 / 0.841 · strip 0.562 / 0.507 / 0.389   (without the prior: 0.785 · strip 0.140)
 //   geom     0.977 / 0.975 / 0.976 · 0.166 / 0.160 / 0.164 %   (without the pass: acmh above)
@@ -157,6 +160,14 @@ export const PATCHMATCH_CASES = [
     settings: { viewSelection: 'acmh' },
     min: { within1: 0.99, within02: 0.88 },
     maxMedian: 0.0009,
+  },
+  {
+    id: 'start',
+    label: 'best-K in one level over a survey’s wider search, shallow near-nadir plane',
+    plane: SHALLOW,
+    settings: { viewSelection: 'bestk', coarseLong: 1000, iterations: 1 },
+    min: { within1: 0.52 },
+    maxMedian: 0.0095,
   },
   {
     id: 'step2',

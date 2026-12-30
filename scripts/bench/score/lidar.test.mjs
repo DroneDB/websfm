@@ -202,7 +202,8 @@ describe('planted errors', () => {
     return scoreSurface(
       surface,
       demProduct({ data, width: n, height: n, x0: 0, y0: SIDE, dx: cell, dy: cell }),
-      options,
+      // Squares of a metre: the scan has 16 points in each, and every wall is on their border.
+      { ...options, stepCell: 1 },
     )
   }
 
@@ -222,6 +223,26 @@ describe('planted errors', () => {
     // is as low there.
     expect(Math.abs(out.raisedLacking.classes.raised.pct - 100 * share)).toBeLessThan(3)
     expect(out.air.above5m.points).toBe(64)
+  })
+
+  it('a DEM whose houses are half a metre too wide', () => {
+    const exact = dem(top).steps,
+      { steps } = dem((x, y) => {
+        const house = HOUSES.find(([x0, x1, y0, y1]) => x > x0 - 0.5 && x < x1 + 0.5 && y > y0 - 0.5 && y < y1 + 0.5)
+        return house ? roof(house, x, y) : top(x, y)
+      })
+    for (const of of ['highest', 'mean']) {
+      expect(exact[of].within2Of.solid.rmse).toBeLessThan(0.1)
+      expect(steps[of].away.rmse - exact[of].away.rmse).toBeLessThan(0.01)
+      // Two squares each side of a wall are beside a step, and one of the four is too high.
+      expect(Math.abs(steps[of].within2Of.solid.tooHighPct - 25)).toBeLessThan(3)
+      // It has no trees at all.
+      expect(steps[of].within2Of.vegetation.tooLowPct).toBeGreaterThan(30)
+    }
+    // That square is half filled (a quarter at a corner): its highest is wrong by the whole
+    // wall, its mean by half.
+    const [highest, mean] = ['highest', 'mean'].map((of) => steps[of].within2Of.solid.mean)
+    expect(Math.abs(highest / mean - 2)).toBeLessThan(0.1)
   })
 
   it('a mesh of the ground is measured to its triangles', () => {

@@ -17,6 +17,7 @@ import { availableParallelism } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { DEPTHMAP_DEFAULTS } from '../../src/core/defaults.user.js'
 import { SYNTH, scratchOut } from './lib/paths.mjs'
 import { readJson } from './score/lib/inputs.mjs'
 import { prepare, readChain } from './truth/inputs.mjs'
@@ -176,8 +177,9 @@ async function main() {
   if (!values.truth && !SYNTH)
     throw new Error('where are the surveys? $WEBSFM_SYNTH, "synth" in paths.local.json or --truth')
   const chain = await readChain(resolve(values.chain))
-  const ran = chain.record.stages.depth?.settings?.quality ?? null
-  if (values.quality && ran && values.quality !== ran)
+  // A run that names no quality has the app's own.
+  const ran = chain.record.stages.depth?.settings?.quality ?? DEPTHMAP_DEFAULTS.quality
+  if (values.quality && values.quality !== ran)
     throw new Error(`the complete run computed its depth maps at ${ran}, not ${values.quality}`)
   const wanted = values.stage ? values.stage.split(',') : Object.keys(STAGES)
   for (const s of wanted) if (!STAGES[s]) throw new Error(`unknown stage "${s}": ${Object.keys(STAGES).join(', ')}`)
@@ -196,7 +198,6 @@ async function main() {
     const { made } = await prepare({ chain, truthDir, dir, needs })
     await writeFile(join(dir, 'prepared.json'), JSON.stringify(made, null, 2) + '\n')
     console.log(`true inputs: ${JSON.stringify(made)}`)
-    const quality = values.quality ?? ran
     const config = trueConfig({
       chain,
       dir,
@@ -206,7 +207,7 @@ async function main() {
       port: Number(values.port ?? 4180),
       mergeCell: made.mergeCell,
     })
-    if (quality) config.depth = { ...config.depth, quality }
+    config.depth = { ...config.depth, quality: ran }
     await runBench(dir, config)
   }
 

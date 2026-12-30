@@ -55,6 +55,7 @@ import { readDepthOnly } from '/src/core/dense/depthFileReader.js'
 import { decodePlane } from '/src/core/dense/depthMapCodec.js'
 import { triangulateGcp } from '/src/core/sfm/gcpTriangulation.js'
 import { encodeSfmInputParts } from './sfmInputDump.js'
+import { truthInputs } from './truthInputs.js'
 import { demToGeoTiff } from '/src/core/products/exporters.js'
 import { crsTagInfo } from '/src/core/products/geotiff.js'
 import { emptyFiducialCalibration, calibratedFiducialPairs } from '/src/core/sfm/fiducialModel.js'
@@ -3742,6 +3743,7 @@ window.bench = {
     }
   },
 }
+Object.assign(window.bench, truthInputs({ recon, projects, images, pointsOf, engine }))
 
 document.getElementById('status').textContent = 'ready'
 window.benchReady = true

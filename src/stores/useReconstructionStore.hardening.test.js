@@ -457,7 +457,7 @@ describe('the idle workers a run ends', () => {
   })
 
   // A size set by hand, of two photos: `room` is the budget between what the maps take in
-  // tiles (0) and in one piece (1).
+  // tiles (0, but for the crops of the sources, which follow the poses) and in one piece (1).
   it.each([
     ['in tiles that fit the budget says so', 0.5, true],
     ['in one piece says nothing', 1.1, false],
@@ -482,7 +482,14 @@ describe('the idle workers a run ends', () => {
     ]
     store.mainSparseId = 's1'
     const plan = (budget) =>
-      planDepthRun({ maxDim, budget, backend: 'gpu', sizes: uuids.map(() => size), streamMaps: false }).proj.total
+      planDepthRun({
+        maxDim,
+        budget,
+        backend: 'gpu',
+        sizes: uuids.map(() => size),
+        reach: () => ({ stretch: [0, 0], reach: [0, 0], margin: 0 }),
+        streamMaps: false,
+      }).proj.total
     const whole = plan(Infinity),
       tiled = plan(1)
     expect(tiled).toBeLessThan(whole)

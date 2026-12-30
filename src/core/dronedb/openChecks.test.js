@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { exceededLimits, storageTooSmall } from './openChecks.js'
 
-const limits = { maxPhotos: 77, maxGigapixels: 0.087, maxDetail: 'medium' }
+const limits = { maxGigapixels: 0.087, maxDetail: 'medium' }
 
 describe('checks before a project is downloaded', () => {
   // 20 MP photos: at Medium a sixteenth of the pixels are worked on, at High a quarter.
   it.each([
     [{ photos: 69, megapixels: 1380, detail: 'medium' }, []],
     [{ photos: 70, megapixels: 1400, detail: 'medium' }, ['pixels']],
-    [{ photos: 78, megapixels: 100, detail: 'low' }, ['photos']],
+    // Many small photos are over no limit of their number.
+    [{ photos: 500, megapixels: 1000, detail: 'medium' }, []],
     [{ photos: 10, megapixels: 200, detail: 'high' }, ['detail']],
     [{ photos: 10, megapixels: 200, detail: null }, []],
   ])('finds what %o is over', (summary, over) => {

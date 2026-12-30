@@ -3,8 +3,7 @@
 export default {
   title: 'Too much for this computer',
   reason: {
-    photos:
-      '{n, number} photos are more than this computer takes ({max, number}). You can still view and publish the results.',
+    size: 'These photos are too large for this computer: even at {detail} detail their depth maps would be {w, number, ::.000} gigapixels, the limit is {max, number, ::.000}. Use fewer photos or a bigger computer.',
     depth:
       '{detail} detail does not fit this computer: {w, number, ::.000} gigapixels of depth maps, the limit is {max, number, ::.000}.',
     maps: 'The depth maps are at {detail} detail, which does not fit this computer: {w, number, ::.000} gigapixels, the limit is {max, number, ::.000}.',

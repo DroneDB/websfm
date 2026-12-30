@@ -2,8 +2,7 @@
 export default {
   title: 'Zu viel für diesen Rechner',
   reason: {
-    photos:
-      '{n, number} Fotos sind mehr, als dieser Rechner schafft ({max, number}). Die Ergebnisse lassen sich weiter ansehen und veröffentlichen.',
+    size: 'Diese Fotos sind für diesen Rechner zu groß: Selbst mit Detail {detail} hätten ihre Tiefenkarten {w, number, ::.000} Gigapixel, die Grenze ist {max, number, ::.000}. Weniger Fotos oder einen größeren Rechner verwenden.',
     depth:
       'Detail {detail} passt nicht auf diesen Rechner: {w, number, ::.000} Gigapixel Tiefenkarten, die Grenze ist {max, number, ::.000}.',
     maps: 'Die Tiefenkarten haben Detail {detail}, das nicht auf diesen Rechner passt: {w, number, ::.000} Gigapixel, die Grenze ist {max, number, ::.000}.',

@@ -37,7 +37,7 @@ import {
   capacityCheck,
   depthMapScale,
   fittingDetail,
-  photoPixels,
+  isAlignmentStep,
 } from '../core/dronedb/capacityGate.js'
 
 // The steps as the log names them, with the console source of each.
@@ -56,19 +56,18 @@ const STEPS = {
 const detailName = (detail) => msg(`depthMaps.quality.${detail}.label`)
 
 function reasonOf(step, v) {
-  if (v.reason === 'photos') return msg('capacity.reason.photos', { n: v.photos, max: v.maxPhotos })
   const why =
     v.reason === 'memory'
       ? msg('capacity.reason.memory')
       : v.reason === 'detail'
         ? msg('capacity.reason.detail', { detail: detailName(v.detail), max: detailName(v.maxDetail) })
-        : msg(`capacity.reason.${step === 'depth' ? 'depth' : 'maps'}`, {
+        : msg(`capacity.reason.${v.reason === 'size' ? 'size' : step === 'depth' ? 'depth' : 'maps'}`, {
             detail: detailName(v.detail),
             w: v.gigapixels,
             max: v.maxGigapixels,
           })
   if (v.suggestedDetail) return msg('capacity.reason.offer', { reason: why, detail: detailName(v.suggestedDetail) })
-  return v.reason !== 'memory' ? msg('capacity.reason.noDetail', { reason: why }) : why
+  return v.reason === 'memory' || v.reason === 'size' ? why : msg('capacity.reason.noDetail', { reason: why })
 }
 
 /**
@@ -128,6 +127,12 @@ function createRunGuards({ interactive }) {
       enabled: isImageEnabled(im),
     }))
   const enabledPhotos = () => allPhotos().filter((p) => p.enabled)
+  // After the alignment only the photos it placed get depth maps.
+  function placedPhotos() {
+    const photos = enabledPhotos()
+    const placed = recon.sparseCameras
+    return placed.size ? photos.filter((p) => placed.has(p.uuid)) : photos
+  }
 
   // The detail the depth maps were made with: from the maps, else (a project opened
   // without them) from the run's record.
@@ -171,7 +176,8 @@ function createRunGuards({ interactive }) {
       const limits = projectLimits()
       if (!limits) return null
       const scale = step === 'depth' ? depthScale(settings) : mapScale()
-      return capacityCheck({ step, limits, photos: enabledPhotos(), scale })
+      const photos = isAlignmentStep(step) ? enabledPhotos() : placedPhotos()
+      return capacityCheck({ step, limits, photos, scale })
     },
     stop,
     // A step that its own memory plan refused. → the reason, or null without limits.
@@ -179,8 +185,7 @@ function createRunGuards({ interactive }) {
       const limits = projectLimits()
       if (!limits) return null
       const scale = mapScale()
-      const { pixels } = photoPixels(enabledPhotos())
-      const suggestedDetail = scale && pixels ? fittingDetail(pixels, limits, scale) : null
+      const suggestedDetail = scale ? fittingDetail(placedPhotos(), limits, scale) : null
       return stop(step, { reason: 'memory', suggestedDetail })
     },
     confirmAdjust: () => confirmGcpAccuracy({ interactive: interactive() }),

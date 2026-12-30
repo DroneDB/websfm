@@ -19,7 +19,7 @@ import { runLocked, withoutRuns } from './useRunLock.js'
 
 vi.mock('./useConfirmations.js', async (original) => ({ ...(await original()), confirmDialog: vi.fn() }))
 
-const LIMITS = { memBudgetGb: 2, maxPhotos: 77, maxGigapixels: 0.087, detail: 'medium', meshQuality: 'low' }
+const LIMITS = { memBudgetGb: 2, maxGigapixels: 0.087, detail: 'medium', meshQuality: 'low' }
 
 // A project with `n` photos of 20 MP; `limits` null for one without.
 function open(n, { limits = LIMITS, dispatch } = {}) {
@@ -71,11 +71,19 @@ describe('a step that does not fit', () => {
     expect(modals.depthMapsPrefill).toEqual({ quality: 'medium', maxDim: null })
   })
 
+  it('counts only the photos the alignment placed for the depth maps', async () => {
+    const { pipeline, runs } = open(80)
+    const placed = new Map(Array.from({ length: 60 }, (_, i) => [`u${i}`, {}]))
+    useReconstructionStore().clouds = [{ id: 's', kind: 'sparse', cameras: placed, points: [] }]
+    await pipeline.runComputeDepthMaps({ quality: 'medium' })
+    expect(runs.depth).toHaveBeenCalledOnce()
+  })
+
   it('is only told in its result when a workflow runs it', async () => {
-    const { pipeline, workflow, runs } = open(80)
+    const { pipeline, workflow, runs } = open(280)
     workflow.workflowRunner.running.value = true
     const result = await pipeline.runReconstruct({})
-    expect(result.reason).toContain('80 photos')
+    expect(result.reason).toContain('too large for this computer')
     expect(confirmDialog).not.toHaveBeenCalled()
     expect(runs.sparse).not.toHaveBeenCalled()
     expect(pipeline.progressOpen.value).toBe(false)

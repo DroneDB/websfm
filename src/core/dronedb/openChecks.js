@@ -12,15 +12,13 @@ const workingShare = (detail) => (qualityToMaxDim(detail ?? 'medium', PROBE_SIDE
 /**
  * @param {{ photos: number, megapixels: number, detail: string|null }} summary
  *   of data/dronedb.json
- * @param {{ maxPhotos: number, maxGigapixels: number, maxDetail?: string }} limits of
- *   the launch record
- * @returns {{ limit: 'photos'|'pixels'|'detail', value: number|string, max: number|string }[]}
+ * @param {{ maxGigapixels: number, maxDetail?: string }} limits of the launch record
+ * @returns {{ limit: 'pixels'|'detail', value: number|string, max: number|string }[]}
  *   the limits the project is over; pixels are the working megapixels of all photos
  *   together
  */
 export function exceededLimits(summary, limits) {
   const over = []
-  if (summary.photos > limits.maxPhotos) over.push({ limit: 'photos', value: summary.photos, max: limits.maxPhotos })
   const value = summary.megapixels * workingShare(summary.detail)
   const max = limits.maxGigapixels * 1000
   if (value > max) over.push({ limit: 'pixels', value: Math.round(value), max: Math.round(max) })

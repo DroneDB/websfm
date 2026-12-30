@@ -20,6 +20,8 @@ import {
 import { rgbaToGray, scaleK } from '../../core/dense/mvs.js'
 import { scaleAxes } from '../../core/sfm/geometry.js'
 import { depthColor } from '../../core/products/colormap.js'
+import { percentileRange } from '../../core/io/rasterStyle.js'
+import { clamp } from '../../core/stats.js'
 import { createMemLedger, keptPhotoBytes } from '../../core/dense/memBudget.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 
@@ -205,22 +207,21 @@ export function rgbFromRgba(data, w, h, rgb = new Uint8Array(w * h * 3)) {
   return rgb
 }
 
+// The preview's colour range is read from about this many of a map's pixels.
+const PREVIEW_RANGE_SAMPLES = 2 ** 15
+
 // Render a depth plane to a colourized PNG Blob for the image viewer's depth
 // overlay (a Blob, not a data URL: it crosses to the page by reference and stays
-// off both V8 heaps). Valid depths are normalised to a blue→red ramp (near = red); holes
-// are transparent so the underlying image shows through.
+// off both V8 heaps). Valid depths are normalised to a blue→red ramp (near = red) between
+// their 2nd and 98th percentile, so that a few far off, which the cross-view filter has not
+// seen yet, do not leave the rest one colour; holes are transparent so the underlying image
+// shows through.
 // At most DENSE_TUNING.depthPreviewMaxDim on its long side, nearest sample.
 export async function depthToPng(depth, w, h) {
-  let lo = Infinity,
-    hi = -Infinity
-  for (let i = 0; i < depth.length; i++) {
-    const d = depth[i]
-    if (d > 0) {
-      if (d < lo) lo = d
-      if (d > hi) hi = d
-    }
-  }
-  const span = hi > lo ? hi - lo : 1
+  const step = Math.max(1, Math.floor(depth.length / PREVIEW_RANGE_SAMPLES))
+  const sample = []
+  for (let i = 0; i < depth.length; i += step) if (depth[i] > 0) sample.push(depth[i])
+  const [lo, hi] = percentileRange(sample) ?? [0, 1]
   const f = Math.min(1, DENSE_TUNING.depthPreviewMaxDim / Math.max(w, h))
   const pw = Math.max(1, Math.round(w * f)),
     ph = Math.max(1, Math.round(h * f))
@@ -232,7 +233,7 @@ export async function depthToPng(depth, w, h) {
     const o = i * 4
     if (d > 0) {
       // Near = warm (t→1), far = cool (t→0).
-      const t = 1 - (d - lo) / span
+      const t = clamp(1 - (d - lo) / (hi - lo), 0, 1)
       const [r, g, b] = depthColor(t)
       img.data[o] = r
       img.data[o + 1] = g

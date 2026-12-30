@@ -2,11 +2,11 @@
 //
 //   node scripts/bench/score/lidar-score.mjs --config <bench config.json>
 //     [--cloud <x.las | x.dense.project.bin | x.dense.bin> --run <out.json> | --dem <x.dem.tif>
-//     | --mesh <x.mesh.ply>] [--tolerances 0.05,0.1] [--samples 1000000] [--seed 1] [--out x.json]
+//     | --mesh <x.mesh.ply>] [--tolerances 0.05,0.1] [--samples 1000000] [--seed 1] [--step-cell 0.25] [--out x.json]
 //
 //     The surface scores (lib/lidarScore.mjs): classes from the scan alone, the product's
 //     shift, rotation, scale and bend found, reported and taken out, accuracy, completeness,
-//     F-score, points in the air, raised things that are lacking. With no product, only the
+//     F-score, points in the air, raised things that are lacking, a DEM's heights beside steps. With no product, only the
 //     scan is prepared. One product a call; compare.mjs compares two results.
 //
 //   node scripts/bench/score/lidar-score.mjs <cloud.las> <bench config.json> [maxPoints=1000000]
@@ -27,6 +27,7 @@ import { pathToFileURL } from 'node:url'
 import { required, listArg, numberArg, runScorer } from './lib/cli.mjs'
 import { heightDatums, readRun, productFrame } from './lib/inputs.mjs'
 import { forEachLasBlock, scanHeader } from './lib/lasPoints.mjs'
+import { STEPS } from './lib/lidarSteps.mjs'
 import { openSurface } from './lib/lidarSurface.mjs'
 import { cloudProduct, demProduct, meshProduct, scoreSurface, toleranceName, TOLERANCES } from './lib/lidarScore.mjs'
 import { mapVertices, readMesh } from './lib/mesh.mjs'
@@ -126,9 +127,10 @@ export async function surfaceScore(v, log = (m) => console.error(`== ${m}`)) {
   if (!products.length) return { scan, ...about }
   const tolerances = listArg(v, 'tolerances', TOLERANCES)
   const options = { tolerances, samples: numberArg(v, 'samples', 1_000_000), seed: numberArg(v, 'seed', 1) }
+  const stepCell = numberArg(v, 'step-cell', STEPS.cell)
   const mask = await maskCorners(cfg, v.config, surface.origin)
   const product = await loadProduct(v, surface, cfg.crs)
-  const score = scoreSurface(surface, product, { ...options, mask, log })
+  const score = scoreSurface(surface, product, { ...options, stepCell, mask, log })
   const run = v.run ? await readRun(v.run) : null
   return {
     basis: { scorer: 'lidar', against: 'truth', product: products[0], scan, crs: cfg.crs ?? null, mask, ...options },
@@ -146,6 +148,7 @@ export async function surfaceScore(v, log = (m) => console.error(`== ${m}`)) {
       'air.above2m.pct',
       'air.above5m.pct',
       'raisedLacking.pct',
+      ...(v.dem ? ['highest', 'mean'].flatMap((k) => [`steps.${k}.within1.rmse`, `steps.${k}.away.rmse`]) : []),
       'alignment.bendCm',
       'alignment.scalePct',
     ],
@@ -175,8 +178,8 @@ else
   await runScorer(import.meta.url, {
     usage:
       'lidar-score.mjs --config config.json [--cloud x --run out.json | --dem x.tif | --mesh x.ply] ' +
-      '[--tolerances 0.05,0.1] [--samples n] [--seed 1] [--out x.json]\n' +
+      '[--tolerances 0.05,0.1] [--samples n] [--seed 1] [--step-cell 0.25] [--out x.json]\n' +
       '   or: lidar-score.mjs <cloud.las> <bench config.json> [maxPoints]',
-    options: ['config', 'cloud', 'run', 'width', 'dem', 'mesh', 'tolerances', 'samples', 'seed'],
+    options: ['config', 'cloud', 'run', 'width', 'dem', 'mesh', 'tolerances', 'samples', 'seed', 'step-cell'],
     run: (v) => surfaceScore(v),
   })

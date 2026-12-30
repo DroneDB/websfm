@@ -7,7 +7,9 @@
 //   F-score       of the two, at each tolerance;
 //   air           points more than 2 and 5 m above every scan point within 1 m sideways;
 //   raisedLacking the share of the things more than 2 m above the ground that the product
-//                 has nothing of near their height.
+//                 has nothing of near their height;
+//   steps         a DEM's heights beside the steps of the scan and away from them
+//                 (lidarSteps.mjs).
 // Each for flat ground, raised smooth surfaces, vegetation and the rest apart; `smooth` is
 // the first two together, `all` the four. The product's own error as a whole is found, reported and taken out
 // first (lidarAlign.mjs); `unaligned` has the smooth figures and the air without that.
@@ -17,6 +19,7 @@ import { cloudToMeshDistance } from '../../../../src/core/products/cloudDistance
 import { sampleMesh } from '../../../../src/core/products/meshSample.js'
 import { alignToSurface, errorModel, NONE } from './lidarAlign.mjs'
 import { CLASS, CLASSES } from './lidarSurface.mjs'
+import { STEPS, stepFigures } from './lidarSteps.mjs'
 import { buildGrid, cellAt, createSurface, forNear } from './pointGrid.mjs'
 import { inside, outline } from './mesh.mjs'
 
@@ -29,7 +32,13 @@ export const MISSING_REACH = 0.5
 /** The name of a tolerance in the results: "5cm". */
 export const toleranceName = (t) => `${+(100 * t).toPrecision(6)}cm`
 
-const DEFAULTS = { tolerances: TOLERANCES, samples: 1_000_000, alignSamples: 250_000, seed: 1 }
+const DEFAULTS = {
+  tolerances: TOLERANCES,
+  samples: 1_000_000,
+  alignSamples: 250_000,
+  seed: 1,
+  stepCell: STEPS.cell,
+}
 
 // Points spread evenly over the ground that the grid's points cover: the first of each square
 // of half a cell. The choice is by place alone: one that looked at the height too would keep
@@ -422,10 +431,10 @@ export function maskOf(corners) {
 /**
  * Score `product` against `surface`. `mask`: corners [x, y] (about the surface's origin) of
  * the outline to score inside, or null. `terms`: an error to take out instead of the one
- * found (NONE: none).
+ * found (NONE: none). `stepCell`: the side of the squares of `steps`.
  */
 export function scoreSurface(surface, product, { mask = null, terms = null, log = () => {}, ...options } = {}) {
-  const { tolerances, samples, alignSamples, seed } = { ...DEFAULTS, ...options }
+  const { tolerances, samples, alignSamples, seed, stepCell } = { ...DEFAULTS, ...options }
   const masked = maskOf(mask)
   const scan = scanPlaces(surface, { masked, count: samples, seed })
   if (!scan.classes.length) throw new Error('the scan has no point inside the scored area')
@@ -447,6 +456,11 @@ export function scoreSurface(surface, product, { mask = null, terms = null, log 
   const aligned = figures(surface, product, sample, scan, found, frame, opts)
   log('raised things')
   const lacking = raisedLacking(surface, product, found, frame, masked)
+  log('steps')
+  const steps =
+    product.kind === 'dem'
+      ? stepFigures(surface, product, errorModel(found, frame).inverse, masked, { cell: stepCell })
+      : { available: false, reason: 'scored for a DEM alone' }
   log('scoring without alignment')
   const plain = figures(surface, product, sample, scan, NONE, frame, opts)
   return {
@@ -455,6 +469,7 @@ export function scoreSurface(surface, product, { mask = null, terms = null, log 
     alignment: alignmentReport(found, frame),
     ...aligned,
     raisedLacking: lacking,
+    steps,
     unaligned: { smooth: plain.classes.smooth, air: plain.air },
   }
 }

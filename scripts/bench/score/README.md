@@ -45,7 +45,7 @@ does not say: `dem.mjs --heights`), and whether they are the same.
 | `leftout.mjs` | photos left out: the seeded variants, and the shift and colour of their prediction by one or two runs on one fixed grid. `steep` (blocks seen up to 30° from the vertical) is the figure for a limit; `oblique` is for the reader: a height error moves the prediction there by more than itself |
 | `compare.mjs` | whether two outputs of `dense`, `depth` or `mesh-distance` can be compared |
 | `warps.mjs`, `repeatability.mjs` | homography warps of photos, and keypoint repeatability on them (3 px) |
-| `lidar-score.mjs --config` | a dense cloud, a DEM or a mesh against a laser scan, by class of surface: accuracy, completeness, F-score, points in the air, raised things lacking ([below](#against-a-laser-scan)) |
+| `lidar-score.mjs --config` | a dense cloud, a DEM or a mesh against a laser scan, by class of surface: accuracy, completeness, F-score, points in the air, raised things lacking, a DEM's heights beside steps ([below](#against-a-laser-scan)) |
 | `camera-check.mjs`, `lidar-score.mjs` (positional), `eth3d*.{mjs,py}`, `classify-score.mjs` | ETH3D cameras, a cloud on a scan's flat cells, ETH3D clouds, classes |
 
 Run with no arguments, each of them prints its options.
@@ -73,6 +73,13 @@ the plane of the points about it, its height above the ground and the share of i
 that are one of several echoes of a pulse: `flat` ground, `raised` smooth surfaces (roofs),
 `vegetation`, `other` (walls, edges, rough or sloping ground). Change a constant in
 `lib/lidarSurface.mjs` and `VERSION` with it, or the stored scan stays.
+
+**Steps** (`steps`, a DEM only): on squares of `--step-cell` metres (0.25) that hold at least
+four points of the scan, the DEM's highest cell against the highest point and the mean of its
+cells against the mean of the points: RMSE, mean and share more than 1 m wrong, `within1`
+square of a step of 1 m (roof edge, wall, crown), `within2`, and `away`. Both conventions are
+given because beside a wall they differ by up to half its height. `within2Of` parts the steps
+by whether leaves are within a metre. Keep the square well above the DEM's cell.
 
 **Distances** go to the plane of the scan's points about the nearest one where they make a
 plane, else to the nearest point, so a place between two points of a smooth surface is on it

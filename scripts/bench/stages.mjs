@@ -11,9 +11,8 @@
 // photos and settings of that run. --proof adds what the scorers say of the truth itself,
 // --rescore scores what an earlier run of the same --out left.
 
-import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -21,9 +20,9 @@ import { SYNTH, scratchOut } from './lib/paths.mjs'
 import { readJson } from './score/lib/inputs.mjs'
 import { prepare, readChain } from './truth/inputs.mjs'
 import { STAGES, measure, table } from './truth/measures.mjs'
+import { runBench } from './truth/runBench.mjs'
 import { openSurvey } from './truth/survey.mjs'
 
-const RUNNER = join(fileURLToPath(new URL('.', import.meta.url)), 'websfm/run-bench.mjs')
 // Settings of the complete run that the true run takes as they are.
 const SETTINGS = [
   ...['images', 'sceneType', 'crs', 'memBudgetGb', 'stallMinutes', 'expect', 'flags'],
@@ -78,22 +77,6 @@ export function trueConfig({ chain, dir, stages, build, port, truthDir, mergeCel
     'exportMesh': true,
     'exportCloudsProject': 'all',
   }
-}
-
-async function runBench(dir) {
-  const log = await open(join(dir, 'console.txt'), 'w')
-  const args = ['--config', join(dir, 'config.json'), '--out', join(dir, 'run'), '--profile', join(dir, 'profile')]
-  const code = await new Promise((done, fail) => {
-    const child = spawn(process.execPath, [RUNNER, ...args], { stdio: ['ignore', log.fd, log.fd] })
-    child.on('error', fail)
-    child.on('close', done)
-  })
-  await log.close()
-  if (code !== 0) {
-    const tail = (await readFile(join(dir, 'console.txt'), 'utf8')).split('\n').slice(-25).join('\n')
-    throw new Error(`the run of the true inputs ended with ${code}:\n${tail}`)
-  }
-  await rm(join(dir, 'profile'), { recursive: true, force: true })
 }
 
 const truthFiles = (dir) => ({
@@ -213,8 +196,7 @@ async function main() {
       mergeCell: made.mergeCell,
     })
     if (quality) config.depth = { ...config.depth, quality }
-    await writeFile(join(dir, 'config.json'), JSON.stringify(config, null, 2) + '\n')
-    await runBench(dir)
+    await runBench(dir, config)
   }
 
   const prefix = join(dir, 'run')

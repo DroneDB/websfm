@@ -12,7 +12,8 @@ import { cameraCenter } from '../../../../src/core/sfm/geometry.js'
 import { hasMovingShutter } from '../../../../src/core/sfm/rollingShutter.js'
 import { loadReference } from '../../lib/reference.mjs'
 import { stem } from '../../ref/ref-score.mjs'
-import { crsFrame, enuFrame } from './frames.mjs'
+import { between, crsFrame, enuFrame } from './frames.mjs'
+import { inside, outline } from './mesh.mjs'
 
 export const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'))
 
@@ -148,6 +149,17 @@ export function camerasFile(doc, what = 'the cameras file') {
 
 export const readCameras = async (path) => camerasFile(await readJson(path), path)
 
+/**
+ * Whether a place of the rasters' CRS lies inside the outline of the truth's camera
+ * positions: the surveyed area that a score is over, which no run can change.
+ */
+export function insideCameras(file) {
+  if (!file.crs) throw new Error('the cameras file names no CRS of the rasters')
+  const toCrs = between(enuFrame(file.origin), crsFrame(file.crs))
+  const hull = outline(Float64Array.from([...file.cameras.values()].flatMap((c) => toCrs(c.C))))
+  return (x, y) => inside(hull, x, y)
+}
+
 const NO_GEOREF = "the run's cameras file has no georeference, so its frame is unknown"
 
 /**
@@ -158,6 +170,21 @@ export function productFrame(run) {
   if (!run.georef) throw new Error(NO_GEOREF)
   const f = frameFromSimilarity(run.georef.sim, run.georef.crs)
   return { crs: run.georef.crs, toCrs: (p) => f.fromSfm(p), toModel: (p) => f.toSfm(p) }
+}
+
+/**
+ * A run's model frame to east-north-up about `origin` through its georeference, as one affine
+ * map (over a survey the projection is straight to well under a millimetre): points by
+ * `point`, directions by `direction`, `scale` metres a unit of the model.
+ */
+export function modelToEnu(run, origin) {
+  const frame = productFrame(run)
+  const to = between(crsFrame(frame.crs), enuFrame(origin))
+  const place = (p) => to(frame.toCrs(p))
+  const at = place([0, 0, 0])
+  const axes = [0, 1, 2].map((k) => place([0, 1, 2].map((i) => (i === k ? 100 : 0))).map((v, i) => (v - at[i]) / 100))
+  const direction = (d) => at.map((_, i) => axes[0][i] * d[0] + axes[1][i] * d[1] + axes[2][i] * d[2])
+  return { point: (p) => direction(p).map((v, i) => v + at[i]), direction, scale: Math.hypot(...axes[0]) }
 }
 
 /** A run's model points as geodetic positions, or the reason why they cannot be. */

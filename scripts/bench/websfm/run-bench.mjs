@@ -64,6 +64,7 @@ import { accountRun, mergeGpuTimes, octreeStages, stageTiming } from './accounti
 import { checkFollowApp, followsApp } from './follow.js'
 import { applyPhotoVariant } from './variant.js'
 import { EXPORTS, exportsAfter, writeExport, writeProjectCloud } from './exports.mjs'
+import { TRUTH_STAGES, truthStage } from '../truth/runStages.mjs'
 import { MANIFEST, freeBytes, inputName, refuseStageBudgets, upstreamOf } from '../inputs/inputs.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { readFile, readdir, writeFile, mkdir, rm, stat } from 'node:fs/promises'
@@ -411,6 +412,7 @@ const result = {
 const BENCH_ONLY = new Set([
   ...['lod', 'pool', 'sensor', 'stats', 'radial', 'region', 'regioncheck', 'georefkey'],
   ...['gcpreport', 'togglepair', 'tietracks', 'texturedump', 'enable'],
+  ...TRUTH_STAGES,
 ])
 // The stage under way (with the family and backend it is held to), the page's adapter as
 // text, and a backend failure seen in a log line, which closes the browser: the stage would
@@ -1742,6 +1744,12 @@ try {
         continue
       }
       const [stage, tag] = entry.split(':')
+      if (TRUTH_STAGES.includes(stage)) {
+        result.stages[entry] = await truthStage(entry, { page, cfg, outPrefix, exportDem })
+        console.log(`== ${entry}: ${JSON.stringify(result.stages[entry])}`)
+        await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
+        continue
+      }
       if (!run[stage]) throw new Error(`unknown stage ${stage}`)
       await runStage(stage, cfg[entry] ?? cfg[stage], entry)
       await benchWork(() => writeFiles(stage, tag, entry))

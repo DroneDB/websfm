@@ -28,6 +28,7 @@ are the disk's.
 | `campaign/` | two frozen builds compared run by run, with intervals ([README](campaign/README.md)) |
 | `laptop/` | a run on another computer, with Windows ([README](laptop/README.md)) |
 | `inputs/` | frozen stage inputs: their maker and verifier ([Frozen stage inputs](#frozen-stage-inputs)) |
+| `stages.mjs`, `truth/` | each stage alone from the truth of a synthetic survey ([Each stage alone](#each-stage-alone-from-a-perfect-input)) |
 | `hist/`, `synth/` | film blocks and synthetic satellite blocks: their setup, reference runs and scoring |
 | `configs/` | bench configs (local, gitignored: they name local paths) |
 
@@ -701,6 +702,58 @@ A run from an input (`verify`, or a campaign with `input`) is `openproject` and 
 stage: the photo import is skipped, the restore ends before the stage begins, and only the
 stage is measured. It takes no `memBudgetBytes` of a stage, only the run's `memBudgetGb` and
 `memBudgetScope`.
+
+## Each stage alone from a perfect input
+
+`stages.mjs` says which stage causes an error. On a synthetic survey
+([synth/survey/](synth/survey/README.md)) it gives each stage what the stages before would
+give if they were perfect, scores the result, and sets it beside the same stage of a
+complete run. The difference is what the stages before cause.
+
+```sh
+# The complete run: a config with every product and these exports, then the table.
+#   "exportTies": true, "exportDenseSample": true, "exportCameras": true,
+#   "exportDepthMaps": true, "exportDem": true, "exportOrthoCog": true, "exportMesh": true,
+#   "exportCloudsProject": "all", "stages": "…,texture,meshexport"
+node scripts/bench/websfm/run-bench.mjs --config zoo.json --out <chain>/run   # zoo.json copied to <chain>/config.json
+node scripts/bench/stages.mjs zoo --build <frozen build> --chain <chain> --proof
+```
+
+The survey is `<root>/zoo/truth`, the root `$WEBSFM_SYNTH` or `"synth"` in
+`paths.local.json` (or `--truth <folder>`). `--stage depth,dem` runs what those stages need
+and no more, `--no-noise` leaves out the noisy clouds, `--rescore` scores an earlier `--out`
+again. The folder gets `stages.json`, `stages.md` (the table), the scorers' results under
+`scores/`, and the run of the true inputs.
+
+| stage | true input |
+|---|---|
+| cameras | none: it starts from the photos |
+| depth maps | the true cameras and lens, imported as a COLMAP model; the tie points are those of the complete run (its features and the photos that saw them), each put on the true surface and seen exactly where the true cameras see it; a match of another feature is dropped. The true camera positions are the imported positions of the georeference |
+| point cloud | the depth maps of that stage with their depths and normals replaced by the true ones, written by the app's own codec; cameras, source photos and colours stay |
+| DEM, 3D model | a cloud sampled from the true surface: one point in each merge cell that two cameras see, at the merge cell of the complete run, with the true normals; and a second cloud with the noise of the complete run's cloud (Gaussian: the NMAD of its distances to the true surface, and the spread of the angle of its normals) |
+| orthophoto | the true depth maps (they say what hides what) and the true heights at the cells of the DEM |
+| texture | the true mesh, textured from the true cameras and the photos |
+
+What a stage was given is the app's own: the page writes the depth planes through
+`serializeDepthMap`, and clouds and meshes come in by the app's import and are then treated
+as computed (`tests/bench/truthInputs.js`). A build with another stored form of depth maps
+needs no change here: run the command again. A build needs this bench page: freeze it from a
+tree that has it.
+
+The measures are the scorers' ([score/](score/README.md)), with the same options for every
+column: `truth/measures.mjs` lists them. `--proof` adds the truth itself scored as a result,
+which is zero error but where a measure cannot be: the cloud covers no surface that no camera
+sees, and the true depth maps carry the rounding of their stored form.
+
+`truth/plant.mjs` proves that the measures see an error of the cameras: it computes the depth
+maps of a complete run again from its own cameras, as they are or with every camera 20 cm to
+the east or turned 0.05°, and writes a run folder for `--chain`. A shift of the whole block
+cannot change a depth, so only the 3D point error sees it.
+
+```sh
+node scripts/bench/truth/plant.mjs --chain <chain> --plant shift --build <build> --out <planted>
+node scripts/bench/stages.mjs zoo --build <build> --chain <planted> --stage depth
+```
 
 ## Notes
 

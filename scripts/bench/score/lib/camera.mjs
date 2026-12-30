@@ -41,6 +41,36 @@ export function pointAt(lens, u, v, z) {
   return [((p.x - lens.cx) / lens.fx) * along + k * w[0], ((p.y - lens.cy) / lens.fy) * along + k * w[1], z]
 }
 
+// Neighbours whose depths differ by more than this share are two surfaces: no value between
+// them is interpolated.
+const SAME_SURFACE = 0.02
+
+/**
+ * A depth plane at a place between pixels: 1/z read bilinearly (a plane is linear in it)
+ * where the four pixels are one surface, else the nearest pixel's. 0 outside and where
+ * there is no depth.
+ */
+export function depthAt(plane, width, height, u, v) {
+  if (!(u >= -0.5 && v >= -0.5 && u <= width - 0.5 && v <= height - 0.5)) return 0
+  const x = Math.min(width - 2, Math.max(0, Math.floor(u))),
+    y = Math.min(height - 2, Math.max(0, Math.floor(v)))
+  const i = y * width + x
+  const a = plane[i],
+    b = plane[i + 1],
+    c = plane[i + width],
+    d = plane[i + width + 1]
+  const low = Math.min(a, b, c, d),
+    high = Math.max(a, b, c, d)
+  const fx = u - x,
+    fy = v - y
+  if (low > 0 && high - low <= SAME_SURFACE * low && fx >= 0 && fy >= 0 && fx <= 1 && fy <= 1)
+    return 1 / (((1 - fx) / a + fx / b) * (1 - fy) + ((1 - fx) / c + fx / d) * fy)
+  const col = Math.round(Math.min(width - 1, Math.max(0, u))),
+    row = Math.round(Math.min(height - 1, Math.max(0, v)))
+  const nearest = plane[row * width + col]
+  return nearest > 0 ? nearest : 0
+}
+
 /** When a pixel was read, in seconds from the middle of the readout; 0 without a rolling shutter. */
 const shutterTime = ({ shutter }, [u, v]) => (shutter ? shutter.tau * readoutFraction(shutter, u, v) : 0)
 

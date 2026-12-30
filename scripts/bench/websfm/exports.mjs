@@ -14,6 +14,8 @@ export const EXPORTS = {
   exportPairs: ['match'],
   exportDepthMaps: ['depth'],
   exportMesh: ['mesh', 'decimate', 'texture'],
+  exportTies: ['recon'],
+  exportDenseSample: ['dense'],
 }
 
 /** A binary little-endian PLY of Float64 vertices and Uint32 triangles (both as bytes). */
@@ -115,6 +117,23 @@ export async function writeExport(page, key, prefix) {
     const file = `${prefix}.mesh.ply`
     await writeFile(file, meshPly(Buffer.from(mesh.pos, 'base64'), Buffer.from(mesh.idx, 'base64'), mesh.crs))
     return { file, crs: mesh.crs }
+  }
+  if (key === 'exportTies') {
+    const ties = await page.evaluate(() => window.bench.tieData())
+    if (!ties) return null
+    const file = `${prefix}.ties.bin`
+    await writeFile(file, Buffer.from(ties.b64, 'base64'))
+    await writeFile(`${prefix}.ties.json`, JSON.stringify({ photos: ties.names, points: ties.points }) + '\n')
+    return { file, points: ties.points }
+  }
+  if (key === 'exportDenseSample') {
+    const sample = await page.evaluate(() => window.bench.denseSample())
+    if (!sample) return null
+    const { b64, ...said } = sample
+    const file = `${prefix}.dense-sample.bin`
+    await writeFile(file, Buffer.from(b64, 'base64'))
+    await writeFile(`${prefix}.dense-sample.json`, JSON.stringify(said) + '\n')
+    return { file, ...said }
   }
   throw new Error(`no export ${key}`)
 }

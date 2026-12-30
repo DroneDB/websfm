@@ -156,8 +156,9 @@ export function depthRangeOf(depths) {
 // (regionPhotos.js regionDepthRange). Tie points seldom lie on tree crowns, masts or wires,
 // so their range ends behind them, and the matcher gives their pixels a depth on the
 // ground: a survey from above also searches nearer, down to depthNearShare of the median
-// depth, or depthNearShareOfTop of the 5th percentile, the top of a hill. `depthSpan`: the width of the range without that, present where the search is
-// wider; the surface is expected there, so the refinement steps by it.
+// depth, or depthNearShareOfTop of the 5th percentile, the top of a hill. Where the search
+// is wider, `tieNear` is the near end of the range without that, and `depthSpan` its width;
+// the surface is expected there, so the refinement steps by it.
 function depthSearch(cam, pos, ref, { region: regionSetting, sceneType }) {
   const found = depthRangeInView(cam, pos, ref.width, ref.height)
   const { depthMax, seeded } = found
@@ -176,7 +177,12 @@ function depthSearch(cam, pos, ref, { region: regionSetting, sceneType }) {
   const [near, far] = searched(
     Math.min(found.depthMin, depthNearShare * found.mid, depthNearShareOfTop * found.core[0]),
   )
-  return { depthMin: near, depthMax: far, seeded, ...(near < own[0] && { depthSpan: own[1] - own[0] }) }
+  return {
+    depthMin: near,
+    depthMax: far,
+    seeded,
+    ...(near < own[0] && { tieNear: own[0], depthSpan: own[1] - own[0] }),
+  }
 }
 
 /** The depths a run searches for each of its `images`, for the memory plan: index → {
@@ -492,7 +498,7 @@ export async function depthMapForImage(
   // working-res projection (most sparse points visible → tightest percentiles).
   const { seeded, ...cut } = depthSearch(refCamScaled, pos, ref, settings)
   // A crop of a photo takes the photo's own range (workers/ops/depthMeasure.js).
-  const { depthMin, depthMax, depthSpan } = settings.depthRange ?? cut
+  const { depthMin, depthMax, depthSpan, tieNear } = settings.depthRange ?? cut
   if (!(depthMax > depthMin)) return null // no sparse support → can't bound depth
   const tiling = tilingOf(settings, window, depthMin, depthMax)
 
@@ -721,7 +727,7 @@ export async function depthMapForImage(
   }
 
   // Carry the seeding diagnostics through so the caller can log them.
-  return { ...result, depthMin, depthMax, seeded, ...(gpuCheck ? { gpuCheck } : {}) }
+  return { ...result, depthMin, depthMax, tieNear, seeded, ...(gpuCheck ? { gpuCheck } : {}) }
 }
 
 /**
@@ -758,7 +764,7 @@ export async function geomDepthMapForImage(
 ) {
   const window = numOpt(settings.window, DEPTHMAP_DEFAULTS.window, { int: true, min: 1 })
   const bestK = numOpt(settings.bestK, 3, { int: true, min: 1 })
-  const { seeded, depthMin, depthMax, depthSpan } = depthSearch(
+  const { seeded, depthMin, depthMax, depthSpan, tieNear } = depthSearch(
     { R: ref.cam.R, t: ref.cam.t, K: ref.K },
     pos,
     ref,
@@ -804,7 +810,7 @@ export async function geomDepthMapForImage(
   )
   if (!dm) return null
   const { tiles: _tiles, first: _first, ...result } = dm
-  return { ...result, depthMin, depthMax, seeded }
+  return { ...result, depthMin, depthMax, tieNear, seeded }
 }
 
 // Post-process one depth plane to suppress the noise the per-image photometric

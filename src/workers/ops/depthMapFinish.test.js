@@ -46,7 +46,16 @@ function computedMap() {
   return { depth, cost, normals: encodeOctNormals(normals), width: w, height: h, depthMin: 9, depthMax: 12, seeded: 5 }
 }
 const ctx = (dm) => ({
-  img: { uuid: 'u', name: 'a.tif', R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] },
+  img: {
+    uuid: 'u',
+    name: 'a.tif',
+    R: [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ],
+    t: [0, 0, 0],
+  },
   rRef: { channel: new Uint8Array(dm.width * dm.height).map((_, i) => i % 251), width: dm.width, height: dm.height },
   refMask: null,
   ref: { K: { fx: 50, fy: 50, cx: 20, cy: 15 } },
@@ -84,6 +93,14 @@ describe('finishDepthMap', () => {
     const stored = encodeCost(map.cost)
     const marked = encodeCost(Float32Array.of(FILLED_COST))[0]
     expect(stored.every((code) => code !== marked)).toBe(true)
+  })
+
+  it('a map saved from a search nearer than its tie points says where their range ends, for the filter', async () => {
+    for (const tieNear of [9.5, undefined]) {
+      const dm = { ...computedMap(), tieNear }
+      const { map } = await finishDepthMap(dm, ctx(dm), { ...opts(false), store: true })
+      expect(map.stored.meta.tieNear).toBe(tieNear)
+    }
   })
 
   it('a photo kept without its colours takes those of its first-pass map', async () => {

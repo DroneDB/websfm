@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { seedDepthFromSparse, depthMapForImage } from './depthMap.js'
+import { seedDepthFromSparse, depthMapForImage, geomDepthMapForImage } from './depthMap.js'
 
 // A camera at the origin looking down +z (x = R·X + t, R = I, t = 0), 100 × 80 px.
 const cam = {
@@ -83,10 +83,19 @@ describe('the depth search of a survey', () => {
     }
     const ref = { gray: new Uint8Array(100 * 80), width: 100, height: 80, K: cam.K, cam }
     const pos = Float64Array.from(depths.flatMap((z, i) => [i / 10, 0, z]))
-    await depthMapForImage(ref, [], pos, { sceneType, planarPrior: false }, kernel)
-    expect(searched.depthMin).toBeCloseTo(nearest, 6)
-    // The steps of the refinement keep to the range of the tie points alone.
     const own = seedDepthFromSparse(cam, pos, 100, 80)
-    expect(searched.depthSpan ?? searched.depthMax - nearest).toBeCloseTo(own.depthMax - own.depthMin, 6)
+    const photo = { depth: new Float32Array(100 * 80) }
+    for (const pass of [
+      () => depthMapForImage(ref, [], pos, { sceneType, planarPrior: false }, kernel),
+      () => geomDepthMapForImage(ref, [], pos, photo, [], { sceneType }, kernel),
+    ]) {
+      searched = null
+      const map = await pass()
+      expect(searched.depthMin).toBeCloseTo(nearest, 6)
+      // The steps of the refinement keep to the range of the tie points alone.
+      expect(searched.depthSpan ?? searched.depthMax - nearest).toBeCloseTo(own.depthMax - own.depthMin, 6)
+      // The filter learns where that range ends when the search went nearer.
+      expect(map.tieNear ?? nearest).toBeCloseTo(own.depthMin, 6)
+    }
   })
 })

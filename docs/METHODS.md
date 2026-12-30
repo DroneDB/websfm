@@ -2168,10 +2168,15 @@ plus an absolute `minNcc` floor.
   over trees gave a hill of points. A depth that only the exception above keeps now stays only
   where it connects to one that the views asked for keep: within 4 px of a kept depth at most
   2 % off its own, directly or through other such depths. A map whose surer depths are under a
-  quarter of those it keeps is left as it is, since there is little to connect to (a single
-  strip with little overlap; the run says how many), and so is a map that overlaps one other
-  map alone, which asks for one view anyway. A map left as it is still loses, in the cloud,
-  points that its partner's map no longer holds. The rule applies where a map asks for two
+  quarter of those it keeps is spared, since there is little to connect to (a single strip
+  with little overlap, or a map that overlaps one other alone; the run says how many): its
+  two-photo depths stay. Not those nearer than the range of the tie points, where a survey
+  also searches (§7.1): no third photo and no tie point speaks for them, so there a depth has
+  to continue, in the same way, one inside that range or one that more views confirm. On
+  synthetic strips with every second photo that search alone added 104 points per million more
+  than 5 m above the true surface; with this rule there are 224 fewer than without the search,
+  and the raised surface it finds stays. A spared map still loses, in the cloud, points that its
+  partner's map no longer holds. The rule applies where a map asks for two
   views at most: where it asks for three, ground that exactly two other photos see is dropped
   beside the two-photo ground, which would then have nothing to connect to. Depth Maps ▸
   Ground seen by two photos switches both parts: keep all (the exception alone), where joined

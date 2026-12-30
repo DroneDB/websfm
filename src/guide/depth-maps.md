@@ -109,8 +109,9 @@ sparser result; 0 turns the check off, leaving only the Minimum NCC.
 <!-- param: twoPhotoDepths  default: where joined -->
 Where only one other photo sees a point, its agreement is all there is. **Where joined** keeps
 such ground next to ground that more photos confirm, so two photos cannot put a patch of their
-own in the air; a depth map that two photos mostly cover keeps all of its ground. **Keep all**
-also keeps separate surfaces, such as a high roof; **None** asks for Consistent views everywhere.
+own in the air; a depth map that two photos mostly cover keeps all of its ground, and what
+rises above the sparse points only where it joins the rest. **Keep all** also keeps separate
+surfaces, such as a high roof; **None** asks for Consistent views everywhere.
 
 ## Minimum parallax
 <!-- param: minGeomAngleDeg  default: 3° -->

@@ -309,6 +309,7 @@ export function makeDenseOps({ rasterize }) {
         `(store ${formatBytes(proj.store)} + raster ${formatBytes(proj.raster)}` +
         `${proj.gpu ? ` + GPU ${formatBytes(proj.gpu)}` : ''}${proj.filter ? ` + filter masks ${formatBytes(proj.filter)}` : ''}` +
         `${proj.method ? ` + Full method ${formatBytes(proj.method)}` : ''}` +
+        `${proj.crops ? ` + crops of the sources ${formatBytes(proj.crops)}` : ''}` +
         `${proj.tiles ? ` + tiled planes ${formatBytes(proj.tiles)}` : ''}` +
         `${proj.wasm ? ` + planes being copied ${formatBytes(proj.wasm)}` : ''}) ` +
         (wasmPlanes
@@ -363,7 +364,8 @@ export function makeDenseOps({ rasterize }) {
       maxHelpers: onGpu ? Math.max(0, Math.min(DENSE_TUNING.depthHelperWorkers, cores - 2)) : 0,
       helperBytes: depthHelperBytes(Math.max(0, ...images.map((im) => im.width * im.height || 0)), largest),
       // The kernel buffers of one call, as the plan charges them once.
-      secondCallBytes: proj.gpu + 4 * largest * ((settings.planarPrior ? 8 : 0) + (settings.geomPass ? maxSources : 0)),
+      secondCallBytes:
+        proj.gpu + proj.crops + 4 * largest * ((settings.planarPrior ? 8 : 0) + (settings.geomPass ? maxSources : 0)),
       // A map's planes, the copy a helper finishes and the finished one.
       mapBytes: 60 * largest,
       lagBytes: 60 * largest + heldLonger,

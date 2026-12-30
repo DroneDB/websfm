@@ -562,6 +562,9 @@ export function createDepthRun({
         index: sparseIndex,
         settings: { region, sceneType },
       })
+      // How large a tile's crops of the sources are, once for all the plans of the run.
+      let measured = null
+      const reach = () => (measured ??= sourceReach(inputImages, uses, depths, window))
       // What a run of `method` on the GPU (`onGpu`) or the CPU resolves: `resolved`, the
       // settings it hands the worker, `vramTilePx` the tile that the GPU's memory left it (null:
       // its own), `gpu` its plan there, and `report()`, which says what was changed to fit. It
@@ -602,7 +605,7 @@ export function createDepthRun({
               masked: depthRasterMasked(im),
             })),
             uses,
-            reach: () => sourceReach(inputImages, uses, depths),
+            reach,
             backend: onGpu ? 'gpu' : 'wasm',
             texLimit: onGpu ? info.maxTextureDim : null,
             nSources: Math.min(16, viewsMax),

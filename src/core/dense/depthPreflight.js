@@ -33,7 +33,7 @@ export function depthTiling(settings) {
  *     workPixels (each image's), unsavedLimit (the finished maps that may wait unsaved) }
  */
 export function depthPreflight({ images, uses, depths = null, nMaps, settings, onGpu }) {
-  const { maxDim, maxSources, geomConsistency, streamMaps } = depthMapSettings(settings)
+  const { maxDim, maxSources, geomConsistency, streamMaps, window } = depthMapSettings(settings)
   const { tilePx, wasmPlanes } = depthTiling(settings)
   const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
   // With wasm planes the whole run is held to the RAM limit and its buffers to `budget`.
@@ -56,7 +56,7 @@ export function depthPreflight({ images, uses, depths = null, nMaps, settings, o
     grey: images.map((im) => !!im.grey),
     masked: images.map(depthRasterMasked),
     rasterUses: uses,
-    reach: uses && depths && (() => sourceReach(images, uses, depths)),
+    reach: uses && depths && (() => sourceReach(images, uses, depths, window)),
     retainedMaps: streamMaps ? streamedRetainedMaps(unsavedLimit) : nMaps,
     // The in-memory cross-view filter; streamed maps are filtered by a pass of its own.
     filterMaps: geomConsistency && !streamMaps ? nMaps : 0,

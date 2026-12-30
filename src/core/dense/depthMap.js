@@ -26,7 +26,15 @@ import { planarSupport, drawPlanarPrior, packPlanarPrior, packedPlanarPrior } fr
 import { MAX_BUFFER_BYTES } from '../bufferLimit.js'
 import { bigArrayCaps, localArray, localArrays } from '../bigArray.js'
 import { isOct, encodeOctNormals, asFloatNormals, normalAt, normalChannels } from './octNormals.js'
-import { planSourceTiles, sourceCropRect, sourceLayers, cropK, cropPlane, pasteCore } from './depthTiles.js'
+import {
+  planSourceTiles,
+  sourceCropRect,
+  sourceLayers,
+  sourceMargin,
+  cropK,
+  cropPlane,
+  pasteCore,
+} from './depthTiles.js'
 import { depthCallBytes } from '../vramPlan.js'
 
 // ── Stage A helpers ──────────────────────────────────────────────────────────
@@ -323,7 +331,7 @@ function tilingOf(settings, window, depthMin, depthMax) {
   return {
     tilePx,
     overlap,
-    margin: 4 * (window + 1) + 8,
+    margin: sourceMargin(window),
     depthMin,
     depthMax,
     local: settings.wasmPlanes === true,
@@ -1126,8 +1134,8 @@ export const depthWasmPlanesAvailable = () => bigArrayCaps().shared
 // size, a tiled plan with its planes in WebAssembly memory (`wasmPlanes`), outside the
 // pool, is tried within `ramBudget`, its buffers still within `budget`; it is taken when it
 // keeps a larger size. `uses`: each map's rasters, as projectDepthRun takes them (null:
-// every raster held for the whole run), and `reach` how far the sources' crops of a tile reach
-// past it (depthTiles.js sourceReach; null: not at all). Returns { maxDim, tilePx (0 = whole), proj, reduced, wasmPlanes }
+// every raster held for the whole run), and `reach` how large the crops are that a tile takes of
+// its sources (depthTiles.js sourceReach; null: not known, counted as whole photos). Returns { maxDim, tilePx (0 = whole), proj, reduced, wasmPlanes }
 // or null when not even Low's size fits.
 export function planDepthRun({
   quality,

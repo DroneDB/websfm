@@ -242,7 +242,9 @@ describe('planDepthRun', () => {
   })
 
   it('a set size past the buffer share takes wasm planes when they fit, else stays as it was', () => {
-    const opts = { ...base, quality: 'ultra', maxDim: 26000, budget: 12 * GiB, texLimit: 16384 }
+    // Scans side by side along the flight, so that a tile's crops are not the whole scans.
+    const reach = () => ({ stretch: [1, 1], reach: [0.05, 0.05], margin: 24 })
+    const opts = { ...base, quality: 'ultra', maxDim: 26000, budget: 12 * GiB, texLimit: 16384, reach }
     expect(planDepthRun(opts).proj.total).toBeGreaterThan(12 * GiB)
     const p = planDepthRun({ ...opts, ramBudget: 32 * GiB, wasmOk: true })
     expect(p.wasmPlanes).toBe(true)

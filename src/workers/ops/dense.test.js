@@ -141,6 +141,23 @@ describe('computeDepthMaps, a geometric pass after the first one', () => {
   })
 })
 
+// A map says where the range of its tie points ends when it was searched nearer (`tieNear`).
+describe('computeDepthMaps by the type of the project', () => {
+  it.each([
+    ['searches a survey nearer than its tie points', 'aerial', true],
+    ['keeps an object capture to the range of its tie points', 'object', false],
+  ])('%s, in both passes', async (_, sceneType, nearer) => {
+    const typed = { settings: { ...settings, sceneType, streamMaps: true } }
+    const worker = makeDenseOps({ rasterize })
+    const first = await run(worker, typed)
+    const second = await run(worker, { ...typed, geomFrom: savedFiles(first.maps) })
+    for (const { maps } of [first, second]) {
+      expect(maps).toHaveLength(images.length)
+      for (const m of maps) expect(m.stored.meta.tieNear > 0, m.name).toBe(nearer)
+    }
+  })
+})
+
 describe('computeDepthMaps of a run that the page ends early', () => {
   it('starts no further map, and names the ones it left', async () => {
     const ops = makeDenseOps({ rasterize })

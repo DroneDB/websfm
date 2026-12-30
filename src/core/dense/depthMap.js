@@ -6,7 +6,7 @@
 import { computeDepthMap, planeCosts } from '../sfm/reconstruction.js'
 import { DENSE_TUNING } from '../tuning.js'
 import { normalizeRegion } from '../products/region.js'
-import { viewIndex } from './sparseInput.js'
+import { ownSparsePositions, viewIndex } from './sparseInput.js'
 import { regionDepthRange, positionsInRegion } from './regionPhotos.js'
 import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
 import { levelPerturbStarts } from './refineSchedule.js'
@@ -26,7 +26,15 @@ import { planarSupport, drawPlanarPrior, packPlanarPrior, packedPlanarPrior } fr
 import { MAX_BUFFER_BYTES } from '../bufferLimit.js'
 import { bigArrayCaps, localArray, localArrays } from '../bigArray.js'
 import { isOct, encodeOctNormals, asFloatNormals, normalAt, normalChannels } from './octNormals.js'
-import { planSourceTiles, sourceCropRect, sourceLayers, cropK, cropPlane, pasteCore } from './depthTiles.js'
+import {
+  planSourceTiles,
+  sourceCropRect,
+  sourceLayers,
+  sourceMargin,
+  cropK,
+  cropPlane,
+  pasteCore,
+} from './depthTiles.js'
 import { depthCallBytes } from '../vramPlan.js'
 
 // ── Stage A helpers ──────────────────────────────────────────────────────────
@@ -112,6 +120,15 @@ export function depthRunViews({ images, sparse, order = null, maxSources, minAng
 // 5–95th percentile of the seeds.
 export function seedDepthFromSparse(refCam, pos, width, height) {
   const seed = new Float32Array(width * height) // 0 ⇒ no seed
+  const range = depthRangeInView(refCam, pos, width, height, (at, depth) => {
+    if (!(seed[at] > 0) || depth < seed[at]) seed[at] = depth
+  })
+  return { seedDepth: seed, ...range }
+}
+
+// That range alone, and `seeded`, the number of points it is of (absent where there is none);
+// `visit(pixel, depth)` sees each.
+function depthRangeInView(refCam, pos, width, height, visit = null) {
   const depths = []
   for (let i = 0; i < pos.length; i += 3) {
     const p = project(refCam, pos[i], pos[i + 1], pos[i + 2])
@@ -119,17 +136,18 @@ export function seedDepthFromSparse(refCam, pos, width, height) {
     const u = Math.round(p.u),
       v = Math.round(p.v)
     if (u < 0 || v < 0 || u >= width || v >= height) continue
-    const at = v * width + u
-    if (!(seed[at] > 0) || p.depth < seed[at]) seed[at] = p.depth
+    visit?.(v * width + u, p.depth)
     depths.push(p.depth)
   }
+  const seeded = depths.length
   const range = depthRangeOf(depths)
-  return { seedDepth: seed, ...range, ...(range.depthMax > 0 && { seeded: depths.length }) }
+  return { ...range, ...(range.depthMax > 0 && { seeded }) }
 }
 
 /** The depth range of a photo from the `depths` of the points it sees (sorted here): a padded
  *  5–95th percentile, 0 to 0 where fewer than two give none. → { depthMin, depthMax,
- *  core: the two percentiles without the padding (absent where there is no range) } */
+ *  core: the two percentiles without the padding, mid: the median (both absent where there
+ *  is no range) } */
 export function depthRangeOf(depths) {
   if (depths.length < 2) return { depthMin: 0, depthMax: 0 }
   depths.sort((a, b) => a - b)
@@ -137,28 +155,57 @@ export function depthRangeOf(depths) {
   const lo = at(0.05),
     hi = at(0.95)
   const pad = (hi - lo) * 0.25 || hi * 0.1
-  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad, core: [lo, hi] }
+  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad, core: [lo, hi], mid: at(0.5) }
 }
 
 // The depth search of one reference and the number of sparse points it came from: the range
-// of the points the photo sees (seedDepthFromSparse); with a Region, widened where the
+// of the points the photo sees (depthRangeInView); with a Region, widened where the
 // points inside it pass that range and cut to the depths at which the view holds it
-// (regionPhotos.js regionDepthRange).
-function depthSearch(cam, pos, ref, regionSetting) {
-  const { depthMin, depthMax, seeded } = seedDepthFromSparse(cam, pos, ref.width, ref.height)
+// (regionPhotos.js regionDepthRange). Tie points seldom lie on tree crowns, masts or wires,
+// so their range ends behind them, and the matcher gives their pixels a depth on the
+// ground: a survey from above also searches nearer, down to depthNearShare of the median
+// depth, or depthNearShareOfTop of the 5th percentile, the top of a hill. Where the search
+// is wider, `tieNear` is the near end of the range without that, and `depthSpan` its width;
+// the surface is expected there, so the refinement steps by it.
+function depthSearch(cam, pos, ref, { region: regionSetting, sceneType }) {
+  const found = depthRangeInView(cam, pos, ref.width, ref.height)
+  const { depthMax, seeded } = found
   const region = normalizeRegion(regionSetting)
-  if (!region || !(depthMax > depthMin)) return { depthMin, depthMax, seeded }
-  const inside = seedDepthFromSparse(cam, positionsInRegion(pos, region), ref.width, ref.height)
-  const [near, far] = regionDepthRange(
-    region,
-    cam,
-    ref.K,
-    ref.width,
-    ref.height,
-    [depthMin, depthMax],
-    inside.core ? inside : null,
+  const inside =
+    region && depthMax > found.depthMin
+      ? depthRangeInView(cam, positionsInRegion(pos, region), ref.width, ref.height)
+      : null
+  const searched = (depthMin) =>
+    inside
+      ? regionDepthRange(region, cam, ref.K, ref.width, ref.height, [depthMin, depthMax], inside.core ? inside : null)
+      : [depthMin, depthMax]
+  const own = searched(found.depthMin)
+  if (!(depthMax > 0) || sceneType === 'object') return { depthMin: own[0], depthMax: own[1], seeded }
+  const { depthNearShare, depthNearShareOfTop } = DENSE_TUNING
+  const [near, far] = searched(
+    Math.min(found.depthMin, depthNearShare * found.mid, depthNearShareOfTop * found.core[0]),
   )
-  return { depthMin: near, depthMax: far, seeded }
+  return {
+    depthMin: near,
+    depthMax: far,
+    seeded,
+    ...(near < own[0] && { tieNear: own[0], depthSpan: own[1] - own[0] }),
+  }
+}
+
+/** The depths a run searches for each of its `images`, for the memory plan: index → {
+ *  depthMin, depthMax }, taken once an image. `index`: the points each sees (sparseInput.js
+ *  viewIndex). */
+export function searchedDepths({ images, sparse, index, settings }) {
+  const known = new Map()
+  return (i) => {
+    if (!known.has(i)) {
+      const { uuid, R, t, K, width, height } = images[i]
+      const pos = ownSparsePositions(sparse.pos, index.get(uuid))
+      known.set(i, depthSearch({ R, t, K }, pos, { width, height, K }, settings))
+    }
+    return known.get(i)
+  }
 }
 
 // ── Coarse-to-fine pyramid helpers (Step 2 — fixes freckle) ──────────────────
@@ -284,7 +331,7 @@ function tilingOf(settings, window, depthMin, depthMax) {
   return {
     tilePx,
     overlap,
-    margin: 4 * (window + 1) + 8,
+    margin: sourceMargin(window),
     depthMin,
     depthMax,
     local: settings.wasmPlanes === true,
@@ -457,9 +504,9 @@ export async function depthMapForImage(
   const refCamScaled = { R: ref.cam.R, t: ref.cam.t, K: ref.K }
   // Depth range is view-space (resolution-invariant): derive it once from the
   // working-res projection (most sparse points visible → tightest percentiles).
-  const { seeded, ...cut } = depthSearch(refCamScaled, pos, ref, settings.region)
+  const { seeded, ...cut } = depthSearch(refCamScaled, pos, ref, settings)
   // A crop of a photo takes the photo's own range (workers/ops/depthMeasure.js).
-  const { depthMin, depthMax } = settings.depthRange ?? cut
+  const { depthMin, depthMax, depthSpan, tieNear } = settings.depthRange ?? cut
   if (!(depthMax > depthMin)) return null // no sparse support → can't bound depth
   const tiling = tilingOf(settings, window, depthMin, depthMax)
 
@@ -542,6 +589,7 @@ export async function depthMapForImage(
       {
         depthMin,
         depthMax,
+        depthSpan,
         seedDepth,
         window,
         iterations: levelIters,
@@ -569,7 +617,8 @@ export async function depthMapForImage(
   // ACMP (Xu & Tao 2020): the credible pixels of the finished map, triangulated in the image,
   // give every pixel inside a triangle a planar prior (planarPrior.js), and PatchMatch runs
   // again at the working resolution from this map with that prior in its cost (mvs.rs
-  // prior_cost). The paper's α 0.18, γ 0.5, σ_d = range / 64, σ_n = 5°.
+  // prior_cost). The paper's α 0.18, γ 0.5, σ_d = range / 64 (the tie points' own range
+  // where a survey searches nearer: what a plane may miss does not grow with it), σ_n = 5°.
   if (boolOpt(settings.planarPrior, DENSE_TUNING.planarPrior)) {
     const L = levels[levels.length - 1]
     const ppOpts = {
@@ -588,11 +637,12 @@ export async function depthMapForImage(
     const kopts = {
       depthMin,
       depthMax,
+      depthSpan,
       seedDepth: dm.depth,
       seedNormals: dm.normals ?? null,
       priorAlpha: DENSE_TUNING.priorAlpha,
       priorGamma: DENSE_TUNING.priorGamma,
-      priorSigD: (depthMax - depthMin) / 64,
+      priorSigD: (depthSpan ?? depthMax - depthMin) / 64,
       priorSigN: (DENSE_TUNING.priorSigNDeg * Math.PI) / 180,
       window,
       iterations: numOpt(settings.priorIterations, DENSE_TUNING.priorIterations, DENSE_KNOB_RANGES.priorIterations),
@@ -685,7 +735,7 @@ export async function depthMapForImage(
   }
 
   // Carry the seeding diagnostics through so the caller can log them.
-  return { ...result, depthMin, depthMax, seeded, ...(gpuCheck ? { gpuCheck } : {}) }
+  return { ...result, depthMin, depthMax, tieNear, seeded, ...(gpuCheck ? { gpuCheck } : {}) }
 }
 
 /**
@@ -722,11 +772,11 @@ export async function geomDepthMapForImage(
 ) {
   const window = numOpt(settings.window, DEPTHMAP_DEFAULTS.window, { int: true, min: 1 })
   const bestK = numOpt(settings.bestK, 3, { int: true, min: 1 })
-  const { depthMin, depthMax, seeded } = depthSearch(
+  const { seeded, depthMin, depthMax, depthSpan, tieNear } = depthSearch(
     { R: ref.cam.R, t: ref.cam.t, K: ref.K },
     pos,
     ref,
-    settings.region,
+    settings,
   )
   if (!(depthMax > depthMin)) return null
   const srcs = sources.map((s) => {
@@ -745,6 +795,7 @@ export async function geomDepthMapForImage(
     {
       depthMin,
       depthMax,
+      depthSpan,
       seedDepth: photo.depth,
       seedNormals: photo.normals ?? null,
       srcDepth,
@@ -767,7 +818,7 @@ export async function geomDepthMapForImage(
   )
   if (!dm) return null
   const { tiles: _tiles, first: _first, ...result } = dm
-  return { ...result, depthMin, depthMax, seeded }
+  return { ...result, depthMin, depthMax, tieNear, seeded }
 }
 
 // Post-process one depth plane to suppress the noise the per-image photometric
@@ -979,12 +1030,14 @@ export function fitDepthQuality({
   tileOverlap = 0,
   wasmPlanes = false,
   uses = null,
+  reach = null,
 }) {
   const nativeLong = sizes.reduce((m, s) => Math.max(m, s.width || 0, s.height || 0), 0)
   const project = (maxDim) =>
     projectDepthRun({
       sizes,
       uses,
+      reach,
       maxDim,
       backend,
       nSources,
@@ -1029,6 +1082,7 @@ export function fitDepthQuality({
 function projectDepthRun({
   sizes,
   uses = null,
+  reach = null,
   maxDim,
   backend,
   nSources,
@@ -1049,6 +1103,7 @@ function projectDepthRun({
     grey: sizes.map((s) => !!s.grey),
     masked: sizes.map((s) => !!s.masked),
     rasterUses: uses,
+    reach,
     retainedMaps: streamMaps ? streamedRetainedMaps(depthMapsUnsavedFor(15 * Math.max(0, ...pixels))) : sizes.length,
     filterMaps: geomConsistency && !streamMaps ? sizes.length : 0,
     planarPrior: full,
@@ -1079,13 +1134,15 @@ export const depthWasmPlanesAvailable = () => bigArrayCaps().shared
 // size, a tiled plan with its planes in WebAssembly memory (`wasmPlanes`), outside the
 // pool, is tried within `ramBudget`, its buffers still within `budget`; it is taken when it
 // keeps a larger size. `uses`: each map's rasters, as projectDepthRun takes them (null:
-// every raster held for the whole run). Returns { maxDim, tilePx (0 = whole), proj, reduced, wasmPlanes }
+// every raster held for the whole run), and `reach` how large the crops are that a tile takes of
+// its sources (depthTiles.js sourceReach; null: not known, counted as whole photos). Returns { maxDim, tilePx (0 = whole), proj, reduced, wasmPlanes }
 // or null when not even Low's size fits.
 export function planDepthRun({
   quality,
   maxDim = null,
   sizes,
   uses = null,
+  reach = null,
   budget,
   ramBudget = 0,
   wasmOk = false,
@@ -1099,7 +1156,7 @@ export function planDepthRun({
   tileOverlap = DENSE_TUNING.depthTileOverlap,
 }) {
   const nativeLong = sizes.reduce((m, s) => Math.max(m, s.width || 0, s.height || 0), 0)
-  const base = { sizes, uses, backend, nSources, streamMaps, geomConsistency, full }
+  const base = { sizes, uses, reach, backend, nSources, streamMaps, geomConsistency, full }
   const tiling = { tilePx, tileOverlap }
   const overTex = (d) => backend === 'gpu' && texLimit > 0 && Math.min(d, nativeLong) > texLimit
   const canWasm = wasmOk && streamMaps && tilePx > 0 && ramBudget > budget

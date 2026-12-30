@@ -7,6 +7,9 @@ order: 50
 ---
 Depth maps are the first stage of dense reconstruction: [PatchMatch](help:patchmatch)
 estimates a depth for each pixel of each registered image from its neighbouring views.
+Each photo is searched over the depths of the sparse points it sees. An aerial project
+also searches nearer, so that trees and masts, which carry few sparse points, are found:
+up to about 40 % of the flying height over level ground, a quarter on the top of a hill.
 They are saved, because they are expensive and the orthophoto reuses them. A
 [disabled](guide:getting-started) image gets no depth map.
 
@@ -106,8 +109,9 @@ sparser result; 0 turns the check off, leaving only the Minimum NCC.
 <!-- param: twoPhotoDepths  default: where joined -->
 Where only one other photo sees a point, its agreement is all there is. **Where joined** keeps
 such ground next to ground that more photos confirm, so two photos cannot put a patch of their
-own in the air; a depth map that two photos mostly cover keeps all of its ground. **Keep all**
-also keeps separate surfaces, such as a high roof; **None** asks for Consistent views everywhere.
+own in the air; a depth map that two photos mostly cover keeps all of its ground, and what
+rises above the sparse points only where it joins the rest. **Keep all** also keeps separate
+surfaces, such as a high roof; **None** asks for Consistent views everywhere.
 
 ## Minimum parallax
 <!-- param: minGeomAngleDeg  default: 3° -->

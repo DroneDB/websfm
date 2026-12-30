@@ -275,7 +275,7 @@ export function createPlaneCache({ bytes, load, sizeOf }) {
  * shared, and every map is judged against UNFILTERED planes (each is read as stored;
  * nothing is written until every map has been judged).
  *
- * metas[i]: { uuid, name, width, height, K, R, t } — cameras only.
+ * metas[i]: { uuid, name, width, height, K, R, t, tieNear? } — no planes.
  * io.loadReference(i) → { depth, cost } (unfiltered); io.loadDepth(i) → depth plane.
  * Candidate depth planes are cached in a byte-bounded LRU (`cacheBytes`): before each
  * read, planes the current reference does not need are evicted until the incoming one
@@ -527,15 +527,21 @@ const TWO_PHOTOS = 2
 // exactly two other photos see is dropped beside the two-photo ground, which would then have
 // nothing left to connect to.
 const connectionFor = (cfg, minConsistent) => (minConsistent <= 2 ? cfg.connect : null)
+// One agreeing view is short of the two that the run asks for, also in a map that overlaps only
+// one other and so asks for no more (requiredConsistentViews).
+const twoPhotosAlone = (cfg, agree) => agree < Math.min(2, cfg.minConsistent)
 
 // Of the pixels of a map marked TWO_PHOTOS, those that do not connect to a pixel kept by the
 // views the map asks for are dropped (mask 1), the others kept (mask 0). Connected: within
 // `reach` px of a kept pixel whose depth is within `step` of its own, directly or through other
-// such pixels. A map whose surer pixels are less than `minConfirmed` of those it keeps is left
-// as it is: two photos alone cover most of it, and there is little to connect to.
-// → { dropped (pixels), spared (1 where the map was left as it is, else 0) }. The result does
-// not depend on the order the pixels are walked in.
-function keepConnected({ width: w, height: h, depth }, mask, { reach, step, minConfirmed }) {
+// such pixels. A map whose surer pixels are less than `minConfirmed` of those it keeps is
+// spared: two photos alone cover most of it, and there is little to connect to. There all of
+// them count as surer ground but those nearer than `tieNear`, the near end of the tie points'
+// range where the search went nearer: no tie point speaks for a surface there and no third
+// photo tells it from a chance match, so it has to continue what lies inside the range.
+// → { dropped (pixels), spared (1 or 0) }. The result does not depend on the order the pixels
+// are walked in.
+function keepConnected({ width: w, height: h, depth, tieNear = 0 }, mask, { reach, step, minConfirmed }) {
   let weak = 0,
     confirmed = 0
   for (let i = 0; i < mask.length; i++) {
@@ -543,8 +549,15 @@ function keepConnected({ width: w, height: h, depth }, mask, { reach, step, minC
     else if (!mask[i] && depth[i] > 0) confirmed++
   }
   if (!weak) return { dropped: 0, spared: 0 }
-  const spare = confirmed < minConfirmed * (confirmed + weak)
-  if (!spare) {
+  const spared = confirmed < minConfirmed * (confirmed + weak)
+  if (spared)
+    for (let i = 0; i < mask.length; i++)
+      if (mask[i] === TWO_PHOTOS && depth[i] >= tieNear) {
+        mask[i] = 0
+        weak--
+      }
+  let dropped = 0
+  if (weak) {
     const [queue] = localArrays([[Int32Array, weak]])
     let tail = 0
     // Calls `found(j)` for the pixels within reach of i, until it answers true.
@@ -564,14 +577,13 @@ function keepConnected({ width: w, height: h, depth }, mask, { reach, step, minC
     for (let i = 0; i < mask.length; i++)
       if (mask[i] === TWO_PHOTOS) around(i, (j) => !mask[j] && depth[j] > 0 && join(i, j))
     for (let head = 0; head < tail; head++) around(queue[head], (j) => (join(j, queue[head]), false))
+    for (let i = 0; i < mask.length; i++)
+      if (mask[i] === TWO_PHOTOS) {
+        mask[i] = 1
+        dropped++
+      }
   }
-  let dropped = 0
-  for (let i = 0; i < mask.length; i++)
-    if (mask[i] === TWO_PHOTOS) {
-      mask[i] = spare ? 0 : 1
-      if (!spare) dropped++
-    }
-  return { dropped, spared: spare ? 1 : 0 }
+  return { dropped, spared: spared ? 1 : 0 }
 }
 
 // The connection rule over one judged map: applied to its mask and counted into `totals`.
@@ -754,7 +766,7 @@ function judgeByView(mi, ref, cand, plan, cfg, minConsistent, witness = null) {
           seenThrough++
           continue
         }
-        if (connect && agree[idx] < minConsistent) mask[idx] = TWO_PHOTOS
+        if (connect && twoPhotosAlone(cfg, agree[idx])) mask[idx] = TWO_PHOTOS
         totals.kept++
       }
       const unconnected = connectMap(ref, mask, connect, totals)
@@ -978,7 +990,7 @@ function judgeReference(
         mapFreeSpace++
         continue
       }
-      if (connect && agree < minConsistent) mask[idx] = TWO_PHOTOS
+      if (connect && twoPhotosAlone(cfg, agree)) mask[idx] = TWO_PHOTOS
       totals.kept++
     }
   }
@@ -1082,7 +1094,7 @@ export function logFilterTotals(onLog, t, nMaps, cfg) {
   if (t.spared > 0) {
     onLog(
       `Depth filter: ${t.spared} of ${pluralize(nMaps, 'map')} ${t.spared === 1 ? 'keeps' : 'keep'} every depth two photos ` +
-        'agree on, as two photos alone cover most of its ground',
+        'agree on, but what stands alone above the tie points, as two photos alone cover most of its ground',
       'info',
       'Dense',
     )

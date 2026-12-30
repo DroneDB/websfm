@@ -30,6 +30,7 @@ export {
   selectSourceViews,
   depthRunViews,
   depthRasterMasked,
+  searchedDepths,
   seedDepthFromSparse,
   depthMapForImage,
   geomDepthMapForImage,

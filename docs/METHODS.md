@@ -1928,6 +1928,18 @@ PatchMatch with slanted-plane hypotheses, red–black checkerboard propagation a
 random refinement. The cost is photo-consistency of the **plane-induced homography** warp
 into the source views. Optional `filterDepthMap` (median and speckle cleanup).
 
+- **Depth range** (`depthMap.js` `depthSearch`): the 5th to 95th percentile of the depths of
+  the sparse points the photo sees, widened by a quarter of their spread. Crowns and masts
+  carry few of those points, so such a range can end behind them, and the matcher then
+  gives their pixels a depth on the ground: whole free-standing trees were missing. A
+  survey from above (every scene type but an object capture) therefore also searches
+  nearer, down to `DENSE_TUNING.depthNearShare` (0.6) of the median depth: over level
+  ground that reaches things up to 40 % of the flying height. On relief the median lies
+  below a hill's top, so the limit is also at most `depthNearShareOfTop` (0.75) of the 5th
+  percentile: a thing on the highest ground is reached up to a quarter of the height of
+  the photo above that ground, and one on lower ground up to more. What is higher than
+  that is still missed. An object capture keeps the range of its points. A Region cuts the
+  range to what it holds (§8.6).
 - **Sources and sweeps**: up to 10 neighbours per reference and 5 sweeps at the finest level
   (one more per coarser level); both score better than 6 and 3 on every close-range scene.
   An 11×11 window scores lower than 7×7, and averaging more of the best sources changed
@@ -1952,9 +1964,14 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   loses a bright low-contrast patch's variance to cancellation.
 - **Refinement schedule** (`core/dense/refineSchedule.js`): each sweep proposes a random
   normal, a depth step and a joint step at scale `s = s₀·0.5^it`; the depth step is
-  `±0.5·s·min(d, d_max − d_min)`, relative to the pixel's **own** depth `d` as COLMAP's
+  `±0.5·s·min(d, span)`, relative to the pixel's **own** depth `d` as COLMAP's
   `PerturbDepth` (a range-sized step is useless to near pixels in a deep oblique scene),
-  bounded by the range so shallow scenes keep fine steps. A coarse-to-fine pyramid
+  bounded by the span so shallow scenes keep fine steps. The span is the range of the tie
+  points, `d_max − d_min` unless a survey also searches nearer than they lie; so is the
+  range that the planar prior's σ_d is a share of. The nearer part is reached by the random
+  depths. ACMH draws its first planes and one depth a sweep from the whole search. Best-K
+  draws first planes only: inside the tie points' range, so that the ground gets as many
+  starts as before, with one nearer depth tried beside each. A coarse-to-fine pyramid
   **continues** the decay: each finer level starts at `s₀ = 2×` the scale the coarser one
   ended on (headroom for the upsampled seed's one-coarse-pixel error).
 - **Threads** (CPU): rows run on the threaded build's pool (`DENSE_TUNING.cpuDepthThreads`,
@@ -2151,10 +2168,15 @@ plus an absolute `minNcc` floor.
   over trees gave a hill of points. A depth that only the exception above keeps now stays only
   where it connects to one that the views asked for keep: within 4 px of a kept depth at most
   2 % off its own, directly or through other such depths. A map whose surer depths are under a
-  quarter of those it keeps is left as it is, since there is little to connect to (a single
-  strip with little overlap; the run says how many), and so is a map that overlaps one other
-  map alone, which asks for one view anyway. A map left as it is still loses, in the cloud,
-  points that its partner's map no longer holds. The rule applies where a map asks for two
+  quarter of those it keeps is spared, since there is little to connect to (a single strip
+  with little overlap, or a map that overlaps one other alone; the run says how many): its
+  two-photo depths stay. Not those nearer than the range of the tie points, where a survey
+  also searches (§7.1): no third photo and no tie point speaks for them, so there a depth has
+  to continue, in the same way, one inside that range or one that more views confirm. On
+  synthetic strips with every second photo that search alone added 104 points per million more
+  than 5 m above the true surface; with this rule there are 224 fewer than without the search,
+  and the raised surface it finds stays. A spared map still loses, in the cloud, points that its
+  partner's map no longer holds. The rule applies where a map asks for two
   views at most: where it asks for three, ground that exactly two other photos see is dropped
   beside the two-photo ground, which would then have nothing to connect to. Depth Maps ▸
   Ground seen by two photos switches both parts: keep all (the exception alone), where joined
@@ -2370,7 +2392,7 @@ synthetic scenes (`tests/bench/patchmatchCases.js`; WGSL on SwiftShader nightly)
 `core/dense/depthReuse.js`. A saved map is kept when the index's sparse stamp still matches
 the model (Add to the model ▸ Fixed keeps it), the run's shape hashes to `mapsKey`
 (`depthRunShape`: the settings that shape a map, Auto resolved, the working resolution, the
-scene type, the region), and the map's camera (pose, K, lens, film transform, mask) hashes
+scene type and a survey's two near shares, the region), and the map's camera (pose, K, lens, film transform, mask) hashes
 to its `cameraKeys` entry, and so does the camera of every source view it was matched
 against (its `sources`; a map saved without them is kept only when no camera changed at
 all). The index is cut to the kept maps first, so a stopped run never names an overwritten

@@ -5,6 +5,7 @@
 
 import { DENSE_TUNING } from '../tuning.js'
 import { depthMapSettings, depthRasterMasked } from './depthMap.js'
+import { sourceReach } from './depthTiles.js'
 import { depthMapSize, widenedCanvas } from './depthVramMap.js'
 import {
   DEFAULT_BUDGET_BYTES,
@@ -25,13 +26,14 @@ export function depthTiling(settings) {
 /**
  * One pass: `nMaps` maps of the run's `images`, with `settings` as the worker gets them,
  * `uses` the rasters each map reads, in run order (depthOrder.js; null: all of them, held
- * throughout), `onGpu` the processor.
+ * throughout), `depths` the range each map is searched over (depthMap.js searchedDepths; null:
+ * not known), `onGpu` the processor.
  * → { proj (memBudget.js projectDensePeakBytes), bytes (of it beside the GPU's, which the
  *     ledger counts apart), budget (what may be in buffers), ramBudget (all it may hold), over, need and available (of the limit it passes, else of the whole),
  *     workPixels (each image's), unsavedLimit (the finished maps that may wait unsaved) }
  */
-export function depthPreflight({ images, uses, nMaps, settings, onGpu }) {
-  const { maxDim, maxSources, geomConsistency, streamMaps } = depthMapSettings(settings)
+export function depthPreflight({ images, uses, depths = null, nMaps, settings, onGpu }) {
+  const { maxDim, maxSources, geomConsistency, streamMaps, window } = depthMapSettings(settings)
   const { tilePx, wasmPlanes } = depthTiling(settings)
   const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
   // With wasm planes the whole run is held to the RAM limit and its buffers to `budget`.
@@ -54,6 +56,7 @@ export function depthPreflight({ images, uses, nMaps, settings, onGpu }) {
     grey: images.map((im) => !!im.grey),
     masked: images.map(depthRasterMasked),
     rasterUses: uses,
+    reach: uses && depths && (() => sourceReach(images, uses, depths, window)),
     retainedMaps: streamMaps ? streamedRetainedMaps(unsavedLimit) : nMaps,
     // The in-memory cross-view filter; streamed maps are filtered by a pass of its own.
     filterMaps: geomConsistency && !streamMaps ? nMaps : 0,

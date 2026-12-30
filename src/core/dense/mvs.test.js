@@ -1091,6 +1091,27 @@ describe('filterDepthMapsGeometric (cross-view consistency)', () => {
       for (let i = 2; i < cloud.length; i += 6) expect(Math.abs(cloud[i] - 0.9)).toBeGreaterThan(0.02)
     })
 
+    // Of a map that two photos mostly cover, what lies nearer than the tie points (`tieNear`,
+    // where the search went there) has to continue something surer.
+    it.each([
+      ['its patch inside their range', 0.85, 0.9, 3],
+      ['no patch nearer than their range', 0.95, 0, 3],
+      ['the ground beside what three photos see, were all of it nearer', 1.01, 0, 3],
+      ['the same where it overlaps one other photo alone', 0.95, 0, 2],
+    ])('keeps, of a map in the search nearer than the tie points, %s', (_, tieNear, patch, views) => {
+      const maps = [0, -0.1, -0.2, -0.3].slice(0, views).map((x, i) => mkPlane('abcd'[i], x))
+      if (views > 2) for (let v = 0; v < H; v++) for (let u = 22; u < W; u++) maps[0].depth[at(u, v)] = 0
+      for (let v = 10; v < 20; v++)
+        for (let u = 13; u < 18; u++) {
+          maps[0].depth[at(u, v)] = 0.9
+          maps[1].depth[at(u - 11, v)] = 0.9
+        }
+      maps[0].tieNear = tieNear
+      filterDepthMapsGeometric(maps, { minConsistent: 2, cull: false }, () => {})
+      expect(maps[0].depth[at(15, 14)]).toBeCloseTo(patch)
+      expect(maps[0].depth[at(12, 25)]).toBe(1)
+    })
+
     it('keeps two-photo ground in a map that two photos mostly cover', () => {
       const maps = row()
       // c looks further on: three photos see the last column of a alone.
@@ -1202,7 +1223,7 @@ describe('filterDepthMapsGeometric (cross-view consistency)', () => {
           if (rnd() < 0.05) cost[k] = 0.95
         }
       }
-      return { uuid: `${cx},${cy}`, width: S, height: S, K, R, t, depth, cost }
+      return { uuid: `${cx},${cy}`, width: S, height: S, K, R, t, tieNear: 9.7, depth, cost }
     }
     const build = () => {
       seed = 7

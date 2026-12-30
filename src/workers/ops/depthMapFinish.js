@@ -174,6 +174,9 @@ export async function finishDepthMap(
     // The views it was matched against: a map stays valid only while they are as they were
     // (core/dense/depthReuse.js).
     sources: [...srcUuids],
+    // Where the search went nearer than the tie points: the near end of their range, for the
+    // cross-view filter (core/dense/geomFilter.js keepConnected).
+    ...(dm.tieNear > 0 && { tieNear: dm.tieNear }),
     // Per-pixel converged plane normals (camera-frame, unit, nz<0). Kept
     // alongside depth for fusion → Poisson meshing. Holes are defined by
     // depth<=0 everywhere downstream, so stale normals under a zeroed depth are

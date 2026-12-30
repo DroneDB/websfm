@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { createRasterCache, createKeptRasters, prepareRaster } from './depthRasters.js'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { createRasterCache, createKeptRasters, depthToPng, prepareRaster } from './depthRasters.js'
 import { rgbaToGray } from '../../core/sfm/geometry.js'
 import { projectDensePeakBytes, keptPhotoBytes } from '../../core/dense/memBudget.js'
 
@@ -144,5 +144,48 @@ describe('photos given as Files', () => {
     const meta = { K, dist: null, selfCal: null, fid: null, rs: null, refraction: null, photo: { width: W, height: H } }
     expect(kept.get({ ...again(0), meta, mask: null }).gray).toBe(first.gray)
     expect(kept.get({ ...again(1), meta, mask: null }).gray).toBe(second.gray)
+  })
+})
+
+describe('depthToPng', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('gives the ground its colours beside a few depths far off it, and leaves holes clear', async () => {
+    let shown
+    vi.stubGlobal(
+      'ImageData',
+      class {
+        constructor(w, h) {
+          this.data = new Uint8ClampedArray(4 * w * h)
+        }
+      },
+    )
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        getContext() {
+          return { putImageData: (img) => (shown = img.data) }
+        }
+        convertToBlob() {
+          return Promise.resolve(new Blob([]))
+        }
+      },
+    )
+    // Ground from 100 to 102 away, left to right; a patch at 60 and one at 300 in the first
+    // row, and a hole.
+    const depth = new Float32Array(W * H).map((_, i) => 100 + (2 * (i % W)) / (W - 1))
+    depth.fill(60, 0, 4)
+    depth.fill(300, 4, 8)
+    depth[8] = 0
+    await depthToPng(depth, W, H)
+    const at = (u, v) => [...shown.subarray(4 * (v * W + u), 4 * (v * W + u) + 4)]
+    const [near, middle, far] = [0, W / 2, W - 1].map((u) => at(u, H - 1))
+    expect(near[0]).toBeGreaterThan(near[2] + 100)
+    expect(middle[1]).toBeGreaterThan(200)
+    expect(far[2]).toBeGreaterThan(far[0] + 100)
+    // What lies past the ends has their colour.
+    expect(at(0, 0)[0]).toBeGreaterThan(at(0, 0)[2] + 100)
+    expect(at(4, 0)[2]).toBeGreaterThan(at(4, 0)[0] + 100)
+    expect(at(8, 0)[3]).toBe(0)
   })
 })

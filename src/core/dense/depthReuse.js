@@ -12,6 +12,7 @@
 // all. The kept maps are filtered again with the new ones.
 import { journalKey } from '../runJournal.js'
 import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
+import { DENSE_TUNING } from '../tuning.js'
 import { BUDGET_KEYS } from '../memLedger.js'
 import { qualityToMaxDim } from './depthMap.js'
 import { isDepthIndexStale } from './depthMapCodec.js'
@@ -20,6 +21,18 @@ import { regionDepthShape } from '../products/region.js'
 // Settings that only say where and how fast the maps are computed, not what they are, and
 // `flatFill`: the fill is made after the maps and can be made or taken out again alone.
 const MACHINE = new Set([...BUDGET_KEYS, 'useGpu', 'keepMaps', 'flatFill', '_journalMs', '_holdAt'])
+
+// What the depth search of a run follows besides its settings (depthMap.js depthSearch), for
+// the keys that tell whether its maps are of the same search: the scene type, and for a
+// survey how much nearer than its tie points it looks. Maps saved before it did lack that,
+// and are computed again.
+export const depthSearchShape = (sceneType) => ({
+  sceneType,
+  ...(sceneType !== 'object' && {
+    depthNearShare: DENSE_TUNING.depthNearShare,
+    depthNearShareOfTop: DENSE_TUNING.depthNearShareOfTop,
+  }),
+})
 
 // What a run with the dialog's settings `s` computes, as the store resolves it
 // (stores/reconstruction/depthRun.js): `method`, the one it runs ('full' or 'fast';
@@ -39,7 +52,7 @@ export function depthRunShape(
     planarPrior: s?.planarPrior ?? method === 'full',
     geomPass: s?.geomPass ?? method === 'full',
     maxDim: maxDim ?? (s?.maxDim > 0 ? s.maxDim : qualityToMaxDim(s?.quality, nativeLong)),
-    sceneType,
+    ...depthSearchShape(sceneType),
     ...(vramTilePx > 0 && { tilePx: vramTilePx }),
     region: region ? regionDepthShape(region) : null,
   }

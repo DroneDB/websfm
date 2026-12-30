@@ -45,7 +45,10 @@ struct Params {
   // ACMP planar prior (mvs.rs prior_cost): α, γ, 1/(2σ_d²), 1/(2σ_n²).
   priorAlpha : f32, priorGamma : f32, priorIsd : f32, priorIsn : f32,
   // The geometric pass (mvs.rs Geom): weight 0 = off, cap in px.
-  geomW : f32, geomMax : f32, _r0 : u32, _r1 : u32,
+  geomW : f32, geomMax : f32,
+  // The width of the far part of the range, where the surface is expected (mvs.rs
+  // `depth_span`); the whole range unless a survey also searches nearer.
+  depthSpan : f32, _r1 : u32,
 };
 
 struct Src {
@@ -462,7 +465,7 @@ fn acmhSweep(u : u32, v : u32, i : u32) {
   // current ones into 6 hypotheses, scored with the same weights.
   var rng = seedRng(i, ctrl.iter + 1u, ctrl.parity + 1u, params.seed);
   let shrink = ctrl.scale;
-  let dspan = min(bestD, params.depthMax - params.depthMin) * DEPTH_PERTURB_REL * shrink;
+  let dspan = min(bestD, params.depthSpan) * DEPTH_PERTURB_REL * shrink;
   let dRand = params.depthMin + randf(&rng) * (params.depthMax - params.depthMin);
   let ray = rayAt(u, v);
   let nRand = randNormal(&rng, ray);
@@ -498,8 +501,13 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   if (ctrl.mode == 0u) {
     var rng = seedRng(i, 0u, 0u, params.seed);
     let seeded = select(0.0, seedDepth[i], params.hasSeed == 1u);
+    // Over a widened range best-K starts in the far part and tries a depth before it beside
+    // that (mvs.rs).
+    let split = params.depthSpan < params.depthMax - params.depthMin && params.acmh != 1u;
+    let far = params.depthMax - params.depthSpan;
     var d0 : f32;
     if (seeded > 0.0) { d0 = clamp(seeded, params.depthMin, params.depthMax); }
+    else if (split) { d0 = far + randf(&rng) * params.depthSpan; }
     else { d0 = params.depthMin + randf(&rng) * (params.depthMax - params.depthMin); }
     let ray = rayAt(u, v);
     var n0 = randNormal(&rng, ray);
@@ -508,8 +516,14 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
       let sn = vec3<f32>(seedNormal[i * 3u], seedNormal[i * 3u + 1u], seedNormal[i * 3u + 2u]);
       if (dot(sn, ray) < 0.0 && dot(sn, sn) > 0.5) { n0 = normalize(sn); }
     }
+    var c0 = priorCost(i, aggCost(u, v, d0, n0, true), d0, n0);
+    if (split && !(seeded > 0.0)) {
+      let near = params.depthMin + randf(&rng) * (far - params.depthMin);
+      let c = priorCost(i, aggCost(u, v, near, n0, true), near, n0);
+      if (c < c0) { d0 = near; c0 = c; }
+    }
     state[i]   = vec4<f32>(d0, n0.x, n0.y, n0.z);
-    costBuf[i] = priorCost(i, aggCost(u, v, d0, n0, true), d0, n0);
+    costBuf[i] = c0;
     if (params.acmh == 1u) { selView[i] = 0xFFFFFFFFu; }
     return;
   }
@@ -562,7 +576,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   // Relative to this pixel's depth, decaying across iterations AND pyramid levels
   // (see mvs.rs); kept in lockstep with mvs.rs.
   let shrink = ctrl.scale;
-  let dspan = min(bestD, params.depthMax - params.depthMin) * DEPTH_PERTURB_REL * shrink;
+  let dspan = min(bestD, params.depthSpan) * DEPTH_PERTURB_REL * shrink;
   // (a) current depth + random new normal.
   let ray = rayAt(u, v);
   let randN = randNormal(&rng, ray);

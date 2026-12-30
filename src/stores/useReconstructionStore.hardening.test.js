@@ -457,7 +457,7 @@ describe('the idle workers a run ends', () => {
   })
 
   // A size set by hand, of two photos: `room` is the budget between what the maps take in
-  // tiles (0) and in one piece (1).
+  // tiles (0, but for the crops of the sources, which follow the poses) and in one piece (1).
   it.each([
     ['in tiles that fit the budget says so', 0.5, true],
     ['in one piece says nothing', 1.1, false],
@@ -482,7 +482,14 @@ describe('the idle workers a run ends', () => {
     ]
     store.mainSparseId = 's1'
     const plan = (budget) =>
-      planDepthRun({ maxDim, budget, backend: 'gpu', sizes: uuids.map(() => size), streamMaps: false }).proj.total
+      planDepthRun({
+        maxDim,
+        budget,
+        backend: 'gpu',
+        sizes: uuids.map(() => size),
+        reach: () => ({ stretch: [0, 0], reach: [0, 0], margin: 0 }),
+        streamMaps: false,
+      }).proj.total
     const whole = plan(Infinity),
       tiled = plan(1)
     expect(tiled).toBeLessThan(whole)
@@ -1334,12 +1341,16 @@ describe('saved depth maps whose files are gone', () => {
   it.each([
     ['in the first pass, are computed again', 'pass1', ['b']],
     ['in a later pass, start the run again', 'filter', uuids],
-  ])('of a stopped run continued %s', async (_, phase, expected) => {
+    ['as another type of project, start the run again', 'pass1', uuids, 'object'],
+  ])('of a stopped run continued %s', async (_, phase, expected, sceneType = 'aerial') => {
+    const project = { id: 'depth', name: 'test', sceneType: 'aerial' }
+    useProjectsStore().projects = [project]
     await store.computeDepthMaps(settings)
     const metas = structuredClone(store.depthMapsMeta)
     const stopped = { ...journals[0], phase, done: phase === 'pass1' ? metas : [], metas }
     await opfs.removeProjectFile('depth', 'depthmaps/index.json')
     await removeMap('b')
+    useProjectsStore().projects = [{ ...project, sceneType }]
     await store.computeDepthMaps(settings, () => {}, { resume: stopped })
     expect(computed).toEqual([uuids, expected])
     expect(await opfs.loadDepthFiles('depth', store.depthMapsMeta)).toHaveLength(3)

@@ -34,6 +34,12 @@ describe('depthMapsKey of depthRunShape', () => {
     expect(key(s, { vramTilePx: 1024 })).toBe(key({ ...s, tilePx: 1024 }))
     // Larger originals added change what Quality means.
     expect(key(s, { nativeLong: 6000 })).not.toBe(key(s))
+    // Maps a survey saved before it searched nearer are computed again; an object
+    // capture's are kept.
+    const before = (sceneType) =>
+      depthMapsKey({ ...depthRunShape(s, { nativeLong: 4000, sceneType }), depthNearShare: null })
+    expect(key(s, { sceneType: 'aerial' })).not.toBe(before('aerial'))
+    expect(key(s, { sceneType: 'object' })).toBe(before('object'))
   })
 })
 

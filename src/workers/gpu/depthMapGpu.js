@@ -255,6 +255,9 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   const {
     depthMin = 0,
     depthMax = 0,
+    // The width of the far part of the range, where the surface is expected, when the search
+    // also goes nearer (mvs.rs `depth_span`); 0 = the whole range.
+    depthSpan = 0,
     seedDepth = null,
     window = 3,
     iterations = 3,
@@ -290,6 +293,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   // range would otherwise make the two diverge (and trip the A/B validation).
   const dMin = Math.max(1e-4, depthMin)
   const dMax = Math.max(depthMax, dMin * 1.001)
+  const range = Math.fround(dMax) - Math.fround(dMin) // of the values the kernel reads
   const radius = Math.min(5, Math.max(1, window)) // match mvs.rs radius cap (≤11×11)
   const iters = Math.max(1, iterations)
   const hasSeed = seedDepth && seedDepth.length >= npix
@@ -418,6 +422,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   pv.setFloat32(108, 0.5 / Math.max(1e-30, priorSigN * priorSigN), true)
   pv.setFloat32(112, geomOn ? geomWeight : 0, true)
   pv.setFloat32(116, geomMax, true)
+  pv.setFloat32(120, depthSpan > 0 ? Math.min(depthSpan, range) : range, true)
   const paramsBuf = own(device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }))
   const storageOf = (arr) => {
     const b = own(

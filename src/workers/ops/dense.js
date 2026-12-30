@@ -9,6 +9,7 @@ import {
 import {
   depthRunViews,
   depthRasterMasked,
+  searchedDepths,
   resolveViewSelection,
   fuseDepthMaps,
   fuseDepthMapsStreamed,
@@ -261,10 +262,12 @@ export function makeDenseOps({ rasterize }) {
     const { perm, uses: rasterUses } = depthRunOrderFor(images, usesInOrder)
     const imageOrder = order
     order = perm.map((k) => imageOrder[k])
+    const depths = searchedDepths({ images, sparse, index: sparseIndex, settings })
     const preflight = (tile) =>
       depthPreflight({
         images,
         uses: rasterUses,
+        depths,
         nMaps: order.length,
         settings: { ...settings, tilePx: tile },
         onGpu: !!bk.backend,
@@ -306,6 +309,7 @@ export function makeDenseOps({ rasterize }) {
         `(store ${formatBytes(proj.store)} + raster ${formatBytes(proj.raster)}` +
         `${proj.gpu ? ` + GPU ${formatBytes(proj.gpu)}` : ''}${proj.filter ? ` + filter masks ${formatBytes(proj.filter)}` : ''}` +
         `${proj.method ? ` + Full method ${formatBytes(proj.method)}` : ''}` +
+        `${proj.crops ? ` + crops of the sources ${formatBytes(proj.crops)}` : ''}` +
         `${proj.tiles ? ` + tiled planes ${formatBytes(proj.tiles)}` : ''}` +
         `${proj.wasm ? ` + planes being copied ${formatBytes(proj.wasm)}` : ''}) ` +
         (wasmPlanes
@@ -360,7 +364,8 @@ export function makeDenseOps({ rasterize }) {
       maxHelpers: onGpu ? Math.max(0, Math.min(DENSE_TUNING.depthHelperWorkers, cores - 2)) : 0,
       helperBytes: depthHelperBytes(Math.max(0, ...images.map((im) => im.width * im.height || 0)), largest),
       // The kernel buffers of one call, as the plan charges them once.
-      secondCallBytes: proj.gpu + 4 * largest * ((settings.planarPrior ? 8 : 0) + (settings.geomPass ? maxSources : 0)),
+      secondCallBytes:
+        proj.gpu + proj.crops + 4 * largest * ((settings.planarPrior ? 8 : 0) + (settings.geomPass ? maxSources : 0)),
       // A map's planes, the copy a helper finishes and the finished one.
       mapBytes: 60 * largest,
       lagBytes: 60 * largest + heldLonger,
@@ -629,6 +634,7 @@ export function makeDenseOps({ rasterize }) {
           threads: backend ? 0 : cpuThreads,
           planarPrior: settings.planarPrior,
           priorMaxCost: settings.priorMaxCost,
+          sceneType: settings.sceneType,
           priorIterations: settings.priorIterations,
           tilePx,
           gpuPlan: vram.plan,

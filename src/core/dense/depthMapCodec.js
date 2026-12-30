@@ -327,6 +327,7 @@ function depthMapMeta(m) {
     R: m.R.map((row) => [...row]),
     t: [...m.t],
     ...(m.sources ? { sources: [...m.sources] } : {}),
+    ...(m.tieNear > 0 && { tieNear: m.tieNear }),
     hasNormals: !!m.normals,
     validPx: cov.validPx,
     depthMin: cov.depthMin,

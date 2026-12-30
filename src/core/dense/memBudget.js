@@ -258,7 +258,11 @@ export function peakLiveRasterBytes(bytes, uses, lag = 1) {
 //     both are charged.
 //   • tiles (`tilePx` > 0, depthMap.js kernelOnLevel) — the kernel terms above (the GPU's,
 //     the prior's planes, the geometric pass's per-source buffers) count one tile's crop
-//     ((tilePx + 2·overlap)², each source's crop as large again) instead of the map, and
+//     ((tilePx + 2·overlap)², and each source's crop as large as `reach` says,
+//     depthTiles.js sourceReach, or the whole source without it) instead of the map.
+//     `crops` charges those crops in the worker: grey and mask (2 B/px), and in the geometric
+//     pass the source's depth (4 B/px), once for a GPU call; for the CPU's three times, cut,
+//     packed for the kernel and in its WebAssembly memory. And
 //     `tiles` charges the whole-map planes the tiles are written into: depth, cost and
 //     octahedral normals (12 B/px) and the next level's seed (4 B/px). A map no larger than one tile
 //     runs whole and is charged as untiled.
@@ -268,7 +272,7 @@ export function peakLiveRasterBytes(bytes, uses, lag = 1) {
 //     the tab's ArrayBuffer pool. A map being finished holds its tiled planes (12 B/px)
 //     beside its shared ones until they are copied over: `wasm` charges that copy.
 // Working dims are the maxDim² upper bound (longest side = maxDim, other ≤ it).
-// Returns a byte breakdown { store, raster, gpu, filter, method, tiles, wasm, total, pool }:
+// Returns a byte breakdown { store, raster, gpu, filter, method, crops, tiles, wasm, total, pool }:
 // `pool` is the part held in ArrayBuffers, all of `total` unless `wasmPlanes`; and `onGpu`,
 // the part of `total` that is GPU memory.
 export function projectDensePeakBytes({
@@ -279,6 +283,7 @@ export function projectDensePeakBytes({
   grey = null,
   masked = null,
   rasterUses = null,
+  reach = null,
   retainedMaps = nImages,
   filterMaps = retainedMaps,
   pixels = null,
@@ -306,20 +311,26 @@ export function projectDensePeakBytes({
   const crop = tilePx > 0 ? (tilePx + 2 * tileOverlap) ** 2 : Infinity
   const tiled = largest > crop
   const kernel = tiled ? crop : largest // the pixels one kernel call holds
-  const gpu = backend === 'gpu' ? 48 * kernel + nSources * 4 * kernel : 0
+  // Of a source, what a tile's crop of it holds, at most the whole of it.
+  const seen = tiled ? reach?.() : null
+  const side = (k) => seen.stretch[k] * (tilePx + 2 * tileOverlap) + seen.reach[k] * maxDim + 2 * seen.margin
+  const layer = seen ? Math.min(largest, side(0) * side(1)) : largest
+  const gpu = backend === 'gpu' ? 48 * kernel + nSources * 4 * layer : 0
   const filter = some(filterMaps)
   const onGpu = backend === 'gpu'
   const method =
     (planarPrior ? (onGpu ? 32 : 16) * kernel : 0) +
-    (geomPass ? 4 * largest * geomCacheMaps + (onGpu ? 4 * kernel * nSources : 0) : 0)
+    (geomPass ? 4 * largest * geomCacheMaps + (onGpu ? 4 * layer * nSources : 0) : 0)
   // Of these, what is in GPU memory: state, readback and source textures, the prior and the
   // sources' depths.
-  const gpuPerPx = 32 + 4 * nSources + (planarPrior ? 16 : 0) + (geomPass ? 4 * nSources : 0)
+  const inGpu = (32 + (planarPrior ? 16 : 0)) * kernel + (geomPass ? 8 : 4) * nSources * layer
+  const crop1 = tiled ? (geomPass ? 6 : 2) * nSources * layer : 0
+  const crops = (onGpu ? 1 : 3) * crop1
   const tiles = tiled ? 16 * largest : 0
   const wasm = wasmPlanes ? 12 * largest : 0
-  const total = store + raster + gpu + filter + method + tiles + wasm
-  const pool = wasmPlanes ? raster + gpu + filter + method : total
-  return { store, raster, gpu, filter, method, tiles, wasm, total, pool, onGpu: onGpu ? gpuPerPx * kernel : 0 }
+  const total = store + raster + gpu + filter + method + crops + tiles + wasm
+  const pool = wasmPlanes ? raster + gpu + filter + method + (onGpu ? 1 : 2) * crop1 : total
+  return { store, raster, gpu, filter, method, crops, tiles, wasm, total, pool, onGpu: onGpu ? inGpu : 0 }
 }
 
 // Working pixels of one image when its long side is brought to ≤ maxDim (the dense

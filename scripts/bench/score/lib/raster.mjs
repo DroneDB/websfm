@@ -162,6 +162,22 @@ export async function openGeoTiff(path, { cacheBytes = 768 * 2 ** 20 } = {}) {
   })
 }
 
+/** `source` with only the cells whose centre `keep(x, y)` takes: the others hold no data. */
+export function cropRaster(source, keep) {
+  return {
+    ...source,
+    async read(col, row, w, h) {
+      const out = await source.read(col, row, w, h)
+      for (let j = 0, i = 0; j < h; j++) {
+        const y = source.y0 - (row + j + 0.5) * source.dy
+        for (let k = 0; k < w; k++, i++)
+          if (out.valid[i] && !keep(source.x0 + (col + k + 0.5) * source.dx, y)) out.valid[i] = 0
+      }
+      return out
+    },
+  }
+}
+
 export function assertSameCrs(a, b) {
   if (a.crs && b.crs && a.crs !== b.crs) throw new Error(`the rasters are in different CRS: ${a.crs} and ${b.crs}`)
 }

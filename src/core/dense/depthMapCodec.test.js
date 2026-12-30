@@ -109,12 +109,16 @@ describe('serializeDepthMap', () => {
 })
 
 describe('stored depth', () => {
-  // Flat ground seen from above, an ordinary photo, and a range with a horizon in it.
+  // Flat ground seen from above (from a power of two, where a Float32 is coarsest), an
+  // ordinary photo, a range with a horizon in it, and one from the nearest depth that is
+  // searched.
   it.each([
+    [64, 64],
     [100, 100],
     [99.99, 100.01],
     [40, 170],
     [1, 1e6],
+    [1e-4, 1e4],
   ])('reads every code as its own depth, which encodes to it, range %f to %f', (near, far) => {
     const head = serializeDepthMap(makeMap({ depth: Float32Array.of(near, far, 0, 0, 0, 0) })).buffers.depth
     const range = storedRange(head)
@@ -136,13 +140,22 @@ describe('stored depth', () => {
     expect(rising).toBe(0) // a higher code is never farther
   })
 
-  it('is linear in inverse depth: its error there is at most half a step', () => {
-    const depth = Float32Array.from({ length: 5000 }, (_, i) => 40 + (i * 130) / 4999)
+  // The scene of a map, and the depth of a few wrong pixels beside it.
+  it.each([
+    ['an aerial map', 40, 170, 40, 0.002],
+    ['a close scene with a few wrong pixels at 2 cm', 5, 15, 0.02, 0.001],
+  ])('keeps every depth within half a step of the logarithm: %s', (_, near, far, stray, metres) => {
+    const depth = Float32Array.from({ length: 5000 }, (_, i) => (i < 3 ? stray : near + (i * (far - near)) / 4999))
     const back = decodePlane('depth', encodeDepth(depth))
-    const step = (1 / 40 - 1 / 170) / 65534
-    let worst = 0
-    for (let i = 0; i < depth.length; i++) worst = Math.max(worst, Math.abs(1 / back[i] - 1 / depth[i]))
-    expect(worst).toBeLessThan(0.51 * step + 1e-9)
+    const step = Math.log(far / stray) / 65534
+    let worst = 0,
+      worstMetres = 0
+    for (let i = 0; i < depth.length; i++) {
+      worst = Math.max(worst, Math.abs(Math.log(back[i] / depth[i])))
+      worstMetres = Math.max(worstMetres, Math.abs(back[i] - depth[i]))
+    }
+    expect(worst).toBeLessThan(0.51 * step + 1e-7)
+    expect(worstMetres).toBeLessThan(metres)
   })
 
   it('reads no value where there was none, and a plane without any depth', () => {

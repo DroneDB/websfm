@@ -15,8 +15,8 @@ async function showEverything(dialog) {
 // A depth-map run whose tab dies continues where it stopped (core/runJournal.js): the
 // page is closed while the run is under way, the project is opened again, Continue is
 // clicked, and the maps match an uninterrupted run. The project is the format fixture
-// (tests/fixtures/projects/v1001: five photos).
-const fixture = readFileSync(new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url))
+// (tests/fixtures/projects/v1002: five photos).
+const fixture = readFileSync(new URL('../fixtures/projects/v1002/aukerman-5.websfm', import.meta.url))
 
 async function openFixture(page) {
   await page.goto('/')

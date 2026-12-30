@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 
 // Quality Report ▸ Sparse on a saved project with a sparse model: its labels come from
 // the catalogue (core/i18n/<lang>/quality.js), in English and, with `lang de`, German.
-const fixture = readFileSync(new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url))
+const fixture = readFileSync(new URL('../fixtures/projects/v1002/aukerman-5.websfm', import.meta.url))
 
 test('Quality Report ▸ Sparse shows the model in the words of the catalogue', async ({ page }, info) => {
   const errors = []
@@ -46,7 +46,7 @@ test('Quality Report ▸ Sparse shows the model in the words of the catalogue', 
   const bericht = page.getByRole('dialog', { name: 'Qualitätsbericht', exact: true })
   await expect(bericht.locator('.tile-label').getByText('Verknüpfungspunkte', { exact: true })).toBeVisible()
   await expect(bericht.getByRole('columnheader', { name: 'Foto' })).toBeVisible()
-  await expect(bericht.getByText('28.12.2026', { exact: true })).toBeVisible() // the fixture's run date
+  await expect(bericht.getByText('30.12.2026', { exact: true })).toBeVisible() // the fixture's run date
   await page.screenshot({ path: info.outputPath('quality-sparse-de.png') })
   expect(errors).toEqual([])
 })

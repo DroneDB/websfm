@@ -8,7 +8,7 @@ import proj4 from 'proj4'
 // 2.2 export of the same photos (tests/fixtures/metashape) brings its calibration, the
 // poses of those five photos and the three markers with their marks. Export: what
 // Export ▸ SfM Project ▸ Metashape XML writes reads back to WebSfM's own poses.
-const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1002/aukerman-5.websfm', import.meta.url)
 const METASHAPE = fileURLToPath(new URL('../fixtures/metashape/aukerman-markers.xml', import.meta.url))
 
 async function openFixture(page) {

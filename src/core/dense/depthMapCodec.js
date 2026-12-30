@@ -10,10 +10,11 @@
 // A plane is stored compactly and read back into the array the pipeline works on, so
 // only this module knows the stored form. Layout, per map:
 //   meta    → an entry in depthmaps/index.json
-//   depth   Float32 near, far, then Uint16 W·H: linear in inverse depth between them
-//           (code 1 = far, 65535 = near), 0 = no value. Read as Float32 metres along the
-//           camera ray; 0 means "no data". The range travels with its codes, so a plane
-//           staged beside another one decodes by itself.
+//   depth   Float32 near, far, then Uint16 W·H: linear in the logarithm of the depth
+//           between them (code 1 = far, 65535 = near), 0 = no value. A step is the same
+//           share of every depth, and a wrong pixel close to the camera widens it little.
+//           Read as Float32 metres along the camera ray; 0 means "no data". The range
+//           travels with its codes, so a plane staged beside another one decodes by itself.
 //   cost    Uint8 W·H: the ZNCC matching cost in steps of 0.01, read as the middle of its
 //           step, so a gate at a multiple of 0.01 (fusion, filter, ortho) decides as on
 //           the cost itself. From 2.55 it saturates, past every gate. Read as Float32.
@@ -29,8 +30,8 @@ export const DEPTH_BIN_KEYS = ['depth', 'cost', 'nrm', 'rgb']
 
 const RANGE_BYTES = 8
 const TOP_CODE = 65535
-// The least a range spans, as far/near − 1: below it the step in inverse depth would be
-// finer than a Float32 depth tells apart, so two codes would read as one depth.
+// The least a range spans, as far/near − 1: below it a step would be finer than
+// a Float32 depth tells apart, so two codes would read as one depth.
 const MIN_SPAN = 1 / 64
 const COST_PER_UNIT = 100
 /** The cost a pixel filled from the plane around it reads as (flatFill.js): it was not
@@ -69,23 +70,61 @@ function spanOf(depth) {
   return rangeOf(min, max)
 }
 
+// Depths whose Float32 bits agree above this shift share one straight piece of the logarithm.
+const PIECE_SHIFT = 12
+const floatValue = new Float32Array(1)
+const floatBits = new Uint32Array(floatValue.buffer)
+
+// The first depth of a piece, and the piece a depth is in.
+function pieceStart(piece) {
+  floatBits[0] = piece << PIECE_SHIFT
+  return floatValue[0]
+}
+function pieceOf(d) {
+  floatValue[0] = d
+  return floatBits[0] >>> PIECE_SHIFT
+}
+
+// What writeCodes needs of a plane's range. The bits of a Float32 are close to its
+// logarithm, so their upper part finds the piece, 1/2048 of the depth wide at most: the
+// straight line over it is within 0.13 steps in the narrowest range and far less in others,
+// and takes half the time of Math.log.
+function depthCoder([near, far]) {
+  const first = pieceOf(near),
+    pieces = pieceOf(far) - first + 1
+  const scale = (TOP_CODE - 1) / Math.log(far / near)
+  const slope = new Float64Array(pieces),
+    offset = new Float64Array(pieces)
+  for (let k = 0; k < pieces; k++) {
+    const from = pieceStart(first + k),
+      to = pieceStart(first + k + 1)
+    slope[k] = (-Math.log(to / from) * scale) / (to - from)
+    offset[k] = Math.log(far / from) * scale - slope[k] * from + 1.5
+  }
+  return { near, far, first, slope, offset }
+}
+
+// Writes the codes of `depths` into a plane's codes, the k-th at `pixels[k]` (null: at k).
+// Where there is no depth the code stays. A depth outside the plane's range is an error of
+// the caller: it is never clipped.
+function writeCodes(codes, { near, far, first, slope, offset }, depths, pixels = null) {
+  for (let k = 0; k < depths.length; k++) {
+    const d = depths[k]
+    if (!(d > 0)) continue
+    if (!(d >= near && d <= far)) throw new RangeError(`depth ${d} is outside its map's range ${near}–${far}`)
+    const piece = pieceOf(d) - first
+    codes[pixels ? pixels[k] : k] = slope[piece] * d + offset[piece] // truncated: 1 + the nearest step
+  }
+}
+
 /** The stored depth plane. `range` is the plane's own when the caller has already measured
- *  it. A depth outside it is an error of the caller: it is never clipped. */
+ *  it. */
 export function encodeDepth(depth, range = spanOf(depth)) {
   const n = depth.length
   const out = bytesFor(RANGE_BYTES + 2 * n)
   const head = new Float32Array(out.buffer, out.byteOffset, 2)
   head.set(range)
-  const [near, far] = head
-  const codes = new Uint16Array(out.buffer, out.byteOffset + RANGE_BYTES, n)
-  const inverseFar = 1 / far,
-    scale = (TOP_CODE - 1) / (1 / near - inverseFar)
-  for (let i = 0; i < n; i++) {
-    const d = depth[i]
-    if (!(d > 0)) continue
-    if (!(d >= near && d <= far)) throw new RangeError(`depth ${d} is outside its map's range ${near}–${far}`)
-    codes[i] = (1 / d - inverseFar) * scale + 1.5 // the array truncates: 1 + the nearest step
-  }
+  writeCodes(new Uint16Array(out.buffer, out.byteOffset + RANGE_BYTES, n), depthCoder(head), depth)
   return out
 }
 
@@ -101,9 +140,13 @@ export function storedRange(head) {
 function depthTable([near, far]) {
   const table = new Float32Array(TOP_CODE + 1)
   if (!(far > 0)) return table
-  const inverseFar = 1 / far,
-    step = (1 / near - inverseFar) / (TOP_CODE - 1)
-  for (let c = 2; c < TOP_CODE; c++) table[c] = Math.min(far, Math.max(near, 1 / (inverseFar + (c - 1) * step)))
+  // A step is a constant ratio. The product is of doubles: its error stays far below a Float32's.
+  const ratio = Math.exp(-Math.log(far / near) / (TOP_CODE - 1))
+  let d = far
+  for (let c = 2; c < TOP_CODE; c++) {
+    d *= ratio
+    table[c] = Math.min(far, Math.max(near, d))
+  }
   table[1] = far
   table[TOP_CODE] = near
   return table
@@ -133,16 +176,14 @@ export function removeFilledPlanes({ depth, cost }) {
  *  where the map has none. The depth plane keeps its range, which the fills are within. */
 export function writeFilledPlanes({ depth, cost, nrm }, fills) {
   const codes = depthCodes(depth)
-  const [near, far] = storedRange(depth)
-  const inverseFar = 1 / far,
-    scale = (TOP_CODE - 1) / (1 / near - inverseFar)
+  const coder = depthCoder(storedRange(depth))
   const costs = new Uint8Array(cost)
   const normals = nrm ? new Uint8Array(nrm) : null
   for (const { pixels, depths, normal } of fills) {
     const stored = normals ? encodeNormals(Float32Array.from(normal)) : null
+    writeCodes(codes, coder, depths, pixels)
     for (let k = 0; k < pixels.length; k++) {
       const i = pixels[k]
-      codes[i] = (1 / depths[k] - inverseFar) * scale + 1.5
       costs[i] = FILLED_CODE
       if (stored) normals.set(stored, 3 * i)
     }

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 // Tools ▸ Model ▾ ▸ Optimize cameras ▸ Full lens on the saved five-photo Aukerman project,
 // through the worker: the solved lens becomes the model's calibration (what dense and the
 // GCP marks read), and the log names it.
-const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1002/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

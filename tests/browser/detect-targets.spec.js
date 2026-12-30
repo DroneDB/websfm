@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 // marker is looked for there, where its other marks put it. The photos hold no checker
 // mats; the run must plan, search and report without placing a stray mark
 // (core/sfm/targetDetect.test.js checks the detector on synthetic mats).
-const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1002/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')
@@ -72,7 +72,8 @@ test('plans where each GCP should be and searches there', async ({ page, browser
   await page.locator('.ribbon').getByRole('button', { name: 'Images', exact: true }).click()
   await page.getByRole('menuitem', { name: /Detect targets/ }).click()
   const dialog = page.getByRole('dialog', { name: 'Detect Targets' })
-  await expect(dialog).toContainText('1 place in 1 photo for 1 GCP')
+  // Beside it, the photo that Bar end B is in without a mark.
+  await expect(dialog).toContainText('2 places in 2 photos for 2 GCPs')
   await dialog.getByRole('button', { name: 'Detect targets', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect
@@ -84,7 +85,7 @@ test('plans where each GCP should be and searches there', async ({ page, browser
         }),
       { timeout: 60_000 },
     )
-    .toMatch(/placed, 1 place searched in 1 photo/)
+    .toMatch(/placed, 2 places searched in 2 photos/)
   const marks = await page.evaluate(async () => {
     const { useGcpsStore } = await import('/src/stores/useGcpsStore.js')
     return useGcpsStore().gcps.flatMap((g) => g.observations.filter((o) => o.source === 'detected'))

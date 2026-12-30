@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 // A click on a number copies it (utils/copyValue.js ▸ v-copy): here the Quality Report's
 // tiles, whose value is copied without its unit, with the toast that echoes it. The
 // clipboard itself is read back where Playwright can grant reading it (Chromium).
-const fixture = readFileSync(new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url))
+const fixture = readFileSync(new URL('../fixtures/projects/v1002/aukerman-5.websfm', import.meta.url))
 
 test('a click on a Quality Report figure copies it', async ({ page, context, browserName }, info) => {
   const errors = []

@@ -1,5 +1,6 @@
 import { test, expect } from './fixtures.js'
 import { readdirSync, readFileSync } from 'node:fs'
+import { PROJECT_FORMAT_VERSION } from '../../src/core/projectFormat.js'
 
 // The committed saved project of each format this version opens
 // (tests/fixtures/projects/v<n>/, made by scripts/fixtures/make-project-fixture.mjs) opens
@@ -9,7 +10,6 @@ const root = new URL('../fixtures/projects/', import.meta.url)
 const versions = readdirSync(root).filter((d) => /^v\d+$/.test(d))
 
 test('there is a saved project for the current format version', async () => {
-  const { PROJECT_FORMAT_VERSION } = await import('../../src/core/projectFormat.js')
   expect(versions, `make one: node scripts/fixtures/make-project-fixture.mjs <work dir>`).toContain(
     `v${PROJECT_FORMAT_VERSION}`,
   )
@@ -135,8 +135,8 @@ const filesOf = (page, id) =>
 // earlier build's.
 for (const [format, openBeside] of [
   [5, false],
-  [1000, false],
-  [1002, true],
+  [PROJECT_FORMAT_VERSION - 1, false],
+  [PROJECT_FORMAT_VERSION + 1, true],
 ]) {
   test(`a project of format ${format} is not opened and not changed, and can start again from its photos`, async ({
     page,

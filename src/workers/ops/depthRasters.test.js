@@ -2,6 +2,10 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRasterCache, createKeptRasters, depthToPng, prepareRaster } from './depthRasters.js'
 import { rgbaToGray } from '../../core/sfm/geometry.js'
 import { projectDensePeakBytes, keptPhotoBytes } from '../../core/dense/memBudget.js'
+import { setBigArrayCaps } from '../../core/bigArray.js'
+import { MAX_BUFFER_BYTES } from '../../core/bufferLimit.js'
+import { halfGray, halfMask } from '../../core/dense/depthMap.js'
+import { maskTexels } from '../gpu/maskTexels.js'
 
 // Three images, each the others' source: every raster is held at once. `kind` per url:
 // 'grey' decodes as RGBA with R = G = B, 'channel' as a grey pyramid's one channel,
@@ -88,10 +92,12 @@ describe('createKeptRasters', () => {
     const made = await prepareRaster(rasterize, job('c'))
     const kept = createKeptRasters()
     kept.start(keptPhotoBytes(W * H, false))
-    kept.keep(job('c'), made)
+    const used = kept.keep(job('c'), made)
+    expect(used.gray).toEqual(made.gray)
+    expect(used.r.data).toBe(made.r.data)
     expect(kept.bytes).toBe(keptPhotoBytes(W * H, false))
     const back = kept.get(job('c'))
-    expect(back.gray).toBe(made.gray)
+    expect(back.gray).toBe(used.gray)
     expect(back.r).toMatchObject({ data: null, width: W, height: H })
     expect(back.ms).toBe(null)
     // Another mask, another preparation: not this one.
@@ -107,6 +113,46 @@ describe('createKeptRasters', () => {
     expect(kept.get(job('b'))).toBe(null)
     kept.start(0)
     expect(kept.get(job('a'))).toBe(null)
+  })
+})
+
+describe('the photos of a very large project', () => {
+  // Buffers of up to about 1 MB keep their addresses in the browser's pool once freed
+  // (core/dense/keptPlanes.js): 3,000 photos of 1000 × 750 pixels left too little of it.
+  it('stand in a few large buffers, with their masks and all that the maps derive from them', () => {
+    const n = 3000
+    const size = keptPhotoBytes(W * H, true)
+    const kept = createKeptRasters()
+    kept.start(n * size)
+    const buffers = new Set()
+    for (let i = 0; i < n; i++) {
+      const gray = new Uint8Array(W * H).fill(i & 255)
+      const mask = new Uint8Array(W * H)
+      mask[i % (W * H)] = 1
+      const made = { r: { channel: gray, width: W, height: H }, mask, gray, ms: {} }
+      const used = kept.keep({ uuid: `u${i}`, maxDim: W, meta: null, mask: null }, made)
+      expect(used.r.channel).toBe(used.gray)
+      const derived = [halfGray(used.gray, W, H).gray, halfMask(used.mask, W, H), maskTexels(used.mask, W, H).texels]
+      expect(derived[2]).toEqual(maskTexels(mask, W, H).texels)
+      for (const plane of [used.gray, used.mask, ...derived]) buffers.add(plane.buffer)
+    }
+    expect(kept.bytes).toBe(n * size)
+    expect(buffers.size).toBe(1)
+    // The last photo's planes did not write into the first one's.
+    expect(kept.get({ uuid: 'u0', maxDim: W, meta: null, mask: null }).gray).toEqual(new Uint8Array(W * H))
+  })
+
+  it('are decoded again from the one on that the browser gives no memory for', () => {
+    setBigArrayCaps({ wasm: false })
+    let refused = 0
+    const kept = createKeptRasters()
+    kept.start(2 ** 40, () => refused++)
+    // More than one buffer holds: the browser's own refusal.
+    const gray = { length: MAX_BUFFER_BYTES }
+    const made = { r: { data: null }, mask: null, gray, ms: {} }
+    for (const uuid of ['a', 'b']) expect(kept.keep({ uuid, maxDim: W, meta: null, mask: null }, made)).toBe(made)
+    setBigArrayCaps()
+    expect([refused, kept.bytes]).toEqual([1, 0])
   })
 })
 
@@ -131,8 +177,7 @@ describe('photos given as Files', () => {
       maxDim: 100,
       load: async (job) => {
         const made = await prepareRaster(rasterize, job)
-        kept.keep(job, made)
-        return made
+        return kept.keep(job, made)
       },
     })
     const [first, second] = [await cache.prepare(images[0]), await cache.prepare(images[1])]

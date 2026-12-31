@@ -2009,6 +2009,9 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   depths stay on the GPU between the calls (`workers/gpu/planeCache.js`, at most
   `depthGpuCacheBytes`), and the first pass keeps each photo's grey plane and mask for the
   geometric pass, which then decodes none, and reads first-pass planes before a map's turn.
+  The kept photos stand in a few large WebAssembly memories (`core/dense/keptPlanes.js`): the
+  addresses of buffers up to about 1 MB never return to the browser's buffer pool, so photos in
+  buffers of their own would leave too little of it for the depth filter.
   All of it comes out of what the memory budget
   leaves beside the run's plan (`memBudget.js` `depthRunExtras`), in this order when that is
   small: the planes kept go first, then the helpers, then the second map in flight. A map

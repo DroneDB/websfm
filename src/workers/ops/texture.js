@@ -16,6 +16,7 @@ import {
   viewGrid,
 } from '../../core/products/texture/visibility.js'
 import { timeUnit } from '../../core/rateProbe.js'
+import { maxOf } from '../../core/stats.js'
 import { bakeViews, pieceBlocks, pasteBlocks } from '../../core/products/texture/bake.js'
 import { makeSampleMap } from '../../core/sfm/displayFrame.js'
 import { fisheyeCanvas, sampleRgbaBilinear } from '../../core/products/undistort.js'
@@ -76,7 +77,7 @@ export function makeTextureOps({ rasterize } = {}) {
     let maxPages = settings.maxPages ?? TEXTURE_DEFAULTS.maxPages
     log(`Texture: at most ${maxPages} atlas pages`)
     const pageSize = settings.pageSize ?? TEXTURE_DEFAULTS.pageSize
-    const photo = Math.max(...views.map((v) => v.width * v.height)) * 4
+    const photo = maxOf(views.map((v) => v.width * v.height)) * 4
     const meshBytes = mesh.pos.length * 8 * 3 + mesh.idx.length * 4 * 12
     // Memory: the pages are the big allocation (RGBA, pageSize² × 4 each), on this worker
     // next to one decoded photo and the mesh. Cap the page count to what the budget leaves.

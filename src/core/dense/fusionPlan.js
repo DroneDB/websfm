@@ -28,6 +28,7 @@ import { cameraCenter } from '../sfm/geometry.js'
 import { mix32, clampCellForBounds } from './voxelAccumulator.js'
 import { numOpt, boolOpt, DENSE_KNOB_RANGES } from './denseOptions.js'
 import { pluralize } from '../textFormat.js'
+import { maxOf } from '../stats.js'
 import { bigArrayCaps, fillArray } from '../bigArray.js'
 import { msg } from '../i18n/msg.js'
 import { memoryNotice } from '../memLedger.js'
@@ -1074,7 +1075,7 @@ function* planSteps(maps, opts, onLog, hooks) {
         marked,
         inputBytes: inp,
         cells: estCells,
-        tileCells: Math.max(...planned.map((s) => s.accCells)),
+        tileCells: maxOf(planned.map((s) => s.accCells)),
         workers: Math.min(k, planned.length),
         cutsSections,
       }),
@@ -1443,7 +1444,10 @@ function* planSteps(maps, opts, onLog, hooks) {
     // The comparison cache holds at least one whole depth plane. `opts.cropReads`
     // forces box reads (tests).
     if (workers === 1 && parallel > 1 && slabs.length > 1) {
-      const plane = Math.max(0, ...maps.map((m) => 4 * m.width * m.height))
+      const plane = maxOf(
+        maps.map((m) => 4 * m.width * m.height),
+        0,
+      )
       const inp =
         boxedStreamedInput(maps, slabBoxes, est.mapBins, slabs, slabHalo, est.mapReach, batchPx) +
         Math.max(opts.cacheBytes ?? 0, plane)

@@ -4,6 +4,7 @@
 // (stores/reconstruction/depthRun.js), so the two never disagree. Pure.
 
 import { DENSE_TUNING } from '../tuning.js'
+import { maxOf } from '../stats.js'
 import { depthMapSettings, depthRasterMasked } from './depthMap.js'
 import { sourceReach } from './depthTiles.js'
 import { depthMapSize, widenedCanvas } from './depthVramMap.js'
@@ -46,7 +47,7 @@ export function depthPreflight({ images, uses, depths = null, nMaps, settings, o
     return c ? Math.round((px * (c.width * c.height)) / (im.width * im.height)) : px
   })
   // The finished maps that may wait unsaved on the page (a map's planes, 15 B/px).
-  const unsavedLimit = depthMapsUnsavedFor(15 * Math.max(0, ...workPixels))
+  const unsavedLimit = depthMapsUnsavedFor(15 * maxOf(workPixels, 0))
   const proj = projectDensePeakBytes({
     nImages: nMaps,
     maxDim,

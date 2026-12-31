@@ -68,12 +68,15 @@ export async function zipParts(entries) {
     }
     crc >>>= 0
     const lh = zipLocalHeader(nameBytes, { crc, size })
-    out.push(lh, ...data)
+    out.push(lh)
+    for (const part of data) out.push(part)
     central.push(zipCentralHeader(nameBytes, { crc, size, offset: off }))
     off += lh.length + size
   }
+  // One by one: a list spread into push() passes every item as an argument, and the stack holds
+  // about a hundred thousand.
+  for (const header of central) out.push(header)
   out.push(
-    ...central,
     zipEndRecords(
       entries.length,
       off,

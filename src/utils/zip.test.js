@@ -163,6 +163,13 @@ describe('zipParts — the streaming form', () => {
     expect(unzipStore(await bytesOf(parts))[0].data).toEqual(big)
   })
 
+  it('holds more files than one call takes arguments', async () => {
+    const n = 2 ** 18
+    const data = new Uint8Array(0)
+    const parts = await zipParts(Array.from({ length: n }, () => ({ name: 'f', data })))
+    expect(parts).toHaveLength(3 * n + 1) // a header, the data and a central header each
+  })
+
   it('writes ZIP64 end records past 65,535 entries, and reads them back', async () => {
     const many = Array.from({ length: 0x10001 }, (_, i) => ({ name: `f${i}`, data: Uint8Array.of(i & 0xff) }))
     const bytes = zipStore(many)

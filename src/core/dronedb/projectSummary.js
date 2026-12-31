@@ -52,9 +52,9 @@ export function referencePhotos(records, { datasetHashes = null, hasOriginal = (
  *
  * @param {object[]} records photo records of project.json
  * @param {{ maps?: object[]|null, settings?: object|null }} made `maps` the entries of the
- *   index of the depth maps; `settings` the last run's settings of the Depth Maps dialog,
- *   which keeps only what differs from the defaults, or `{ quality }` of the detail that the
- *   project keeps
+ *   index of the depth maps; `settings` `{ quality }` of the detail that the project keeps,
+ *   else the last run's settings of the Depth Maps dialog,
+ *   which keeps only what differs from the defaults
  * @returns {string|null} depth-map quality ('low' … 'ultra')
  */
 export function projectDetail(records, { maps, settings }) {

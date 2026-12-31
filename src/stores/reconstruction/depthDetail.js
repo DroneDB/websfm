@@ -6,7 +6,7 @@
 import { CPU, GPU } from '../../core/computeDecision.js'
 import { HIGH_DETAIL, pickDepthDetail } from '../../core/dense/depthDetail.js'
 import { holdToTextureLimit, nativeLongSide, qualityToMaxDim } from '../../core/dense/depthMap.js'
-import { depthMapWork, depthUnitsLeft, plausibleGeomShare } from '../../core/dense/depthDecision.js'
+import { depthMapWork, depthUnitsLeft, largestMap, plausibleGeomShare } from '../../core/dense/depthDecision.js'
 import { depthBudgets, planRunSize } from '../../core/dense/depthPreflight.js'
 import { depthRunShape } from '../../core/dense/depthReuse.js'
 import { depthMapSize, depthVramMap } from '../../core/dense/depthVramMap.js'
@@ -69,9 +69,9 @@ async function fitsStorage({ images, mapped }) {
   return !(await projectStorageShortfall(bytes))
 }
 
-// The time of the depth maps at High from the speed this computer is known to have, or null.
-function secondsAtHigh({ images, views, mapped }, choice) {
-  const work = depthMapWork(images, views, mapped, highMaxDim(images))
+// The time of `work`, the depth maps at High, from the speed this computer is known to have, or
+// null.
+function secondsAtHigh(work, choice) {
   if (!work.length) return null
   const { now, later } = depthUnitsLeft(work, choice.method, { geomShare: depthGeomShare(choice) })
   const side = choice.backend === CPU ? 'cpu' : 'gpu'
@@ -80,10 +80,11 @@ function secondsAtHigh({ images, views, mapped }, choice) {
   return atLeast && !(seconds > DENSE_TUNING.depthHighMaxS) ? null : seconds
 }
 
-// Whether a run measures the speed first: nothing at all is known of it, or that of a crop on
-// the GPU (depthChoice.js `forTime`).
+// Whether a run measures the speed first: nothing at all is known of it, or that of far smaller
+// maps, or of a crop on the GPU (depthChoice.js `forTime`).
 function isUntimed({ rates, backend }) {
   if (backend === GPU && rates?.crop?.gpu) return true
+  if (rates?.small?.[backend === CPU ? 'cpu' : 'gpu']) return true
   const side = backend === CPU ? 'cpu' : 'gpu'
   return ![rates, rates?.atMost, rates?.late].some((r) => r?.[side])
 }
@@ -108,8 +109,8 @@ function isUntimed({ rates, backend }) {
  * @param {boolean} p.persisting     the maps are saved as they are made
  * @param {object | null} p.limits   the limits of the computer of a project that has them,
  *                                   which count the photos that the model places
- * @param {() => Promise<object>} p.speed  chooseDepthRun's choice; asked only where the time
- *                                   decides
+ * @param {(size: number) => Promise<object>} p.speed  chooseDepthRun's choice with the speed for
+ *                                   maps of so many pixels; asked only where the time decides
  */
 export async function chooseDepthDetail(p) {
   if (p.kept) return pickDepthDetail({ kept: p.kept })
@@ -122,6 +123,7 @@ export async function chooseDepthDetail(p) {
   if (facts.limits) facts.memory = fitsMemory(p)
   if (facts.limits && facts.memory) facts.storage = await fitsStorage({ images, mapped })
   if (!(facts.limits && facts.memory && facts.storage)) return pickDepthDetail(facts)
-  const choice = await p.speed()
-  return { ...pickDepthDetail({ ...facts, seconds: secondsAtHigh(p, choice) }), untimed: isUntimed(choice) }
+  const work = depthMapWork(images, p.views, mapped, highMaxDim(images))
+  const choice = await p.speed(largestMap(work))
+  return { ...pickDepthDetail({ ...facts, seconds: secondsAtHigh(work, choice) }), untimed: isUntimed(choice) }
 }

@@ -49,6 +49,9 @@ export function depthUnitsLeft(
   return { now: phase === 'pass2' ? share * without(saved, kept) : 0, later: 0 }
 }
 
+/** The pixels of the largest of `maps`, 0 for none. */
+export const largestMap = (maps) => maps.reduce((most, m) => Math.max(most, m.pixels), 0)
+
 /**
  * The `work` of decide() for one method over `maps`: `settings` as the run resolved them
  * for it ({ window, windowStep, iterations }), `processors` those that can run here,
@@ -64,6 +67,7 @@ export function depthWork(method, { maps, settings, processors, workers = 1, gpu
     processors,
     workers,
     unitCost: { gpu: cost, cpu: cost },
+    size: largestMap(maps),
     gpuTooSmall,
     equalResults: false,
   }

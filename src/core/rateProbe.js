@@ -156,7 +156,8 @@ export function rateOfChecks({ checks, answers, lanes, minMs, minAnswers, minSpa
 
 /**
  * { gpu, cpu } of rateOf → the machine profile's entry of a step. `failed` = { gpu }: why the
- * GPU could not do its unit. A side of timeSizes may also say `crop`: its rate is that of a
+ * GPU could not do its unit. A side may say `size`, the pixels of what it was timed on. One of
+ * timeSizes may also say `crop`: its rate is that of a
  * part of the work, to choose by, and no time is told from it; or give `late` in place of
  * `atMost`: it has no speed, and did not reach that many units a second on the call that did
  * not end.
@@ -175,6 +176,7 @@ export function rateEntry({ gpu, cpu, failed = null }) {
     ...bySide('atMost'),
     ...bySide('late'),
     ...bySide('crop'),
+    ...bySide('size'),
     ...(failed && { failed }),
   }
 }

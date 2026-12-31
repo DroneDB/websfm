@@ -1467,6 +1467,12 @@ export const DENSE_TUNING = {
   //
   // core/dense/depthDetail.js pickDepthDetail.
   depthHighMaxS: 1800,
+  // A run keeps its own speed for the next one's estimate only from this many maps timed. Maps of
+  // one project differ in cost: on six undisturbed runs of 32 to 243 photos any 16 maps in turn
+  // came within 11 % of the whole pass, any 4 within 23 % (2026-12-31).
+  //
+  // stores/reconstruction/depthRun.js.
+  depthPaceMaps: 16,
   // How many depth maps are taken to share a point of the dense cloud, to tell before the maps
   // are made whether the memory takes the cloud at High. A smaller value expects a larger
   // cloud, and chooses High for fewer projects.
@@ -2237,6 +2243,13 @@ export const COMPUTE_TUNING = {
   // does not finish its unit in it is not chosen where the other one finishes; on the depth
   // maps, where the other one is also faster than what the first did not reach.
   measureLimitS: 10,
+  // A speed measured on whole maps tells the time of maps with at most this many times their
+  // pixels: from Medium to High is 4 times, and sides are rounded. A small map takes longer for
+  // each pixel, so from Low the time of High came out twice too long. A smaller value measures
+  // again more often.
+  //
+  // core/computeDecision.js ratesFor.
+  sizeReach: 4.5,
   // How long the first, untimed call of a depth-map measurement may take (seconds). It starts
   // the program on the processor, which takes seconds on a slow computer and which the run
   // pays anyway; a call that passes this is taken to hang, and gives no speed.

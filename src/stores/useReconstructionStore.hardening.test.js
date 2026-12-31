@@ -1465,18 +1465,43 @@ describe('saved depth maps whose files are gone', () => {
     }
   }
 
+  // The run's own speed is kept from 16 maps timed: those after the first one.
   it('takes both passes in a later run as they went on this computer', async () => {
     const kept = preferences()
-    photos(sixteen)
-    clocked(() => (inputs.at(-1).geomFrom ? 2 : 10))
+    photos([...sixteen, 'q'])
+    clocked(() => (inputs.at(-1).geomFrom ? 1.8 : 9))
     const told = timesLeft()
     await store.computeDepthMaps(full)
-    const { gpu } = kept.profile().rates['depth-full']
-    // Each map's 10,000 pixels against its ten sources, in 10 s.
-    expect(gpu).toBe(10_000)
+    // Each map's 10,000 pixels against its ten sources, in 9 s.
+    const speed = () => kept.profile().rates['depth-full'].gpu
+    expect(speed()).toBeCloseTo(100_000 / 9)
     await store.computeDepthMaps({ ...full, keepMaps: false })
     // The geometric pass still to come: 0.3 of the first at first, then 0.2.
     expect(told()).toEqual(['3 min', '2 min', '20 s', '2 min', '1 min', '20 s'])
+    // Not from fewer, as in a run that adds a few photos.
+    photos(sixteen)
+    clocked(() => 20)
+    await store.computeDepthMaps({ ...full, keepMaps: false })
+    expect(speed()).toBeCloseTo(100_000 / 9)
+  })
+
+  it('takes no speed from maps at Low, after which Automatic times a photo at Medium', async () => {
+    const kept = preferences()
+    photos([...sixteen, 'q'])
+    for (const im of useImagesStore().images) im.meta = { width: 4000, height: 3000 }
+    clocked(() => 10)
+    worker.rates = { webgpu: 1e7, wasm: 1e3 }
+    const { maxDim: _set, ...unset } = full
+    const speed = () => kept.profile().rates['depth-full']
+    await store.computeDepthMaps({ ...unset, quality: 'low' })
+    // The timing before the run, of a map of 500 × 375 pixels.
+    expect(speed()).toMatchObject({ gpu: worker.rates.webgpu, size: { gpu: 500 * 375 } })
+    const timed = workers.measureDepthMaps.mock.calls.length
+    await store.computeDepthMaps({ ...unset, quality: 'auto' })
+    const again = workers.measureDepthMaps.mock.calls.slice(timed).map(([asked]) => asked)
+    expect(again.filter((m) => m.processor === 'webgpu').map((m) => m.settings.maxDim)).toEqual([1000])
+    // Then the speed of the maps that it made.
+    expect(speed()).toMatchObject({ gpu: (2000 * 1500 * 10) / 10, size: { gpu: 2000 * 1500 } })
   })
 
   it('leaves a night asleep out of the time left, and of what the next run is told', async () => {

@@ -16,7 +16,9 @@ vi.mock('../../utils/localPrefs.js', async (original) => ({
 vi.mock('../../workers/gpu/deviceAdapter.js', () => ({ requestGpuAdapter: async () => at.adapter }))
 
 // 10 maps of 1000 units each.
-const work = () => ({ units: 10_000, maps: 10, workers: 1, equalResults: false })
+const work =
+  (size = 1000) =>
+  () => ({ units: 10_000, maps: 10, workers: 1, equalResults: false, size })
 let build = 0
 
 /** A choice with `rates` units a second as what each processor measures, on a whole photo
@@ -29,6 +31,7 @@ async function choose({
   rates = {},
   whole = true,
   forTime,
+  size,
   engine = `e${build}`,
 } = {}) {
   const measured = []
@@ -42,7 +45,15 @@ async function choose({
       ? { ms: 10_000, done: false, failed: null, units: 100, samples }
       : { ms: 1000, done: true, failed: null, units: rate, whole: whole === 'slow' ? wholeMs > 2000 : whole }
   }
-  const got = await chooseDepthRun({ selected, useGpu, info: { engine }, work, measure, forTime, log: () => {} })
+  const got = await chooseDepthRun({
+    selected,
+    useGpu,
+    info: { engine },
+    work: work(size),
+    measure,
+    forTime,
+    log: () => {},
+  })
   return { ...got, measured }
 }
 
@@ -189,16 +200,52 @@ describe('chooseDepthRun', () => {
     expect([kept.measured, kept.rates.gpu, kept.decision.estimateS]).toEqual([[], 100, null])
     expect(timeFor(kept.rates, 'gpu', 1000).seconds).toBeNull()
     // Where the time is asked for, the GPU is measured again, on a whole photo that takes long.
-    const whole = await choose({ rates: { gpu: 100 }, whole: 'slow', forTime: true })
+    const whole = await choose({ rates: { gpu: 100 }, whole: 'slow', forTime: 1000 })
     expect([whole.measured, timeFor(whole.rates, 'gpu', 1000).seconds]).toEqual([['full gpu'], 10])
-    expect((await choose({ forTime: true })).measured).toEqual([])
+    expect((await choose({ forTime: 1000 })).measured).toEqual([])
   })
 
   it('takes the speed of a run in place of the timing before it, and leaves the other processor', async () => {
     const timed = await choose({ rates: { gpu: 100, cpu: 5 }, whole: false })
-    keepDepthPace(timed, { gpu: true, rate: 250 }, work())
-    const { rates, measured } = await choose({ forTime: true })
+    keepDepthPace(timed, { gpu: true, rate: 250 }, work()())
+    const { rates, measured } = await choose({ forTime: 4000 })
     expect([rates.gpu, rates.cpu, rates.crop, measured]).toEqual([250, 5, { cpu: true }, []])
+  })
+
+  // Maps of 250 pixels were timed: those of 4000 are 16 times as large, those of 1000 four times.
+  it('times a photo again where only far smaller maps were timed', async () => {
+    await choose({ rates: { gpu: 100 }, size: 250 })
+    expect(await choose({ size: 1000 })).toMatchObject({ measured: [], rates: { gpu: 100 } })
+    const known = await chooseDepthRun({ useGpu: true, info: { engine: `e${build}` }, work: work(4000), log: () => {} })
+    expect([known.decision.estimateS, timeFor(known.rates, 'gpu', 1000).seconds]).toEqual([null, null])
+    const again = await choose({ rates: { gpu: 200 }, size: 1000, forTime: 4000 })
+    expect([again.measured, timeFor(again.rates, 'gpu', 1000).seconds]).toEqual([['full gpu'], 5])
+  })
+
+  it('knows the GPU from a run with another number of CPU workers, and not the CPU', async () => {
+    await choose({ rates: { gpu: 100, cpu: 5 } })
+    const fewer = () => ({ ...work()(), workers: 3 })
+    const measure = vi.fn(async () => ({ ms: 1000, done: true, failed: null, units: 7, whole: true }))
+    const got = await chooseDepthRun({
+      useGpu: true,
+      info: { engine: `e${build}` },
+      work: fewer,
+      measure,
+      log: () => {},
+    })
+    // As slow a GPU has the CPU timed beside it.
+    expect(measure.mock.calls.map(([, processor]) => processor)).toEqual([CPU])
+    expect([got.backend, got.rates.gpu, got.rates.cpu]).toEqual([GPU, 100, 21])
+  })
+
+  it('leaves what the session knows of the other processor, as the speed of a run is kept', async () => {
+    const failed = await choose({ selected: 'full', rates: { gpu: new Error('lost'), cpu: 5 } })
+    keepDepthPace(failed, { gpu: false, rate: 8 }, work()())
+    const { rates, measured } = await choose({ selected: 'full', rates: { gpu: 1000 } })
+    expect([rates.cpu, !!rates.failed.gpu, measured]).toEqual([8, true, []])
+    // Another session times the GPU anew, and has the speed of the run.
+    const kept = [...at.kept.values()].join()
+    expect([kept.includes('"cpu":8'), kept.includes('failed')]).toEqual([true, false])
   })
 
   // A weak GPU, by the measurement itself: its first call takes more than half the time limit,
@@ -228,7 +275,13 @@ describe('chooseDepthRun', () => {
       // The samples are the worker's to word for the log.
       return timeSizes(unitAt, sizes, { ...clock, limitMs }).then((got) => ({ ...got, samples: [] }))
     }
-    const got = await chooseDepthRun({ useGpu: true, info: { engine: `e${build}` }, work, measure, log: () => {} })
+    const got = await chooseDepthRun({
+      useGpu: true,
+      info: { engine: `e${build}` },
+      work: work(),
+      measure,
+      log: () => {},
+    })
     expect([got.method, got.backend, got.reason]).toEqual(['fast', CPU, REASONS.cpuFaster])
   })
 

@@ -181,11 +181,11 @@ const extendState = computed(() => {
 // Keep valid depth maps: each camera's key as a depth run would hand it over, computed
 // while the dialog is open and again only when the model, images or frame change.
 const depthCameraKeysNow = computed(() => (depthMapsOpen.value ? reconstructionStore.depthCameraKeys() : {}))
+// The Region of a depth run: one object until it changes, as the dialog plans for it.
+const depthRegion = computed(() => (depthMapsOpen.value ? reconstructionStore.activeRegion() : null))
 // The photos a depth run gives a map: with a Region, those that see it.
 const depthPhotos = computed(() =>
-  depthMapsOpen.value && reconstructionStore.activeRegion()
-    ? reconstructionStore.depthPhotoCount()
-    : enabledCameras.value.cameras,
+  depthRegion.value ? reconstructionStore.depthPhotoCount() : enabledCameras.value.cameras,
 )
 // The sidebar's Detect / Match features… on a selection: how many of the images the
 // sparse model holds, and how many have keypoints to match.
@@ -619,7 +619,7 @@ const exportingFootprints = computed(
       :saved-maps="reconstructionStore.depthMapsMeta"
       :saved-maps-key="reconstructionStore.depthMapsKey"
       :camera-keys="depthCameraKeysNow"
-      :region="reconstructionStore.activeRegion()"
+      :region="depthRegion"
       :model="reconstructionStore.mainSparseCloud"
       :scene-type="currentSceneType"
       :prefill="depthMapsPrefill"

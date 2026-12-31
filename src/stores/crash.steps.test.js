@@ -766,6 +766,32 @@ describe('a depth run', () => {
     expect((await opfs.readProject(PROJECT)).depthDetail.detail).toBe(detail)
   })
 
+  it.each([
+    ['left to WebSfM', 'auto', 'medium', 'medium'],
+    ['picked by hand', 'high', 'high', undefined],
+  ])('a stopped run that cannot continue starts again with its detail %s', async (_, quality, detail, kept) => {
+    const measure = vi.spyOn(workers, 'measureDepthMaps').mockResolvedValue(quick)
+    const root = memoryDirectory()
+    await prepare(await open(root))
+    const tab = await inNewTab(root)
+    const last = tab.images.images.at(-1)
+    tab.images.setImagesEnabled([last.id], false)
+    stopBefore = (pass) => pass === 'geometric'
+    await tab.recon.computeDepthMaps({ ...automatic, quality })
+    await settled()
+    const [journal] = await opfs.loadRunJournals(PROJECT)
+    expect([journal.settings.quality, journal.auto]).toEqual(['high', quality === 'auto' || undefined])
+
+    // One photo more, which a choice made now does not take at High.
+    stopBefore = () => false
+    measure.mockResolvedValue(noSpeed)
+    tab.images.setImagesEnabled([last.id], true)
+    await tab.recon.computeDepthMaps({ ...journal.settings, useGpu: false }, null, { resume: journal })
+    await settled()
+    expect((await opfs.loadDepthIndex(PROJECT)).settings.quality).toBe(detail)
+    expect((await opfs.readProject(PROJECT)).depthDetail?.detail).toBe(kept)
+  })
+
   // The choice for three photos, then all four, or the three again after one run at Low.
   it.each([
     ['with another photo it is made again, and its maps are asked about', true, 'medium', 'noEstimate', 3],
@@ -789,6 +815,15 @@ describe('a depth run', () => {
     expect(preview).toMatchObject({ detail, reason })
     const confirmStart = vi.fn(async () => true)
     const asked = { ...automatic, keepMaps: true }
+    if (more) {
+      // With nobody to ask, the log says it.
+      const { recon } = await inNewTab(root.copy())
+      await recon.computeDepthMaps(asked)
+      const warned = useLog().entries.value.filter((e) => e.level === 'warn' && /saved depth maps have/.test(e.message))
+      expect(warned.map((e) => /The \d+/.exec(e.message)[0])).toEqual(['The 3'])
+      vi.stubGlobal('navigator', storageNavigator(root))
+      setActivePinia(tab.pinia)
+    }
     await tab.recon.computeDepthMaps(asked, null, { confirmStart, shownDetail: detail })
     const told = confirmStart.mock.calls.map(([notice]) => render(notice.message)).join()
     if (replaced) expect(told).toContain(`The ${replaced} saved depth maps have another detail`)

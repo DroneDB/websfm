@@ -12,6 +12,8 @@
 //                    from project to project and not alike for the two (for texture, the
 //                    pixels of a z-buffer and the faces of the mesh). Rates measured at
 //                    another cost are converted, and hold only near it (ratesFor)
+//   size             the pixels of a piece of the work (a depth map), where a rate of far
+//                    smaller ones tells no time (ratesFor)
 //   gpuTooSmall      the step's plan of the GPU memory (vramPlan.js) found no way to run there,
 //                    also in the smallest tiles
 //   ramBytes         { gpu, cpu }: what the step holds in RAM on each processor
@@ -27,7 +29,7 @@
 //                    take at the worst follows from it with nothing measured (measuringPays)
 // `budget` = { freeRamBytes, forced: null | 'webgpu' | 'wasm' }.
 
-import { chosenFor, entriesOf, isMeasured, reachOf, workDistance } from './machineProfile.js'
+import { chosenFor, entriesOf, isMeasured, reachOf, tellsNoTime, workDistance } from './machineProfile.js'
 import { COMPUTE_TUNING } from './tuning.js'
 
 export const GPU = 'webgpu'
@@ -79,6 +81,8 @@ export function measuringPays(work) {
  * it, the rates converted to what a unit costs here, or null where there is none from the
  * same number of workers and at most `remeasureFactor` times larger or smaller (none but this
  * very work with `keepsChoice`). A step that gives no `unitCost` takes the rates as they are.
+ * `small` marks a side whose rate is of maps far smaller than those of the work (`size`, in
+ * pixels): it serves to choose, and tells no time.
  */
 export function ratesFor(step, work, profile) {
   let entry = null,
@@ -94,12 +98,15 @@ export function ratesFor(step, work, profile) {
     if (!(rate > 0)) return null
     return then > 0 && now > 0 ? (rate * then) / now : rate
   }
+  const isSmall = (side) => work.size > COMPUTE_TUNING.sizeReach * entry.size?.[side]
   const here = ({ gpu, cpu }) => ({ gpu: convert(gpu, 'gpu'), cpu: convert(cpu, 'cpu') })
   return {
     ...here(entry),
     ...(entry.atMost && { atMost: here(entry.atMost) }),
     ...(entry.late && { late: here(entry.late) }),
     ...(entry.crop && { crop: entry.crop }),
+    ...(entry.size && { size: entry.size }),
+    ...((isSmall('gpu') || isSmall('cpu')) && { small: { gpu: isSmall('gpu'), cpu: isSmall('cpu') } }),
     ...(entry.failed && { failed: entry.failed }),
   }
 }
@@ -160,7 +167,7 @@ export function decide(step, work, profile, budget = {}) {
       workers: work.workers ?? 1,
       batch: work.batch ?? 1,
       tilePx: work.tilePx ?? null,
-      estimateS: known > 0 && !entry?.crop?.[side] ? work.units / known : null,
+      estimateS: known > 0 && !tellsNoTime(entry, side) ? work.units / known : null,
       atLeast: !(rate > 0) && bound > 0,
       probe,
       reason,

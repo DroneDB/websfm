@@ -40,7 +40,6 @@ import {
   depthMapScale,
   fittingDetail,
   isAlignmentStep,
-  longestSide,
 } from '../core/dronedb/capacityGate.js'
 
 // The steps as the log names them, with the console source of each.
@@ -130,6 +129,7 @@ function createRunGuards({ interactive }) {
 
   const allPhotos = () =>
     imagesStore.images.map((im) => ({
+      id: im.id,
       uuid: im.uuid,
       width: im.meta?.width,
       height: im.meta?.height,
@@ -140,7 +140,10 @@ function createRunGuards({ interactive }) {
   // Sparse Model takes the features of every enabled photo: too many of them are told before
   // they are detected, as its own plan can speak only after the matching.
   function checkFeatures(settings) {
-    const photos = enabledPhotos().map((p) => (settings.overwrite ? { ...p, keypoints: null } : p))
+    // A selection is detected again whatever it has, and the others keep what they have.
+    const only = settings.onlyIds?.length ? new Set(settings.onlyIds) : null
+    const isAgain = (p) => (only ? only.has(p.id) : !!settings.overwrite)
+    const photos = enabledPhotos().map((p) => (isAgain(p) ? { ...p, keypoints: null } : p))
     const detect = { ...settings, sceneType: settings.sceneType ?? projects.currentSceneType ?? null }
     return featureCheck(photos, detect, {
       roomBytes: stepSettings().ramBudgetBytes,
@@ -159,9 +162,9 @@ function createRunGuards({ interactive }) {
   // without them) from the run's record.
   function mapScale() {
     const maps = recon.depthMapsMeta.length ? recon.depthMapsMeta : [...recon.depthMaps.values()]
-    return depthMapScale(maps, allPhotos()) ?? DETAIL_SCALE[recon.depthSummary?.settings?.quality] ?? null
+    return depthMapScale(maps, placedPhotos()) ?? DETAIL_SCALE[recon.depthSummary?.settings?.quality] ?? null
   }
-  const depthScale = (settings) => askedDepthScale(settings, allPhotos())
+  const depthScale = (settings) => askedDepthScale(settings, placedPhotos())
 
   function stop(step, verdict, rerun) {
     const reason = reasonOf(step, verdict)
@@ -198,7 +201,7 @@ function createRunGuards({ interactive }) {
       if (!limits) return null
       const scale = step === 'depth' ? depthScale(settings) : mapScale()
       const photos = isAlignmentStep(step) ? enabledPhotos() : placedPhotos()
-      const verdict = capacityCheck({ step, limits, photos, longest: longestSide(allPhotos()), scale })
+      const verdict = capacityCheck({ step, limits, photos, scale })
       return verdict ?? (step === 'detect' ? checkFeatures(settings) : null)
     },
     stop,
@@ -207,7 +210,7 @@ function createRunGuards({ interactive }) {
       const limits = projectLimits()
       if (!limits) return null
       const scale = mapScale()
-      const suggestedDetail = scale ? fittingDetail(placedPhotos(), limits, scale, longestSide(allPhotos())) : null
+      const suggestedDetail = scale ? fittingDetail(placedPhotos(), limits, scale) : null
       return stop(step, { reason: 'memory', suggestedDetail })
     },
     confirmAdjust: () => confirmGcpAccuracy({ interactive: interactive() }),

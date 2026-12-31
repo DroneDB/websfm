@@ -9,5 +9,7 @@ export { parseLaunchRecord } from './launchRecord.js'
 /** The keypoints a photo is forecast to have at the default settings. */
 export const KEYPOINTS_PER_PHOTO = DETECT_SIFT_DEFAULTS.maxKeypoints * FEATURE_FORECAST.capShare
 
-/** The most keypoints of a project that starts with a tab budget of `memBudgetGb`. */
-export const mostKeypointsFor = (memBudgetGb) => mostKeypoints({ memBudgetGb, perPhoto: KEYPOINTS_PER_PHOTO })
+/** The most keypoints of a project that starts with a tab budget of `memBudgetGb`. `knowsHeap`:
+ *  false for a browser that does not tell its heap (Firefox, Safari), where they are fewer. */
+export const mostKeypointsFor = (memBudgetGb, { knowsHeap = true } = {}) =>
+  mostKeypoints({ memBudgetGb, perPhoto: KEYPOINTS_PER_PHOTO, knowsHeap })

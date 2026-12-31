@@ -91,13 +91,15 @@ it('sums the photos, taking the size from the record id', () => {
   expect(photoSummary([records[1]])).not.toHaveProperty('workingMegapixels')
 })
 
-it('states the depth maps of the aligned photos, at the size the largest photo gives them', () => {
+it('states the depth maps of the aligned photos, at the size the largest of them gives', () => {
   const records = [
     { uuid: 'large', meta: { width: 8000, height: 6000 } },
     { uuid: 'small', meta: { width: 4000, height: 3000 } },
   ]
   const working = (placed) => photoSummary(records, 'medium', placed).workingMegapixels
-  expect(working(['small'])).toBe(3)
+  expect(working(['small'])).toBe(0.75)
   expect(working([])).toBe(6)
   expect(working(null)).toBe(6)
+  const maps = [{ uuid: 'small', width: 2000, height: 1500 }]
+  expect(projectDetail(records, { maps, settings: null }, ['small'])).toBe('high')
 })

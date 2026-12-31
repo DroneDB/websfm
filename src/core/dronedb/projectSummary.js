@@ -6,7 +6,7 @@
 import { imageFileSize } from '../io/imageDuplicates.js'
 import { DATASET_DOCUMENT_PATH, isSafeArchiveEntry } from '../io/projectArchive.js'
 import { DEPTHMAP_DEFAULTS, DEPTHMAP_QUALITY_META } from '../defaults.user.js'
-import { DETAIL_SCALE, askedDepthScale, depthMapScale, longestSide, mapPixels, nearestDetail } from './capacityGate.js'
+import { DETAIL_SCALE, askedDepthScale, depthMapScale, mapPixels, nearestDetail } from './capacityGate.js'
 import { HUB_BUILD_NUMBER } from './hubBuild.js'
 
 export { DATASET_DOCUMENT_PATH }
@@ -40,8 +40,14 @@ export function referencePhotos(records, { datasetHashes = null, hasOriginal = (
     .map((r) => ({ uuid: r.uuid, path: r.datasetPath, hash: r.hash }))
 }
 
-const sizesOf = (records) =>
-  (records ?? []).map((r) => ({ uuid: r.uuid, width: r.meta?.width, height: r.meta?.height }))
+// The sizes of the photos that get depth maps: those the alignment `placed` (their uuids),
+// all of them without an alignment.
+function mappedSizes(records, placed) {
+  const known = new Set(placed)
+  return (records ?? [])
+    .filter((r) => !known.size || known.has(r.uuid))
+    .map((r) => ({ uuid: r.uuid, width: r.meta?.width, height: r.meta?.height }))
+}
 
 /**
  * The detail a project is worked on at: that of its depth maps, else of its last Depth
@@ -51,10 +57,11 @@ const sizesOf = (records) =>
  * @param {{ maps?: object[]|null, settings?: object|null }} made `maps` the entries of the
  *   index of the depth maps; `settings` the last run's settings of the Depth Maps dialog,
  *   which keeps only what differs from the defaults
+ * @param {string[]|null} [placed] as in photoSummary
  * @returns {string|null} depth-map quality ('low' … 'ultra')
  */
-export function projectDetail(records, { maps, settings }) {
-  const photos = sizesOf(records)
+export function projectDetail(records, { maps, settings }, placed = null) {
+  const photos = mappedSizes(records, placed)
   const scale =
     depthMapScale(maps ?? [], photos) ??
     (settings ? askedDepthScale({ ...DEPTHMAP_DEFAULTS, ...settings }, photos) : null)
@@ -79,13 +86,7 @@ export function photoSummary(records, detail = null, placed = null) {
     pixels += (r.meta?.width || 0) * (r.meta?.height || 0)
     photoBytes += imageFileSize(r) ?? 0
   }
-  const photos = sizesOf(records)
-  const known = new Set(placed)
-  const working = mapPixels(
-    known.size ? photos.filter((p) => known.has(p.uuid)) : photos,
-    DETAIL_SCALE[detail] ?? DETAIL_SCALE.medium,
-    longestSide(photos),
-  )
+  const working = mapPixels(mappedSizes(records, placed), DETAIL_SCALE[detail] ?? DETAIL_SCALE.medium)
   return {
     photos: records?.length ?? 0,
     megapixels: toMegapixels(pixels),

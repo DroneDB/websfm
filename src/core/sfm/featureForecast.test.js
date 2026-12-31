@@ -39,5 +39,6 @@ describe('the features Sparse Model will have to take', () => {
     const most = [5, 10, 24].map((memBudgetGb) => mostKeypoints({ memBudgetGb, perPhoto: 8500 }))
     expect(most).toEqual([...most].sort((a, b) => a - b))
     expect(most[0]).toBeGreaterThan(500 * 8500)
+    expect(mostKeypoints({ memBudgetGb: 5, perPhoto: 8500, knowsHeap: false })).toBeLessThan(most[0])
   })
 })

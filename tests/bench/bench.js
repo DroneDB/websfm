@@ -16,6 +16,7 @@ import FindGcpsModal from '/src/components/modals/georef/FindGcpsModal.vue'
 import '/src/style.css'
 import { useLog } from '/src/composables/useLog.js'
 import { restoreKeptFlags } from '/src/stores/tuningOverrides.js'
+import { stepSettings } from '/src/stores/memory.js'
 import { useProjectsStore } from '/src/stores/useProjectsStore.js'
 import { useImagesStore } from '/src/stores/useImagesStore.js'
 import { useSensorsStore } from '/src/stores/useSensorsStore.js'
@@ -3210,6 +3211,13 @@ window.bench = {
     await projects.loadIndex()
     await projects.createProject(name, sceneType, crs)
     return projects.currentProjectId
+  },
+
+  // Config `launchLimits`: the open project gets the limits of a launch from the Hub, as
+  // useHubStart.js stores them. → what a step may use now, in bytes.
+  async setLaunchLimits(limits) {
+    await projects.setDatasetLink(projects.currentProjectId, { limits, limitsScope: 'tab' })
+    return { stepBytes: stepSettings().ramBudgetBytes }
   },
 
   // files: [{ url, name }] served by the runner from the dataset folder.

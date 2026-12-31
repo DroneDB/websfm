@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { askedDepthScale, capacityCheck, DETAIL_SCALE, depthMapScale, mapPixels } from './capacityGate.js'
+import { fitDepthQuality } from '../dense/depthMap.js'
+import { workingPixels } from '../dense/memBudget.js'
 import { createRunEstimate } from './capacityGateEstimate.js'
 
 const photos = (n, mp) => Array.from({ length: n }, (_, i) => ({ uuid: `p${i}`, width: mp * 1000, height: 1000 }))
@@ -54,12 +56,28 @@ describe('whether a step fits the computer', () => {
     const big = { uuid: 'big', width: 8000, height: 6000 }
     const small = { uuid: 'small', width: 4000, height: 3000 }
     expect(mapPixels([big, small], DETAIL_SCALE.medium)).toBe(2 * 3e6)
-    // Also where the large photo itself gets none.
-    expect(mapPixels([small], DETAIL_SCALE.medium, 8000)).toBe(3e6)
     const map = { width: 2000, height: 1500 }
     const maps = [{ uuid: 'small', ...map }]
     expect(depthMapScale(maps, [big, small])).toBe(DETAIL_SCALE.medium)
     expect(depthMapScale(maps, [small])).toBe(DETAIL_SCALE.high)
+  })
+
+  it.each([
+    ['low', [[5472, 3648]]],
+    ['medium', [[2736, 1824]]],
+    [
+      'high',
+      [
+        [8000, 6000],
+        [4000, 3000],
+        [3000, 4000],
+      ],
+    ],
+  ])('counts at %s the pixels Depth Maps plans for the same photos', (quality, sides) => {
+    const sizes = sides.map(([width, height]) => ({ width, height }))
+    const { maxDim } = fitDepthQuality({ quality, sizes, budget: Infinity })
+    const planned = sizes.reduce((sum, s) => sum + workingPixels(s.width, s.height, maxDim), 0)
+    expect(mapPixels(sizes, askedDepthScale({ quality }, sizes)) / planned).toBeCloseTo(1, 2)
   })
 
   it('reads the detail of the depth maps from their sizes, and of a run from its settings', () => {

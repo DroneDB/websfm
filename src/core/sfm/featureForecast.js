@@ -104,14 +104,17 @@ export function featureCheck(photos, settings, memory) {
   }
 }
 
-// The heap of a Chromium renderer or worker on a desktop computer.
+// The heap of a Chromium renderer or worker on a desktop computer. Firefox and Safari do not
+// tell theirs, and then the plan holds everything to a share of the step's memory.
 const CHROMIUM_HEAP_BYTES = 4 * GiB
 
 /**
  * The most keypoints of a project that starts with a tab budget of `memBudgetGb`, in photos
  * of `perPhoto` keypoints each: for a host that says before the launch what fits.
+ * `knowsHeap`: false for a browser that does not tell its heap.
  */
-export function mostKeypoints({ memBudgetGb, perPhoto }) {
-  const memory = { roomBytes: workingBytesFor(memBudgetGb * GiB), heapLimitBytes: CHROMIUM_HEAP_BYTES }
+export function mostKeypoints({ memBudgetGb, perPhoto, knowsHeap = true }) {
+  const roomBytes = workingBytesFor(memBudgetGb * GiB)
+  const memory = { roomBytes, heapLimitBytes: knowsHeap ? CHROMIUM_HEAP_BYTES : null }
   return largest(1e9, (keypoints) => sparseTakes({ keypoints, images: keypoints / perPhoto }, memory))
 }

@@ -11,6 +11,8 @@ import { useReconstructionStore } from '../stores/useReconstructionStore.js'
 import { lodWait } from '../stores/reconstruction/cloudLod.js'
 import { createWorkflow, createWorkflowBlock } from '../core/workflow.js'
 import { DEPTHMAP_DEFAULTS, MESH_DEFAULTS, MESH_PRESETS } from '../core/defaults.user.js'
+import { fitDepthQuality } from '../core/dense/depthMap.js'
+import { workingPixels } from '../core/dense/memBudget.js'
 import { confirmDialog } from './useConfirmations.js'
 import { useComputeSettings } from './useComputeSettings.js'
 import { useDialogSettings } from './useDialogSettings.js'
@@ -80,22 +82,28 @@ describe('a step that does not fit', () => {
     expect(runs.depth).toHaveBeenCalledOnce()
   })
 
-  // A small photo beside one of 20 MP gets a map of up to a quarter of the large one's side.
+  // The one photo of 20 MP is not placed, so it gets no map and does not set the size of the others'.
   it.each([
-    [80, 'stopped'],
-    [69, 'started'],
-  ])('measures %i small photos at the size the whole project gives their maps: %s', async (n, outcome) => {
-    const { pipeline, runs } = open(n + 1)
+    ['medium', 'started'],
+    ['high', 'stopped'],
+  ])('measures the placed photos at the size Depth Maps gives them, at %s: %s', async (quality, outcome) => {
+    const { pipeline, runs } = open(81)
     const [, ...small] = useImagesStore().images
     for (const im of small) im.meta = { width: 2736, height: 1824 }
-    const placed = new Map(small.map((im) => [im.uuid, {}]))
-    useReconstructionStore().clouds = [{ id: 's', kind: 'sparse', cameras: placed, points: [] }]
-    await pipeline.runComputeDepthMaps({ quality: 'medium' })
-    expect(runs.depth).toHaveBeenCalledTimes(outcome === 'started' ? 1 : 0)
-    // The same photos and size for a later step, from the maps there are.
-    useReconstructionStore().depthMapsMeta = small.map((im) => ({ uuid: im.uuid, width: 1368, height: 912 }))
+    const recon = useReconstructionStore()
+    recon.clouds = [{ id: 's', kind: 'sparse', cameras: new Map(small.map((im) => [im.uuid, {}])), points: [] }]
+    const sizes = small.map((im) => im.meta)
+    const { maxDim } = fitDepthQuality({ quality, sizes, budget: Infinity })
+    const fits =
+      sizes.reduce((sum, s) => sum + workingPixels(s.width, s.height, maxDim), 0) <= LIMITS.maxGigapixels * 1e9
+    expect(fits).toBe(outcome === 'started')
+
+    await pipeline.runComputeDepthMaps({ quality })
+    expect(runs.depth).toHaveBeenCalledTimes(fits ? 1 : 0)
+    // The same for a later step, from the maps there are.
+    recon.depthMapsMeta = small.map((im) => ({ uuid: im.uuid, width: maxDim, height: (maxDim * 2) / 3 }))
     const dem = await pipeline.runGenerateDem({})
-    expect(dem.reason?.includes('Medium detail') ?? false).toBe(outcome === 'stopped')
+    expect(dem.reason?.includes('Medium detail fits') ?? false).toBe(!fits)
   })
 
   it('is stopped before the detection when Sparse Model could not take the features', async () => {
@@ -120,6 +128,14 @@ describe('a step that does not fit', () => {
     const { pipeline, runs } = open(700, { limits: { ...LIMITS, maxGigapixels: 1 } })
     useImagesStore().images[0].kpStatus = null
     await pipeline.runDetect({ maxKeypoints: 10_000 })
+    expect(runs.detect).toHaveBeenCalledOnce()
+  })
+
+  it('counts a selection that is detected again as new, and the others as they are', async () => {
+    const { pipeline, runs } = open(700, { limits: { ...LIMITS, maxGigapixels: 1 } })
+    const ids = useImagesStore().images.map((im) => im.id)
+    expect((await pipeline.runDetect({ onlyIds: ids })).reason).toContain('million keypoints')
+    await pipeline.runDetect({ onlyIds: ids.slice(0, 10), overwrite: true })
     expect(runs.detect).toHaveBeenCalledOnce()
   })
 

@@ -131,13 +131,13 @@ export function createDatasetProjects({
       .catch(() => null)
 
   // The detail to state for the project, from its files as they are now.
-  async function detailOf(id) {
+  async function detailOf(id, placed) {
     const [data, index, dialogs] = await Promise.all([
       opfs.readProject(id),
       opfs.loadDepthIndex(id),
       jsonOf(id, DIALOGS_PATH),
     ])
-    return projectDetail(data?.images, { maps: index?.maps, settings: dialogs?.['depth-maps'] })
+    return projectDetail(data?.images, { maps: index?.maps, settings: dialogs?.['depth-maps'] }, placed)
   }
 
   // The photos of the saved main sparse model, null without one.
@@ -152,13 +152,14 @@ export function createDatasetProjects({
     await flushPersistence()
     const project = projectEntry(id)
     if (!project) throw new Error('project not found')
+    const placed = await placedOf(id)
     return planProjectArchive({
       projectId: id,
       project,
       appVersion,
       location: location ?? project.dataset,
-      detail: detail ?? (await detailOf(id)) ?? project.dataset?.limits?.detail,
-      placed: await placedOf(id),
+      detail: detail ?? (await detailOf(id, placed)) ?? project.dataset?.limits?.detail,
+      placed,
       datasetHashes,
       onLog,
     })

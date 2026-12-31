@@ -9,6 +9,7 @@ import { useGcpsStore } from './useGcpsStore.js'
 import { useProjectMerge } from '../composables/useProjectMerge.js'
 import { useProjectsStore } from './useProjectsStore.js'
 import { lastDialogSettings } from '../composables/useDialogSettings.js'
+import { stamped } from '../core/earlierDefaults.js'
 import { flushPersistence, persistenceFailures } from '../utils/persistence.js'
 import { readProjectFileInfo } from '../utils/projectFile.js'
 import { readZipIndex, zipEntryBlob, zipParts } from '../utils/zip.js'
@@ -192,7 +193,18 @@ describe('a project saved to a dataset', () => {
     const source = await seed()
     const { uuid } = source.images.images[0]
     const detail = async () => (await source.projects.planDatasetSave(source.id)).summary.detail
-    await writeProjectSource(source.id, 'internal/dialogs.json', JSON.stringify({ 'depth-maps': { quality: 'low' } }))
+    const lastRun = (file) => writeProjectSource(source.id, 'internal/dialogs.json', JSON.stringify(file))
+    await lastRun({ 'depth-maps': { quality: 'low' } })
+    expect(await detail()).toBe('low')
+    // An earlier file leaves out Medium, the default then; one of today the automatic detail,
+    // which is none before a run chose one, also for a project started with it.
+    await source.projects.setDatasetLink(source.id, { limits: { detail: 'auto' } })
+    await lastRun({ 'version': 2, 'depth-maps': {} })
+    expect(await detail()).toBe('medium')
+    await lastRun(stamped({ 'depth-maps': {} }))
+    expect(await detail()).toBeNull()
+    // The detail the project keeps, before its last run's.
+    await source.projects.setDepthDetail(source.id, 'low')
     expect(await detail()).toBe('low')
     const maps = [{ uuid, width: 2000, height: 1500 }]
     await writeProjectSource(source.id, 'depthmaps/index.json', JSON.stringify({ version: 1, maps }))

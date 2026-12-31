@@ -5,13 +5,20 @@
 // utils/projectFile.js.
 import { imageFileSize } from '../io/imageDuplicates.js'
 import { DATASET_DOCUMENT_PATH, isSafeArchiveEntry } from '../io/projectArchive.js'
-import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
 import { AUTO_DETAIL } from '../dense/depthDetail.js'
-import { DETAILS, DETAIL_SCALE, askedDepthScale, depthMapScale, nearestDetail } from './capacityGate.js'
+import { DEPTHMAP_DEFAULTS, DEPTHMAP_QUALITY_META } from '../defaults.user.js'
+import { askedDepthScale, depthMapScale, nearestDetail } from './capacityGate.js'
 import { HUB_BUILD_NUMBER } from './hubBuild.js'
 
 export { DATASET_DOCUMENT_PATH }
 export const DATASET_SCHEMA = 1
+// The details a project can be at: never the automatic one.
+const DETAIL_LEVELS = DEPTHMAP_QUALITY_META.map((q) => q.id).filter((id) => id !== AUTO_DETAIL)
+
+// Whether a run with these settings of the dialog had a detail or a size of its own.
+const namesDetail = (settings) =>
+  !!settings && ((settings.quality ?? DEPTHMAP_DEFAULTS.quality) !== AUTO_DETAIL || settings.maxDim > 0)
+
 /** A project or photo ID that is safe as the name of a file or folder. */
 export const isSafeId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)
 
@@ -40,24 +47,21 @@ export function referencePhotos(records, { datasetHashes = null, hasOriginal = (
 }
 
 /**
- * The detail a project is worked on at: that of its depth maps, else the one it keeps, else
- * of its last Depth Maps run or, for a project that has none of them, or whose run left the
- * detail to WebSfM and chose none, null.
+ * The detail a project is worked on at: that of its depth maps, else of its last Depth
+ * Maps run or, for a project that has neither or whose run left the detail to WebSfM, null.
  *
  * @param {object[]} records photo records of project.json
- * @param {{ maps?: object[]|null, kept?: string|null, settings?: object|null }} made `maps`
- *   the entries of the index of the depth maps; `kept` the detail the project keeps;
- *   `settings` the last run's settings of the Depth Maps dialog, which keeps only what
- *   differs from the defaults
+ * @param {{ maps?: object[]|null, settings?: object|null }} made `maps` the entries of the
+ *   index of the depth maps; `settings` the last run's settings of the Depth Maps dialog,
+ *   which keeps only what differs from the defaults, or `{ quality }` of the detail that the
+ *   project keeps
  * @returns {string|null} depth-map quality ('low' … 'ultra')
  */
-export function projectDetail(records, { maps, kept = null, settings }) {
+export function projectDetail(records, { maps, settings }) {
   const photos = (records ?? []).map((r) => ({ uuid: r.uuid, width: r.meta?.width, height: r.meta?.height }))
-  const asked = settings && { ...DEPTHMAP_DEFAULTS, ...settings }
   const scale =
     depthMapScale(maps ?? [], photos) ??
-    DETAIL_SCALE[kept] ??
-    (asked && !(asked.quality === AUTO_DETAIL && !(asked.maxDim > 0)) ? askedDepthScale(asked, photos) : null)
+    (namesDetail(settings) ? askedDepthScale({ ...DEPTHMAP_DEFAULTS, ...settings }, photos) : null)
   return scale ? nearestDetail(scale) : null
 }
 
@@ -76,7 +80,7 @@ export function photoSummary(records, detail = null) {
   return {
     photos: records?.length ?? 0,
     megapixels: Math.round(pixels / 1000) / 1000,
-    detail: DETAILS.includes(detail) ? detail : null,
+    detail: DETAIL_LEVELS.includes(detail) ? detail : null,
     photoBytes,
   }
 }
@@ -109,7 +113,7 @@ export function readDatasetDocument(raw) {
   if (!isText(org) || !isText(ds)) return invalid('dataset')
   if (!isSafeDatasetPath(path)) return invalid('path')
   if (!summary || !['photos', 'megapixels', 'photoBytes'].every((k) => isCount(summary[k]))) return invalid('summary')
-  if (summary.detail != null && !DETAILS.includes(summary.detail)) return invalid('summary')
+  if (summary.detail != null && !DETAIL_LEVELS.includes(summary.detail)) return invalid('summary')
   if (!Array.isArray(references)) return invalid('list of references')
   const seen = new Set()
   for (const r of references) {

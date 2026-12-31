@@ -134,12 +134,12 @@ function createRunGuards({ interactive }) {
     const maps = recon.depthMapsMeta.length ? recon.depthMapsMeta : [...recon.depthMaps.values()]
     return depthMapScale(maps, allPhotos()) ?? DETAIL_SCALE[recon.depthSummary?.settings?.quality] ?? null
   }
+  const depthScale = (settings) => askedDepthScale(settings, enabledPhotos())
+
   // The automatic detail takes High only within the limits: its least is what is checked,
   // unless the project keeps a detail already.
-  const depthScale = (settings) => {
-    const quality = settings.quality === AUTO_DETAIL ? (recon.keptDepthDetail() ?? BASE_DETAIL) : settings.quality
-    return askedDepthScale({ ...settings, quality }, enabledPhotos())
-  }
+  const withDetail = (settings) =>
+    settings?.quality === AUTO_DETAIL ? { ...settings, quality: recon.keptDepthDetail() ?? BASE_DETAIL } : settings
 
   function stop(step, verdict, rerun) {
     const reason = reasonOf(step, verdict)
@@ -170,8 +170,9 @@ function createRunGuards({ interactive }) {
   return {
     limits: projectLimits,
     projectId: () => projects.currentProjectId,
-    depthScale,
-    check(step, settings) {
+    depthScale: (settings) => depthScale(withDetail(settings)),
+    check(step, asked) {
+      const settings = withDetail(asked)
       const limits = projectLimits()
       if (!limits) return null
       const scale = step === 'depth' ? depthScale(settings) : mapScale()

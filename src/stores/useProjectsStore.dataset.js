@@ -133,8 +133,9 @@ export function createDatasetProjects({
         .then(async (file) => file && JSON.parse(await file.text()))
         .catch(() => null),
     ])
-    const settings = readLastSettings(dialogs)['depth-maps']
-    return projectDetail(data?.images, { maps: index?.maps, kept: data?.depthDetail, settings })
+    const last = readLastSettings(dialogs)['depth-maps']
+    const settings = data?.depthDetail ? { quality: data.depthDetail } : last
+    return projectDetail(data?.images, { maps: index?.maps, settings })
   }
 
   async function planDatasetSave(id, { location, detail, datasetHashes, onLog } = {}) {

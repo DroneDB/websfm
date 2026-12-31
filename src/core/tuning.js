@@ -1469,7 +1469,7 @@ export const DENSE_TUNING = {
   depthHighMaxS: 1800,
   // A run keeps its own speed for the next one's estimate only from this many maps timed. Maps of
   // one project differ in cost: on six undisturbed runs of 32 to 243 photos any 16 maps in turn
-  // came within 11 % of the whole pass, any 4 within 23 % (2026-12-31).
+  // came within 11 % of the whole pass, any 4 within 23 %.
   //
   // stores/reconstruction/depthRun.js.
   depthPaceMaps: 16,

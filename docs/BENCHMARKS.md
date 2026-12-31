@@ -455,8 +455,8 @@ that only a fold would close and 0.1 % on loose triangles; slits are 0.3 % on Wa
 and 1 % on the noisy object (Conch).
 
 The price is time and memory: on the zoo the surface is 16 tiles (up to 2.0 GB each) and
-takes two to five minutes on a 16 GB budget, against seconds before; at 4 GB one tile
-follows another, on several threads; at 2 GB it is solved with larger leaves. Simplifying
+takes two to five minutes on a 16 GB budget, against seconds before; at 4 GB and
+below one tile follows another, on several threads, for the same mesh. Simplifying
 3.9 M solved triangles takes 15–35 s. The join, the simplification and the colouring that
 follow the solves take 0.8 GB for a mesh of 1 M triangles and 1.4 GB for one of 2.5 M,
 which the step's memory plan holds.

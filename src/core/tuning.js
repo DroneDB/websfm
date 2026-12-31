@@ -1870,8 +1870,8 @@ export const MESH_TUNING = {
   //
   // products/mesh.js solvedTriangles. Eighteen solves of five aerial blocks and an object in a
   // noisy setting, before the floating pieces go: 0.43 to 0.50 a node at 4.4 to 5.3 nodes a
-  // filled leaf, 0.55 to 0.67 at 7 to 8. Near the cap the solve makes 5 % fewer to 10 % more, and
-  // up to 23 % more of the object.
+  // filled leaf, 0.55 to 0.70 at 7 to 8. Near the cap the solve makes 5 % fewer to 10 % more, and
+  // 14 to 30 % more of the object.
   // The filled leaves alone make 2.1 to 5.1 each and were no measure.
   trianglesPerNode: 0.45,
   trianglesPerNoiseNode: 0.34,
@@ -1879,8 +1879,8 @@ export const MESH_TUNING = {
   // The memory of what follows the solve is set aside for this many times the triangles
   // counted so.
   //
-  // products/mesh.js prepareMesh. The solves made at most 1.26 times as many.
-  solvedTrianglesMargin: 1.35,
+  // products/mesh.js prepareMesh. The solves made at most 1.30 times as many.
+  solvedTrianglesMargin: 1.45,
   // How fast the triangles grow fewer with a larger leaf, for the first step to leaves that
   // hold the cap: with the square of the leaf where the cloud is a surface, more slowly where
   // it is thick with noise. The next steps take what the last one showed.

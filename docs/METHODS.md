@@ -2842,7 +2842,7 @@ cleanup below is part of the method.
   closing their seams, simplifying and colouring take about 180 B per solved triangle and 480 B
   per triangle of the mesh (measured: 1.4 GiB for 2.9 M solved triangles kept as 2.9 M, 5.4 GiB
   for 9.0 M kept as 8.8 M). The solved triangles are planned from the octree
-  (`solvedTriangles`, below), and a third more (`solvedTrianglesMargin`). The plan holds that beside a solve: over a pool the solver workers are ended first, a single
+  (`solvedTriangles`, below), and nearly half as many more (`solvedTrianglesMargin`). The plan holds that beside a solve: over a pool the solver workers are ended first, a single
   worker keeps its heap, and the tiles cut must not depend on the number of workers. Where the
   step does not hold both at the leaves asked, the surface is solved with larger ones, said
   before the start.
@@ -2888,7 +2888,7 @@ cleanup below is part of the method.
   fills far more leaves than its area says, and its octree tells. A surface has about 5 nodes
   a filled leaf and a cloud thick with noise 7 to 8, whose triangles are smaller shells: a node
   makes 0.45 solved triangles, and 0.34 more past 5.2 nodes a leaf (`solvedTriangles`: near
-  the cap the solves make 5 % fewer to 10 % more, and up to 23 % more in the thickest noise). The
+  the cap the solves make 5 % fewer to 10 % more, and up to 30 % more in the thickest noise). The
   triangles fall with the leaf to a power between 1.5 (thick with noise) and 2 (a plane), so a
   trial or two find the leaf that makes 96–100 % of the cap. The first trials count an eighth of
   the cloud, in blocks of 32 leaves spread evenly over it (`partOctree`), as each trial over a

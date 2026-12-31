@@ -1,6 +1,7 @@
 // The dialog settings a browser and a project keep, as they are read: those of an earlier
 // version hold its defaults and card values, which count as unset or as today's card.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { SETTINGS_VERSION } from '../core/earlierDefaults.js'
 
 const stored = vi.hoisted(() => ({ file: null, project: null }))
 vi.mock('../utils/opfs.js', () => ({
@@ -40,7 +41,7 @@ describe.each(rows)('settings saved with %s', (_name, op, saved, read) => {
     const all = await presets.loadDialogPresets()
     expect(all).toEqual({ [op]: [{ name: 'Mine', settings: read }] })
     await presets.writeDialogPresets(all)
-    expect(stored.file).toEqual({ version: 2, ...all })
+    expect(stored.file).toEqual({ version: SETTINGS_VERSION, ...all })
   })
 })
 

@@ -28,6 +28,7 @@ import { cameraCenter } from '../sfm/geometry.js'
 import { mix32, clampCellForBounds } from './voxelAccumulator.js'
 import { numOpt, boolOpt, DENSE_KNOB_RANGES } from './denseOptions.js'
 import { pluralize } from '../textFormat.js'
+import { maxOf } from '../stats.js'
 import { bigArrayCaps, fillArray } from '../bigArray.js'
 import { msg } from '../i18n/msg.js'
 import { memoryNotice } from '../memLedger.js'
@@ -640,6 +641,53 @@ export function balancedFusionSlabs(hist, cap, halo = 0, workers = 1) {
   return planFusionSlabs(hist, lo, halo)
 }
 
+// Fusion's two limits. The run's whole peak against the budget, and its ArrayBuffers against
+// what the tab's pool can hold (`poolCap`, at most memBudget.js MAX_BUDGET_BYTES).
+// Accumulators in wasm memory (core/bigArray.js) and a cloud past 2 GiB in shared
+// memory are outside the pool, so the budget may be the user's whole limit
+// (`ramBudgetBytes`, Settings ▸ Compute); without wasm memories both are the pool's.
+// Both are the step's allowance, what the open project holds already left out
+// (stores/memory.js). `streaming`: the maps are read from disk as they are needed.
+function fusionLimits(opts, streaming) {
+  const caps = bigArrayCaps()
+  const poolCap = opts.memBudgetBytes > 0 ? Math.max(1, Math.min(opts.memBudgetBytes, MAX_BUDGET_BYTES)) : 0
+  const ram = opts.ramBudgetBytes ?? 0
+  const budget = poolCap && caps.wasm && ram > 0 ? ram : poolCap
+  // The ArrayBuffers of a plan `p` of `cells` with `inputBytes` of input a worker.
+  const poolOf = (p, inputBytes, cells) =>
+    projectDensifyPoolBytes({
+      inputBytes,
+      cells,
+      tileCells: p.tileCells,
+      workers: p.workers,
+      cutsSections: p.cutsSections,
+      accumulatorsInPool: !caps.wasm,
+      // A streamed run reads its planes into wasm memory (depthFileReader.js `local`).
+      inputInPool: !(streaming && caps.wasm),
+      sharedPastPlain: caps.shared,
+      slabsShared: caps.shared,
+      cloudShared: caps.shared,
+    }).total
+  return { budget, poolCap, poolOf }
+}
+
+/**
+ * Whether fusion can make a cloud of `cells` merge cells from `maps` not made yet
+ * ({ width, height, hasNormals }) as it is asked for: in as many slabs as it takes, within
+ * the limits of `opts` and of the browser, with no coarser merge cell or sample step.
+ */
+export function fusionFitsAsAsked(maps, cells, opts = {}) {
+  const { budget, poolCap, poolOf } = fusionLimits(opts, true)
+  if (cells > (opts.limits?.cloudPoints ?? cloudPointLimit())) return false
+  // The least a streamed run's input can be: the planes of its largest reference.
+  const inputBytes = densifyInputBytes(maps, { streamed: true, eligible: () => 0 })
+  const slabMax = Math.floor((opts.limits?.accumulatorCells ?? accumulatorCellLimit()) / 1.05)
+  const tileCells = Math.min(maxFusionTileCells({ inputBytes, cells, budget: budget || Infinity }), slabMax)
+  if (!(tileCells > 0)) return false
+  const plan = projectDensifyPeakBytes({ inputBytes, cells, tileCells })
+  return (!budget || plan.total <= budget) && (!poolCap || poolOf(plan, inputBytes, cells) <= poolCap)
+}
+
 // The sections of the cloud's own order (sectionCuts). 8, as fusion on 8 workers with room
 // for them runs one slab per section: joining the slabs is then a plain copy.
 const ORDER_SECTIONS = 8
@@ -1000,33 +1048,10 @@ function* planSteps(maps, opts, onLog, hooks) {
   const inputBytes = inputFor(null)
   const marked = filledPx > 0
   let proj = projectDensifyPeakBytes({ inputBytes, cells: estCells, marked })
-  // Two limits. The run's whole peak against the budget, and its ArrayBuffers against
-  // what the tab's pool can hold (`poolCap`, at most memBudget.js MAX_BUDGET_BYTES).
-  // Accumulators in wasm memory (core/bigArray.js) and a cloud past 2 GiB in shared
-  // memory are outside the pool, so the budget may be the user's whole limit
-  // (`ramBudgetBytes`, Settings ▸ Compute); without wasm memories both are the pool's.
-  // Both are the step's allowance, what the open project holds already left out
-  // (stores/memory.js).
-  const caps = bigArrayCaps()
-  const poolCap = opts.memBudgetBytes > 0 ? Math.max(1, Math.min(opts.memBudgetBytes, MAX_BUDGET_BYTES)) : 0
-  const ram = opts.ramBudgetBytes ?? 0
-  const budget = poolCap && caps.wasm && ram > 0 ? ram : poolCap
+  const { budget, poolCap, poolOf: poolBytes } = fusionLimits(opts, !!hooks.streaming)
   // The chosen plan's input (one piece's until slabs are chosen below).
   let planInput = inputBytes
-  const poolOf = (p, inp = planInput) =>
-    projectDensifyPoolBytes({
-      inputBytes: inp,
-      cells: estCells,
-      tileCells: p.tileCells,
-      workers: p.workers,
-      cutsSections: p.cutsSections,
-      accumulatorsInPool: !caps.wasm,
-      // A streamed run reads its planes into wasm memory (depthFileReader.js `local`).
-      inputInPool: !(hooks.streaming && caps.wasm),
-      sharedPastPlain: caps.shared,
-      slabsShared: caps.shared,
-      cloudShared: caps.shared,
-    }).total
+  const poolOf = (p, inp = planInput) => poolBytes(p, inp, estCells)
   const fits = (p, inp = planInput) => (!budget || p.total <= budget) && (!poolCap || poolOf(p, inp) <= poolCap)
   // The least a streamed run's input can be: every reference's planes, its check buffers
   // spread over ever more slabs. Resident: the maps themselves, whatever the slabs.
@@ -1050,7 +1075,7 @@ function* planSteps(maps, opts, onLog, hooks) {
         marked,
         inputBytes: inp,
         cells: estCells,
-        tileCells: Math.max(...planned.map((s) => s.accCells)),
+        tileCells: maxOf(planned.map((s) => s.accCells)),
         workers: Math.min(k, planned.length),
         cutsSections,
       }),
@@ -1419,7 +1444,10 @@ function* planSteps(maps, opts, onLog, hooks) {
     // The comparison cache holds at least one whole depth plane. `opts.cropReads`
     // forces box reads (tests).
     if (workers === 1 && parallel > 1 && slabs.length > 1) {
-      const plane = Math.max(0, ...maps.map((m) => 4 * m.width * m.height))
+      const plane = maxOf(
+        maps.map((m) => 4 * m.width * m.height),
+        0,
+      )
       const inp =
         boxedStreamedInput(maps, slabBoxes, est.mapBins, slabs, slabHalo, est.mapReach, batchPx) +
         Math.max(opts.cacheBytes ?? 0, plane)

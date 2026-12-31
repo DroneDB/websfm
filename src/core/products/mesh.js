@@ -10,6 +10,7 @@ import { createCellIndex } from './cellIndex.js'
 import { decimateMesh } from './meshDecimate.js'
 import { closeSeamSlits } from './meshSeams.js'
 import { pluralize } from '../textFormat.js'
+import { maxOf } from '../stats.js'
 import { localArray } from '../bigArray.js'
 import { isOpen, poissonHeapBytes } from './meshHeap.js'
 import { finishBytes, HEAP32_BYTES, octreeLoad, solverFor } from './meshMemory.js'
@@ -649,7 +650,7 @@ export function tileShare(ctx, onLog = () => {}) {
   onLog(
     `Mesh: one solve over ${(sub.pos.length / 3).toLocaleString('en')} samples would need ≈ ` +
       `${(ctx.wholeBytes / 2 ** 30).toFixed(1)} GB — solving in ` +
-      `${tiling.tiles.length} tiles (up to ${Math.max(...tiling.tiles.map((t) => t.samples)).toLocaleString('en')} ` +
+      `${tiling.tiles.length} tiles (up to ${maxOf(tiling.tiles.map((t) => t.samples)).toLocaleString('en')} ` +
       `samples each, ${tiling.overlap} leaves of overlap, along ${'xyz'[tiling.axes[0]]}/${'xyz'[tiling.axes[1]]})`,
     'info',
     'Products',
@@ -1059,7 +1060,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
             minCoreOverlaps: (cfg.tileMinCoreOverlaps * cfg.tileOverlapCells) / overlapCells,
           })
     const fits = !!tiling || oneBytes <= oneSolveBytes
-    const largest = tiling ? Math.max(...tiling.tiles.map((t) => t.bytes)) : oneBytes
+    const largest = tiling ? maxOf(tiling.tiles.map((t) => t.bytes)) : oneBytes
     return { oneSolveBytes, tiling, fits, largest }
   }
   const { oneSolveBytes, tiling, fits, largest } = solvesWithin(roomBytes)

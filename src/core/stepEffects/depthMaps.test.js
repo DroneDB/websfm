@@ -8,39 +8,39 @@ import { render, renderAll } from '../i18n/index.js'
 const depthMapEffects = (s, project) => renderAll(effects(s, project))
 const keepMapsEffect = (s, project) => render(keep(s, project))
 
+// With the detail the dialog hands over: the automatic one as it is chosen.
+const DEFAULTS = { ...DEPTHMAP_DEFAULTS, quality: 'medium' }
 const project = { registered: 42, nativeLong: 6000 }
 
 describe('depthMapEffects', () => {
   it('states the working resolution Quality gives, as the run resolves it', () => {
-    const e = depthMapEffects(DEPTHMAP_DEFAULTS, project)
+    const e = depthMapEffects(DEFAULTS, project)
     expect(e.resolution.long).toMatch(/^42 depth maps, one per registered image, at up to 1,500 px/)
     expect(e.resolution.long).toMatch(/Medium: ¼ of the largest original, 6,000 px/)
     expect(e.resolution.long).toMatch(/up to 10 neighbours/)
-    expect(depthMapEffects({ ...DEPTHMAP_DEFAULTS, maxDim: 2400 }, project).resolution.long).toMatch(
+    expect(depthMapEffects({ ...DEFAULTS, maxDim: 2400 }, project).resolution.long).toMatch(
       /up to 2,400 px on the long side \(fixed here\)/,
     )
-    expect(depthMapEffects(DEPTHMAP_DEFAULTS, { registered: 0 }).resolution.long).toMatch(
-      /Build the sparse model first/,
-    )
+    expect(depthMapEffects(DEFAULTS, { registered: 0 }).resolution.long).toMatch(/Build the sparse model first/)
   })
 
   it('describes the window, the filters, and what turning a filter off means', () => {
-    const e = depthMapEffects(DEPTHMAP_DEFAULTS, project)
+    const e = depthMapEffects(DEFAULTS, project)
     expect(e.patchMatch.long).toMatch(/^A 7×7 px correlation window; 5 propagation sweeps/)
     expect(e.speckle.long).toMatch(/more than 10 %/)
     expect(e.crossView.long).toMatch(/at least 2 other views \(auto for an aerial \/ mapping project\) agree on/)
-    const obj = depthMapEffects(DEPTHMAP_DEFAULTS, { ...project, sceneType: 'object' })
+    const obj = depthMapEffects(DEFAULTS, { ...project, sceneType: 'object' })
     expect(obj.crossView.long).toMatch(/at least 1 other view \(auto for an object capture project\) agrees on/)
-    expect(depthMapEffects({ ...DEPTHMAP_DEFAULTS, minConsistent: 3 }, project).crossView.long).toMatch(
+    expect(depthMapEffects({ ...DEFAULTS, minConsistent: 3 }, project).crossView.long).toMatch(
       /at least 3 other views agree on/,
     )
-    const off = depthMapEffects({ ...DEPTHMAP_DEFAULTS, speckleFilter: false, geomConsistency: false }, project)
+    const off = depthMapEffects({ ...DEFAULTS, speckleFilter: false, geomConsistency: false }, project)
     expect(off.speckle.long).toMatch(/^Off/)
     expect(off.crossView.long).toMatch(/^Off/)
   })
 
   it('says what becomes of ground two photos see and of clipped surfaces, as they are set', () => {
-    const line = (s) => depthMapEffects({ ...DEPTHMAP_DEFAULTS, ...s }, project).crossView.long
+    const line = (s) => depthMapEffects({ ...DEFAULTS, ...s }, project).crossView.long
     expect(line({})).toMatch(/next to ground that more photos confirm.*filled/)
     expect(line({ twoPhotoDepths: 'all' })).not.toMatch(/next to ground/)
     expect(line({ twoPhotoDepths: 'none' })).toMatch(/only two photos see is dropped/)
@@ -49,24 +49,24 @@ describe('depthMapEffects', () => {
 
   it('names the view selection of the method the run takes, chosen by itself or not', () => {
     const patchMatch = (s, method) => depthMapEffects(s, { ...project, method }).patchMatch.long
-    expect(patchMatch(DEPTHMAP_DEFAULTS, 'full')).toMatch(/Full method \(auto, on the GPU\)/)
-    expect(patchMatch(DEPTHMAP_DEFAULTS, 'fast')).toMatch(/Fast method \(auto, on the CPU\)/)
-    expect(patchMatch({ ...DEPTHMAP_DEFAULTS, method: 'full' }, 'full')).toMatch(/Full method: ACMH view selection/)
+    expect(patchMatch(DEFAULTS, 'full')).toMatch(/Full method \(auto, on the GPU\)/)
+    expect(patchMatch(DEFAULTS, 'fast')).toMatch(/Fast method \(auto, on the CPU\)/)
+    expect(patchMatch({ ...DEFAULTS, method: 'full' }, 'full')).toMatch(/Full method: ACMH view selection/)
   })
 })
 
 describe('the step chain', () => {
   it('gives each step a short fact for the chain', () => {
-    const e = depthMapEffects(DEPTHMAP_DEFAULTS, { ...project, method: 'fast' })
+    const e = depthMapEffects(DEFAULTS, { ...project, method: 'fast' })
     expect(Object.values(e).map((x) => x.short)).toEqual([
       '1,500 px · 10 views',
       '7×7 · 5 sweeps · Fast',
       'median 10 %',
       '≥ 2 views agree',
     ])
-    const off = depthMapEffects({ ...DEPTHMAP_DEFAULTS, speckleFilter: false, geomConsistency: false }, project)
+    const off = depthMapEffects({ ...DEFAULTS, speckleFilter: false, geomConsistency: false }, project)
     expect([off.speckle.short, off.crossView.short]).toEqual(['off', 'off'])
-    expect(depthMapEffects(DEPTHMAP_DEFAULTS, { registered: 0 }).resolution.short).toBe('no sparse model')
+    expect(depthMapEffects(DEFAULTS, { registered: 0 }).resolution.short).toBe('no sparse model')
     for (const x of Object.values(e)) expect(x.short.length).toBeLessThanOrEqual(SHORT_MAX)
   })
 })
@@ -86,7 +86,7 @@ describe('keepMapsEffect', () => {
 
 describe('in German', () => {
   it('words the effects and the short facts from the German catalogue', () => {
-    const de = renderAll(effects(DEPTHMAP_DEFAULTS, { ...project, gpu: false }), 'de')
+    const de = renderAll(effects(DEFAULTS, { ...project, gpu: false }), 'de')
     expect(de.resolution.long).toMatch(/^42 Tiefenkarten, eine je orientiertem Bild, mit bis zu 1\.500 px/)
     expect(de.resolution.long).toMatch(/Mittel: ¼ des größten Originals, 6\.000 px/)
     expect(de.crossView.long).toMatch(/mindestens 2 andere Ansichten \(auto für ein Luftbild/)

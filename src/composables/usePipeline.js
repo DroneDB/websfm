@@ -398,7 +398,7 @@ export function usePipeline({
       useLog().log('Every image already has keypoints — nothing to detect in Append mode', 'info', 'Detection')
       return { ok: true, unchanged: true }
     }
-    const no = blocked('detect', settings)
+    const no = blocked('detect', settings, (maxKeypoints) => runDetect({ ...settings, maxKeypoints }, opts))
     if (no) return no
     // Model consent BEFORE openProgress — see ensureModels.
     const learned = learnedDetector(settings.detector)
@@ -502,7 +502,13 @@ export function usePipeline({
         () => cancelWorkers('depth maps cancelled'),
         { unit: 'images', source: 'Dense', timed: { step: 'depth', scale: guards?.depthScale(settings) } },
         async () => {
-          const result = await computeDepthMaps(settings, report, opts)
+          // The estimate of the steps to come goes by the detail the run chose.
+          const onDetail = (quality) => {
+            if (!estimating) return
+            const scale = guards.depthScale({ ...settings, quality })
+            estimate.start('depth', { key: guards.projectId(), scale, now: Date.now() })
+          }
+          const result = await computeDepthMaps(settings, report, { ...opts, onDetail })
           if (result?.declined) {
             await finishRun(false)
             return refused('Cancelled', true)

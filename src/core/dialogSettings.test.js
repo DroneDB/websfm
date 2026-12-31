@@ -7,6 +7,7 @@ import {
   withPreset,
   withoutPreset,
 } from './dialogSettings.js'
+import { readLastSettings, SETTINGS_VERSION } from './earlierDefaults.js'
 
 const defaults = { quality: 'medium', maxDim: null, iterations: 3, methods: ['sor'], filter: true }
 
@@ -97,4 +98,12 @@ describe('named presets', () => {
     expect(renamePreset(all, 'dense-cloud', 'Nope', 'X')).toEqual({ error: 'missing' })
     expect(renamePreset(all, 'dense-cloud', 'Mine', 'Mine')).toEqual({ all })
   })
+})
+
+describe('dialog files of an earlier version', () => {
+  it.each([
+    ['a depth run that named no quality ran at Medium', { 'depth-maps': {} }, { quality: 'medium' }],
+    ['a quality it named stays', { 'depth-maps': { quality: 'low' }, 'version': 2 }, { quality: 'low' }],
+    ['today a missing one is the default', { 'depth-maps': {}, 'version': SETTINGS_VERSION }, {}],
+  ])('%s', (_, file, settings) => expect(readLastSettings(file)['depth-maps']).toEqual(settings))
 })

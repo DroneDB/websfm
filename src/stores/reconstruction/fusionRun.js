@@ -28,6 +28,7 @@ import { applyTuningOverrides } from '../tuningOverrides.js'
 import { joinCloudParts } from '../../core/dense/cloudParts.js'
 import { bufferFailureText } from '../../core/bufferLimit.js'
 import { pluralize } from '../../core/textFormat.js'
+import { maxOf } from '../../core/stats.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
 import { progressShare } from '../../core/runSteps.js'
 import { withMemoryStep, showRefusal, pageHeld } from '../memory.js'
@@ -73,7 +74,10 @@ export function createFusionRun({
     // read them again for each. The plan counts the share a worker has on the widest split,
     // and takes the share of these workers where that fits too: what fits must not depend on
     // how many there are, as a cloud that does not is made coarser.
-    const plane = Math.max(0, ...mapsInput.map((m) => 4 * (m.width ?? 0) * (m.height ?? 0)))
+    const plane = maxOf(
+      mapsInput.map((m) => 4 * (m.width ?? 0) * (m.height ?? 0)),
+      0,
+    )
     const caps = bigArrayCaps()
     const cacheCap = Math.max(DENSE_TUNING.densifyCacheMaxMiB * 2 ** 20, caps.wasm ? 2 * plane : 0)
     const cacheOf = (k) => Math.floor(Math.min(cacheCap, budget / (4 * k)))
@@ -94,7 +98,10 @@ export function createFusionRun({
     // Each share reads one map's depth and cost planes at a time: no more shares than the
     // budget holds (four 29,900 px film maps, 3.5 GB each, on four workers passed the tab's
     // pool), the whole limit where they are read into wasm memory, else the buffer share.
-    const lightBytes = Math.max(0, ...mapsInput.map((m) => 8 * (m.width ?? 0) * (m.height ?? 0)))
+    const lightBytes = maxOf(
+      mapsInput.map((m) => 8 * (m.width ?? 0) * (m.height ?? 0)),
+      0,
+    )
     const room = caps.wasm && settings.ramBudgetBytes > 0 ? settings.ramBudgetBytes : budget
     const fitShares = lightBytes > 0 ? Math.max(1, Math.floor(room / (1.25 * lightBytes))) : Infinity
     const nShares = Math.max(1, Math.min(workers, mapsInput.length, fitShares))

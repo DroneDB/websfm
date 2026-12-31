@@ -16,6 +16,7 @@ import FindGcpsModal from '/src/components/modals/georef/FindGcpsModal.vue'
 import '/src/style.css'
 import { useLog } from '/src/composables/useLog.js'
 import { restoreKeptFlags } from '/src/stores/tuningOverrides.js'
+import { stepSettings } from '/src/stores/memory.js'
 import { useProjectsStore } from '/src/stores/useProjectsStore.js'
 import { useImagesStore } from '/src/stores/useImagesStore.js'
 import { useSensorsStore } from '/src/stores/useSensorsStore.js'
@@ -58,6 +59,7 @@ import { encodeSfmInputParts } from './sfmInputDump.js'
 import { truthInputs } from './truthInputs.js'
 import { demToGeoTiff } from '/src/core/products/exporters.js'
 import { crsTagInfo } from '/src/core/products/geotiff.js'
+import { AUTO_DETAIL, BENCH_DETAIL } from '/src/core/dense/depthDetail.js'
 import { emptyFiducialCalibration, calibratedFiducialPairs } from '/src/core/sfm/fiducialModel.js'
 import {
   fitFiducialTransform,
@@ -1539,7 +1541,9 @@ window.bench = {
   // `useGpu` are Settings ▸ Compute for this stage (setCompute, e.g. to exercise the quality
   // step-down); other keys that are no setting are `depth.…` flags (setFlags).
   async depth(opts = {}) {
-    const run = await runStage('run_depth', 'compute-depth', 'depth', opts)
+    // A measurement names its detail: unset is Medium here, never the app's automatic choice.
+    if (opts.quality === AUTO_DETAIL) throw new Error('depth: a bench run names its detail, not "auto"')
+    const run = await runStage('run_depth', 'compute-depth', 'depth', { quality: BENCH_DETAIL, ...opts })
     return { ...run, depthMaps: recon.depthMapCount }
   },
 
@@ -3210,6 +3214,13 @@ window.bench = {
     await projects.loadIndex()
     await projects.createProject(name, sceneType, crs)
     return projects.currentProjectId
+  },
+
+  // Config `launchLimits`: the open project gets the limits of a launch from the Hub, as
+  // useHubStart.js stores them. → what a step may use now, in bytes.
+  async setLaunchLimits(limits) {
+    await projects.setDatasetLink(projects.currentProjectId, { limits, limitsScope: 'tab' })
+    return { stepBytes: stepSettings().ramBudgetBytes }
   },
 
   // files: [{ url, name }] served by the runner from the dataset folder.

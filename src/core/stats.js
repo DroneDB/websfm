@@ -65,6 +65,15 @@ export function nmad(values, center = median(values)) {
   return NMAD_K * median(dev)
 }
 
+/** The largest of `values` (any iterable), and at least `floor`. For a list that grows with the
+ *  photos, the tiles or the points: `Math.max(...list)` passes each value as an argument, and
+ *  about a hundred thousand of them are more than the stack holds. */
+export function maxOf(values, floor = -Infinity) {
+  let most = floor
+  for (const v of values) most = Math.max(most, v)
+  return most
+}
+
 /** v limited to [lo, hi] (lo ≤ hi). NaN stays NaN. */
 export function clamp(v, lo, hi) {
   return Math.min(hi, Math.max(lo, v))

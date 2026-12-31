@@ -15,6 +15,7 @@
 // plane, a facade's face), by sample count, so each tile's solve fits `heapTarget`.
 
 import { createCellIndex } from './cellIndex.js'
+import { maxOf } from '../stats.js'
 
 // The leaf grid the crate builds for `pos` at `depth` (crates/mesh PoissonBuilder::new):
 // the samples' box loosened by one leaf, the leaf the largest extent / 2^depth. Computed
@@ -439,7 +440,7 @@ export function dropSmallPieces(pos, idx, minShare, { samples, weights = null, r
   }
   const roots = new Set()
   for (let t = 0; t < idx.length; t += 3) roots.add(find(idx[t]))
-  const most = Math.max(0, ...support.values())
+  const most = maxOf(support.values(), 0)
   const keepRoot = (r) => (support.get(r) ?? 0) >= minShare * most
   const remap = new Int32Array(nv).fill(-1)
   const outIdx = []

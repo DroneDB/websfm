@@ -33,6 +33,21 @@ function measuredText(method, processor, rate, { whole, samples = [], warmMs = 0
   )
 }
 
+// Of `rates` (ratesFor's) what is known of the GPU, or null.
+function gpuAlone(rates) {
+  if (!rates) return null
+  const of = Object.entries(rates).map(([k, v]) => [k, v && typeof v === 'object' ? { gpu: v.gpu } : v])
+  return { ...Object.fromEntries(of), cpu: null }
+}
+
+// What is known of a side, as rateEntry takes it.
+const knownSide = (rates, side) => ({
+  rate: rates?.[side] ?? null,
+  late: rates?.late?.[side],
+  crop: rates?.crop?.[side],
+  size: rates?.size?.[side],
+})
+
 /**
  * @param {object} o
  * @param {string} o.selected   Depth Maps ▸ Method: 'auto' | 'full' | 'fast'
@@ -40,9 +55,12 @@ function measuredText(method, processor, rate, { whole, samples = [], warmMs = 0
  * @param {object} o.info       the depth worker's { engine }
  * @param {(method: string) => object} o.work  decide()'s work of a method (depthWork),
  *        with `maps`, the number of maps
- * @param {Function} [o.measure] (method, processor, limitMs, firstLimitMs) → what
+ * @param {Function} [o.measure] (method, processor, limitMs, firstLimitMs, wholeMs) → what
  *        core/rateProbe.js timeSizes tells. Without it nothing is measured: the choice follows what the
  *        profile has.
+ * @param {number} [o.forTime] the pixels of the maps that a time is asked for, which only a
+ *        whole photo tells, no far smaller one: one is timed wherever the limit takes it, also
+ *        where the GPU's speed on a crop is known
  * @returns {Promise<{ method, backend, reason, rates, adapter, decision, key, abandoned }>}
  *        `rates`: what is known of the method's speed (computeDecision.js ratesFor), or null;
  *        `key`: the machine profile's; `abandoned`: a GPU call of a measurement did not end
@@ -53,6 +71,7 @@ export async function chooseDepthRun({
   info,
   work,
   measure = null,
+  forTime = 0,
   onMeasure,
   slowGpuMs = DENSE_TUNING.gpuProbeMs,
   log,
@@ -60,11 +79,17 @@ export async function chooseDepthRun({
   const flags = applyTuningOverrides('compute', COMPUTE_TUNING, (m) => log(m, 'info', 'Dense'))
   const { name, key } = await machineFor(info.engine, await requestGpuAdapter())
   const processors = useGpu ? [GPU, CPU] : [CPU]
-  const works = { full: { ...work('full'), processors }, fast: { ...work('fast'), processors } }
+  const planned = { full: work('full'), fast: work('fast') }
+  const workOf = (method) => ({ ...planned[method], processors, ...(forTime && { size: forTime }) })
+  const works = { full: workOf('full'), fast: workOf('fast') }
   const forced = (flag) => ({ forced: FORCED[flags.force[flag]] ?? null }) // the debug flags
   const budgets = { full: forced('depthFull'), fast: forced('depthFast') }
   let profile = knownProfile(key)
-  const ratesOf = (method) => ratesFor(depthStep(method), works[method], profile)
+  // Measured with another number of CPU workers, as at a detail whose maps take less memory, the
+  // speed of the GPU holds all the same.
+  const ratesOf = (method) =>
+    ratesFor(depthStep(method), works[method], profile) ??
+    gpuAlone(ratesFor(depthStep(method), { ...works[method], workers: undefined }, profile))
   const pick = () => {
     // A speed of the CPU alone, from a run with the GPU off, says nothing of the GPU: such a
     // method is not measured, which is not a GPU that passed its limit or failed.
@@ -72,8 +97,12 @@ export async function chooseDepthRun({
       const r = ratesOf(method)
       return !useGpu || r?.gpu > 0 || r?.late?.gpu > 0 || r?.failed?.gpu
     }
-    const rates = { ...profile?.rates }
-    for (const method of ['full', 'fast']) if (!known(method)) delete rates[depthStep(method)]
+    const rates = {}
+    for (const method of ['full', 'fast']) {
+      const { workers, unitCost } = works[method]
+      const of = ratesOf(method)
+      if (of && known(method)) rates[depthStep(method)] = { ...of, workers, unitCost }
+    }
     return chooseDepthMethod(selected, works, { ...profile, rates }, budgets)
   }
 
@@ -81,13 +110,15 @@ export async function chooseDepthRun({
   let abandoned = false // a GPU call that did not end
   const measureSide = async (method, side) => {
     const known = ratesOf(method)
-    if (!measure || known?.[side] > 0 || known?.late?.[side] > 0) return
+    const again = known?.small?.[side] || (forTime && side === 'gpu' && known?.crop?.gpu)
+    if (!measure || (known?.[side] > 0 && !again) || known?.late?.[side] > 0) return
     if (side === 'gpu' ? known?.failed?.gpu : cpuFailed.has(method)) return
     onMeasure?.()
     const limitMs = flags.measureLimitS * 1000
+    const wholeMs = forTime ? limitMs : undefined
     let timed
     try {
-      timed = await measure(method, side === 'gpu' ? GPU : CPU, limitMs, flags.measureFirstCallS * 1000)
+      timed = await measure(method, side === 'gpu' ? GPU : CPU, limitMs, flags.measureFirstCallS * 1000, wholeMs)
     } catch (err) {
       if (isAbort(err)) throw err
       timed = { failed: String(err?.message || err) }
@@ -108,13 +139,15 @@ export async function chooseDepthRun({
       failure != null
         ? null
         : timed.done
-          ? { ...rateOf([timed], { units: timed.units, parallel }), crop: !timed.whole }
+          ? {
+              ...rateOf([timed], { units: timed.units, parallel }),
+              ...(timed.whole ? { size: planned[method].size } : { crop: true }),
+            }
           : {
               rate: null,
               late: timed.samples?.length ? (parallel * timed.units * 1000) / timed.ms : NOTHING_REACHED,
             }
-    const kept = (s) => ({ rate: known?.[s] ?? null, late: known?.late?.[s], crop: known?.crop?.[s] })
-    const sideOf = (s) => (s === side ? measured : kept(s))
+    const sideOf = (s) => (s === side ? measured : knownSide(known, s))
     // A GPU that failed is left (REASONS.gpuFailed), as in the texture step.
     const failed = measured ? known?.failed : { gpu: failure }
     const entry = rateEntry({ gpu: sideOf('gpu'), cpu: sideOf('cpu'), failed })
@@ -146,6 +179,23 @@ export async function chooseDepthRun({
   // A CPU that was not measured, as the GPU was certain to win.
   if (reason === REASONS.onlyRate && decision.backend === GPU && !(rates?.late?.cpu > 0)) reason = REASONS.gpuFaster
   return { method, backend: decision.backend, reason, rates, adapter: name, decision, key, abandoned }
+}
+
+/**
+ * Keep the speed of a run's own maps for the next one: that of its first pass, in units a
+ * second, made by one processor (`gpu` or not). It takes the place of the timing before the
+ * run, which another program may have held up. `choice`: chooseDepthRun's; `work`: decide()'s,
+ * of the run.
+ */
+export function keepDepthPace({ key, method, rates }, { gpu, rate }, work) {
+  const [own, other] = gpu ? ['gpu', 'cpu'] : ['cpu', 'gpu']
+  const { late, ...known } = knownSide(rates, other)
+  const failed = other === 'gpu' ? rates?.failed : null
+  const keep = (of, failed) =>
+    keepRates(key, depthStep(method), rateEntry({ [own]: { rate, size: work.size }, [other]: of, failed }), work, null)
+  keep(known)
+  // What this session alone knows of the other processor stays with it.
+  if (late || failed) keep({ ...known, late }, failed)
 }
 
 /** The method Auto would run here now, from what is already known (nothing is measured):

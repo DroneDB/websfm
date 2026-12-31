@@ -19,7 +19,7 @@ export function makeDepthMeasureOps({ rasterize }) {
   // → timeSizes' result, a unit being one working pixel against one source; `samples` as
   // [{ width, height, ms }]. Reading the photos, compiling the shader or starting the threads,
   // and the first call, which the run needs in any case, are not in the limit.
-  async function measureDepthMaps([{ ref, sources, pos, settings, processor, limitMs, firstLimitMs }]) {
+  async function measureDepthMaps([{ ref, sources, pos, settings, processor, limitMs, firstLimitMs, wholeMs }]) {
     const o = depthMapSettings(settings)
     let kernel // undefined: the WASM kernel
     if (processor === GPU) {
@@ -66,6 +66,7 @@ export function makeDepthMeasureOps({ rasterize }) {
     const { samples, ...timed } = await timeSizes(({ rect }) => unit(rect), sizes, {
       limitMs,
       firstLimitMs,
+      wholeMs,
       canCut: processor === GPU,
     })
     return {

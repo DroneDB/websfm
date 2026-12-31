@@ -2109,9 +2109,10 @@ and the free storage take High and its depth maps are estimated at no more than
 at their full size at High, and fusion their cloud in as many slabs as it takes, with no
 coarser merge cell; before there are maps the cloud is taken as one cell for `depthHighViews`
 pixels of them. The time is the speed measured as above, on a photo at Medium's size, by the
-units of High: a slower computer still times a whole photo there, and a small photo is slower
-for each pixel, so the estimate leans long. The project keeps the detail that its depth maps
-are made at, whoever chose it, and a later automatic run takes the same.
+units of High. A whole photo is timed there wherever the time limit takes it, also where it
+takes longer than 2 s, as many computers time none at the size of High. The project keeps the
+detail that its depth maps are made at, whoever chose it, and a later automatic run takes the
+same.
 
 **Fast** is best-K view selection in one pass. **Full** is ACMH view selection, then a
 planar-prior pass, then a geometric-consistency pass; each step raises the dense cloud's

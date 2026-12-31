@@ -823,7 +823,7 @@ export function createDepthRun({
         }
       }
       // The speed of one crop of a photo of the usual number of sources, with all of them.
-      const measureMethod = (method, processor, limitMs, firstLimitMs) => {
+      const measureMethod = (method, processor, limitMs, firstLimitMs, wholeMs) => {
         const byUuid = new Map(inputImages.map((im) => [im.uuid, im]))
         const bySources = mapped
           .filter((i) => views.get(i).length)
@@ -839,6 +839,7 @@ export function createDepthRun({
             processor,
             limitMs,
             firstLimitMs,
+            wholeMs,
           },
           0,
         )

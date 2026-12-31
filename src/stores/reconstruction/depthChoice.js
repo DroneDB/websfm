@@ -40,11 +40,11 @@ function measuredText(method, processor, rate, { whole, samples = [], warmMs = 0
  * @param {object} o.info       the depth worker's { engine }
  * @param {(method: string) => object} o.work  decide()'s work of a method (depthWork),
  *        with `maps`, the number of maps
- * @param {Function} [o.measure] (method, processor, limitMs, firstLimitMs) → what
+ * @param {Function} [o.measure] (method, processor, limitMs, firstLimitMs, wholeMs) → what
  *        core/rateProbe.js timeSizes tells. Without it nothing is measured: the choice follows what the
  *        profile has.
- * @param {boolean} [o.forTime] the time is asked for: a GPU's speed on a crop, which tells
- *        none, is measured again, as these maps can be small enough for a whole one
+ * @param {boolean} [o.forTime] the time is asked for, which only a whole photo tells: one is
+ *        timed wherever the limit takes it, also where the GPU's speed on a crop is known
  * @returns {Promise<{ method, backend, reason, rates, adapter, decision, key, abandoned }>}
  *        `rates`: what is known of the method's speed (computeDecision.js ratesFor), or null;
  *        `key`: the machine profile's; `abandoned`: a GPU call of a measurement did not end
@@ -89,9 +89,10 @@ export async function chooseDepthRun({
     if (side === 'gpu' ? known?.failed?.gpu : cpuFailed.has(method)) return
     onMeasure?.()
     const limitMs = flags.measureLimitS * 1000
+    const wholeMs = forTime ? limitMs : undefined
     let timed
     try {
-      timed = await measure(method, side === 'gpu' ? GPU : CPU, limitMs, flags.measureFirstCallS * 1000)
+      timed = await measure(method, side === 'gpu' ? GPU : CPU, limitMs, flags.measureFirstCallS * 1000, wholeMs)
     } catch (err) {
       if (isAbort(err)) throw err
       timed = { failed: String(err?.message || err) }

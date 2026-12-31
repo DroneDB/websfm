@@ -20,9 +20,9 @@ const work = () => ({ units: 10_000, maps: 10, workers: 1, equalResults: false }
 let build = 0
 
 /** A choice with `rates` units a second as what each processor measures, on a whole photo
- *  unless `whole` is false (null: it gives no speed, its first call of 100 units not ended in
- *  10 s; 'cut': the same after a call that ended; an error: it fails). → the choice and what was measured, e.g.
- *  'full gpu'. */
+ *  unless `whole` is false, or 'slow' and only a short one is asked for (null: it gives no
+ *  speed, its first call of 100 units not ended in 10 s; 'cut': the same after a call that
+ *  ended; an error: it fails). → the choice and what was measured, e.g. 'full gpu'. */
 async function choose({
   selected = 'auto',
   useGpu = true,
@@ -32,7 +32,7 @@ async function choose({
   engine = `e${build}`,
 } = {}) {
   const measured = []
-  const measure = async (method, processor) => {
+  const measure = async (method, processor, _limitMs, _firstLimitMs, wholeMs = 0) => {
     const side = processor === GPU ? 'gpu' : 'cpu'
     measured.push(`${method} ${side}`)
     const rate = rates[side]
@@ -40,7 +40,7 @@ async function choose({
     const samples = rate === 'cut' ? [{ width: 8, height: 8, ms: 10 }] : []
     return rate === null || rate === 'cut'
       ? { ms: 10_000, done: false, failed: null, units: 100, samples }
-      : { ms: 1000, done: true, failed: null, units: rate, whole }
+      : { ms: 1000, done: true, failed: null, units: rate, whole: whole === 'slow' ? wholeMs > 2000 : whole }
   }
   const got = await chooseDepthRun({ selected, useGpu, info: { engine }, work, measure, forTime, log: () => {} })
   return { ...got, measured }
@@ -184,12 +184,12 @@ describe('chooseDepthRun', () => {
   })
 
   it('tells no time from the speed of a crop, and keeps that with the speed', async () => {
-    await choose({ rates: { gpu: 100, cpu: 5 }, whole: false })
+    await choose({ rates: { gpu: 100, cpu: 5 }, whole: 'slow' })
     const kept = await choose()
     expect([kept.measured, kept.rates.gpu, kept.decision.estimateS]).toEqual([[], 100, null])
     expect(timeFor(kept.rates, 'gpu', 1000).seconds).toBeNull()
-    // Where the time is asked for, the GPU is measured again, as a smaller map can be whole.
-    const whole = await choose({ rates: { gpu: 100 }, forTime: true })
+    // Where the time is asked for, the GPU is measured again, on a whole photo that takes long.
+    const whole = await choose({ rates: { gpu: 100 }, whole: 'slow', forTime: true })
     expect([whole.measured, timeFor(whole.rates, 'gpu', 1000).seconds]).toEqual([['full gpu'], 10])
     expect((await choose({ forTime: true })).measured).toEqual([])
   })

@@ -180,11 +180,12 @@ export function useDialogRuns({
     })
     return answer === 'alt' ? notice.other : answer === 'confirm'
   }
-  async function onDepthMapsRun(settings) {
+  // `shownDetail`: the automatic detail that the dialog showed, or null.
+  async function onDepthMapsRun(settings, shownDetail = null) {
     depthMapsOpen.value = false
     if (!(await roomForRun('depth', depthInput(settings)))) return
     startRunTime('depth')
-    runComputeDepthMaps(settings, { confirmStart: confirmDepthStart })
+    runComputeDepthMaps(settings, { confirmStart: confirmDepthStart, shownDetail })
   }
   async function onDenseRun(settings) {
     denseOpen.value = false

@@ -105,7 +105,8 @@ const runReason = computed(() =>
 // would offer the same setting twice. Marking is inert — the user still picks.
 const qualityRec = computed(() => recommendations.value.depthmap?.quality ?? null)
 const qualityCards = computed(() =>
-  badgePreset(DEPTHMAP_QUALITY_META, qualityRec.value?.value, {
+  // Automatic says its own choice below the cards, which can be another one.
+  badgePreset(DEPTHMAP_QUALITY_META, automatic.value ? null : qualityRec.value?.value, {
     badge: t('common.recommended'),
     title: qualityRec.value?.reason,
   }),
@@ -248,7 +249,7 @@ const keepEffect = computed(() =>
 
 function run() {
   dialog.remember()
-  emit('run', { ...runSettings.value })
+  emit('run', { ...runSettings.value }, choice.value?.untimed ? null : (choice.value?.detail ?? null))
 }
 </script>
 

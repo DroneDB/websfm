@@ -104,6 +104,7 @@ import { backendName, madeText } from '../../core/leftGpu.js'
 import { createGpuLeave, NOTICE_MS } from '../leftGpu.js'
 import { showToast } from '../../composables/useToasts.js'
 import { decisionText, keepGeomShare, machineFor } from '../stepDecision.js'
+import { depthMapScale } from '../../core/dronedb/capacityGate.js'
 import { chooseDepthRun } from './depthChoice.js'
 import { chooseDepthDetail, depthGeomShare } from './depthDetail.js'
 import { createFirstPassRelease } from './depthRelease.js'
@@ -271,7 +272,15 @@ export function createDepthRun({
   }
 
   // The detail that the project's depth maps have (core/dense/depthDetail.js).
-  const keptDepthDetail = () => keptDetail(projects.currentProject?.depthDetail, depthSummary.value?.settings?.quality)
+  const keptDepthDetail = () =>
+    keptDetail(
+      projects.currentProject?.depthDetail,
+      depthSummary.value?.settings?.quality,
+      depthMapScale(
+        depthMapsMeta.value,
+        images.value.map(({ uuid, meta }) => ({ uuid, width: meta?.width, height: meta?.height })),
+      ),
+    )
 
   // The limits of the computer, for a project that has them.
   const computerLimits = () => projects.currentProject?.dataset?.limits ?? null
@@ -299,7 +308,7 @@ export function createDepthRun({
     const mapped = region ? photosSeeingRegion(photos, region) : photos.map((_, i) => i)
     const info = await workerDepthBackend(0, { gpu: !!settings.useGpu })
     const useGpu = !!(settings.useGpu && info.gpu)
-    const { limits: gpuLimits } = await createGpuRunLimits({ useGpu, log: () => {}, source: 'Dense', probe: false })
+    const gpu = await createGpuRunLimits({ useGpu, log: () => {}, source: 'Dense', probe: false })
     const maxDim = qualityToMaxDim(BASE_DETAIL, nativeLongSide(images.value))
     const work = (method) => ({
       ...depthWork(method, {
@@ -319,7 +328,8 @@ export function createDepthRun({
       settings,
       info,
       useGpu,
-      gpuLimits,
+      // What the GPU shares of the computer's memory is the run's to plan.
+      gpuLimits: () => gpu.limits,
       persisting: isPersisting(),
       limits: computerLimits(),
       speed: () => chooseDepthRun({ selected: settings.method ?? 'auto', useGpu, info, work, log: () => {} }),
@@ -352,6 +362,7 @@ export function createDepthRun({
   // `confirmStart(notice)` → false to not start: asked where a person started the run and
   // there is something to tell before it (core/dense/depthDecision.js depthNotice). Without
   // it the notice is shown and the run goes on. → { declined: true } when not started.
+  // `shownDetail`: the automatic detail that the user saw before the run, or null.
   const computeDepthMaps = (settings = {}, onProgress, options = {}) =>
     withMemoryStep('depth', settings, { gpu: !!settings.useGpu, source: 'Dense' }, (step) =>
       runDepthStage(step, onProgress, options),
@@ -365,6 +376,7 @@ export function createDepthRun({
       continued = false,
       region: ofRun = null,
       confirmStart = null,
+      shownDetail = null,
       onDetail = null,
       toldLong: toldBefore = false,
     },
@@ -836,18 +848,15 @@ export function createDepthRun({
       // One whose journal does not name it, in a pass that only Full has, is Full.
       const full = journal?.phase === 'pass2' || journal?.phase === 'promote' ? 'full' : null
       const selected = journal?.method ?? full ?? requested.method ?? 'auto'
-      let measuring = false // this run measured the speed
-      const choose = (measure, canGpu = useGpu) =>
+      const choose = (measure, canGpu = useGpu, forTime = false) =>
         chooseDepthRun({
           selected,
           useGpu: canGpu,
           info,
           work: (method) => workOf(method, canGpu),
           measure,
-          onMeasure: () => {
-            measuring = true
-            onProgress?.(0, nMaps, msg('progress.label.timingMaps'), 0)
-          },
+          forTime,
+          onMeasure: () => onProgress?.(0, nMaps, msg('progress.label.timingMaps'), 0),
           slowGpuMs: settings.gpuProbeMs,
           log,
         })
@@ -860,7 +869,6 @@ export function createDepthRun({
       // speed is measured at the base detail, so that a run which stays there has measured
       // nothing in vain.
       let auto = null // the choice, where one was made now
-      let timed = false // and a timing was needed for it
       if (settings.quality === AUTO_DETAIL) {
         settings = { ...settings, quality: BASE_DETAIL }
         const kept = keptDepthDetail()
@@ -876,16 +884,15 @@ export function createDepthRun({
             settings,
             info,
             useGpu,
-            gpuLimits: depthGpu.limits,
+            gpuLimits: (ramBytes) => depthGpu.within(step.gpuRoom(ramBytes)),
             persisting: isPersisting(),
             limits: computerLimits(),
             speed: async () => {
-              const choice = await choose(mapped.some((i) => views.get(i).length) ? measureMethod : null)
+              const choice = await choose(mapped.some((i) => views.get(i).length) ? measureMethod : null, useGpu, true)
               freeAbandoned(choice)
               return choice
             },
           })
-          timed = measuring
           throwIfCancelled()
           onDetail?.(auto.detail)
         }
@@ -1105,9 +1112,9 @@ export function createDepthRun({
           ...timeOfRun,
         })
       if (notice) log(`${render(notice.title)}. ${render(notice.message)}`, 'info', 'Dense')
-      // The automatic detail is said before the start. The dialog showed it before Run unless
-      // it took a timing: then the user who pressed Run is asked.
-      const told = auto && (timed || !confirmStart) ? detailNotice(auto, notice || null) : notice
+      // The automatic detail is said before the start. Where the dialog did not show this one
+      // (it takes a timing, or what it goes by has changed), the user who pressed Run is asked.
+      const told = auto && auto.detail !== shownDetail ? detailNotice(auto, notice || null) : notice
       if (told) {
         if (!confirmStart) showToast(told.title, { detail: told.message, kind: 'info', ms: NOTICE_MS })
         else {

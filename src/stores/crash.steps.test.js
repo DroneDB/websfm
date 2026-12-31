@@ -763,16 +763,21 @@ describe('a depth run', () => {
     expect((await opfs.readProject(PROJECT)).depthDetail).toBe(detail)
   })
 
-  it('a run is made at the other detail where the question before the start is answered so', async () => {
+  it.each([
+    ['nothing', null, 'medium'],
+    ['the other detail', 'medium', 'medium'],
+    ['the detail it takes', 'high', 'high'],
+  ])('asks before the start where the dialog showed %s, and takes the answer', async (_, shownDetail, made) => {
     vi.spyOn(workers, 'measureDepthMaps').mockResolvedValue(quick)
     const confirmStart = vi.fn(async (notice) => notice.other ?? true)
     const root = memoryDirectory()
     await prepare(await open(root))
-    await (await inNewTab(root)).recon.computeDepthMaps(automatic, null, { confirmStart })
+    await (await inNewTab(root)).recon.computeDepthMaps(automatic, null, { confirmStart, shownDetail })
     await settled()
-    expect(confirmStart.mock.calls[0][0]).toMatchObject({ detail: 'high', other: 'medium' })
-    expect((await opfs.loadDepthIndex(PROJECT)).settings.quality).toBe('medium')
-    expect((await opfs.readProject(PROJECT)).depthDetail).toBe('medium')
+    const asked = confirmStart.mock.calls.map(([notice]) => notice).filter((notice) => notice.detail)
+    expect(asked).toMatchObject(made === 'high' ? [] : [{ detail: 'high', other: 'medium' }])
+    expect((await opfs.loadDepthIndex(PROJECT)).settings.quality).toBe(made)
+    expect((await opfs.readProject(PROJECT)).depthDetail).toBe(made)
   })
 
   // A project as `prepare` leaves it, the maps of an uninterrupted run, and a copy to run in.

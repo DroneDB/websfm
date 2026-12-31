@@ -1467,6 +1467,13 @@ export const DENSE_TUNING = {
   //
   // core/dense/depthDetail.js pickDepthDetail.
   depthHighMaxS: 1800,
+  // How many depth maps are taken to share a point of the dense cloud, to tell before the maps
+  // are made whether the memory takes the cloud at High. A smaller value expects a larger
+  // cloud, and chooses High for fewer projects.
+  //
+  // stores/reconstruction/depthDetail.js. The merge cells that fusion planned at High, with its
+  // margin, were one for 3.6 to 6.6 pixels of the maps on seven sets (2026-12-30).
+  depthHighViews: 3,
   // A Full run on the GPU expected to take longer than this (s) says so before it starts,
   // with how to choose Fast.
   depthLongRunS: 1800,

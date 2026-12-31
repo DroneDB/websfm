@@ -30,11 +30,11 @@ export function depthGeomShare({ key, backend }) {
 // The working size of the maps at High.
 const highMaxDim = (images) => qualityToMaxDim(HIGH_DETAIL, nativeLongSide(images.map((meta) => ({ meta }))))
 
-// The memory budget takes the depth maps at their size at High, on the processor that the run
-// would use, and fusion their cloud.
-function fitsMemory({ images, uses, depths, mapped, settings, info, useGpu, gpuLimits, persisting }) {
+// The memory budget takes the depth maps at their size at High, on the GPU (`onGpu`) or the
+// CPU, and fusion their cloud.
+function fitsMemory({ images, uses, depths, mapped, settings, info, gpuLimits, persisting }, onGpu) {
   const maxDim = highMaxDim(images)
-  const method = settings.method && settings.method !== 'auto' ? settings.method : useGpu ? 'full' : 'fast'
+  const method = settings.method && settings.method !== 'auto' ? settings.method : onGpu ? 'full' : 'fast'
   const shape = depthRunShape(settings, { method, maxDim })
   const { window } = shape
   const fit = planRunSize({
@@ -42,7 +42,7 @@ function fitsMemory({ images, uses, depths, mapped, settings, info, useGpu, gpuL
     uses,
     reach: () => sourceReach(images, uses, depths, window),
     settings,
-    onGpu: useGpu,
+    onGpu,
     texLimit: info.maxTextureDim,
     streamMaps: persisting,
     full: shape.planarPrior || shape.geomPass,
@@ -51,13 +51,14 @@ function fitsMemory({ images, uses, depths, mapped, settings, info, useGpu, gpuL
   })
   if (!fit || fit.reduced) return false
   // A side past the GPU's texture limit, with no tiles, is held at the limit.
-  if (useGpu && !fit.tilePx && holdToTextureLimit(maxDim, maxDim, info.maxTextureDim).held) return false
-  if (useGpu && gpuLimits) {
+  if (onGpu && !fit.tilePx && holdToTextureLimit(maxDim, maxDim, info.maxTextureDim).held) return false
+  const limits = onGpu && gpuLimits(fit.proj.total - fit.proj.onGpu)
+  if (limits) {
     const map = { ...depthVramMap(images, { ...shape, tilePx: fit.tilePx }), tilePx: fit.tilePx }
-    if (!planDepthVram({ ...map, limits: gpuLimits }).gpu) return false
+    if (!planDepthVram({ ...map, limits }).gpu) return false
   }
   const maps = mapped.map((i) => ({ ...depthMapSize(images[i], maxDim), hasNormals: true }))
-  return fusionFitsAsAsked(maps, forecastDensePoints(maps), settings)
+  return fusionFitsAsAsked(maps, forecastDensePoints(maps, DENSE_TUNING.depthHighViews), settings)
 }
 
 // The free storage holds the depth maps at High and their cloud, by the forecast of each.
@@ -81,10 +82,12 @@ function secondsAtHigh({ images, views, mapped }, choice) {
   return atLeast && !(seconds > DENSE_TUNING.depthHighMaxS) ? null : seconds
 }
 
-// Whether nothing at all is known of the speed: a run then measures it first.
+// Whether a run measures the speed first: nothing at all is known of it, or that of a crop on
+// the GPU (depthChoice.js `forTime`).
 function isUntimed({ rates, backend }) {
+  if (backend === GPU && rates?.crop?.gpu) return true
   const side = backend === CPU ? 'cpu' : 'gpu'
-  return ![rates, rates?.atMost, rates?.late, rates?.crop].some((r) => r?.[side])
+  return ![rates, rates?.atMost, rates?.late].some((r) => r?.[side])
 }
 
 /**
@@ -99,7 +102,9 @@ function isUntimed({ rates, backend }) {
  * @param {number[]} p.mapped        the indices of the photos that get a map
  * @param {object} p.settings        the run's settings, its memory budget among them
  * @param {object} p.info            the depth worker's { maxTextureDim }
- * @param {object | null} p.gpuLimits  what the GPU holds (gpuStep.js), null: not known
+ * @param {(ramBytes: number) => object | null} p.gpuLimits  what the GPU holds beside a run
+ *                                   that takes so much of the computer's memory (gpuStep.js),
+ *                                   null: not known
  * @param {boolean} p.persisting     the maps are saved as they are made
  * @param {object | null} p.limits   the limits of the computer of a project that has them,
  *                                   which count the photos that the model places
@@ -114,9 +119,11 @@ export async function chooseDepthDetail(p) {
     memory: true,
     storage: true,
   }
-  if (facts.limits) facts.memory = fitsMemory(p)
+  if (facts.limits) facts.memory = fitsMemory(p, p.useGpu)
   if (facts.limits && facts.memory) facts.storage = await fitsStorage({ images, mapped })
   if (!(facts.limits && facts.memory && facts.storage)) return pickDepthDetail(facts)
   const choice = await p.speed()
+  // The run goes to the CPU all the same, where a map holds other memory.
+  if (p.useGpu && choice.backend === CPU && !fitsMemory(p, false)) return pickDepthDetail({ ...facts, memory: false })
   return { ...pickDepthDetail({ ...facts, seconds: secondsAtHigh(p, choice) }), untimed: isUntimed(choice) }
 }

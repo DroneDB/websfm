@@ -43,6 +43,8 @@ function measuredText(method, processor, rate, { whole, samples = [], warmMs = 0
  * @param {Function} [o.measure] (method, processor, limitMs, firstLimitMs) → what
  *        core/rateProbe.js timeSizes tells. Without it nothing is measured: the choice follows what the
  *        profile has.
+ * @param {boolean} [o.forTime] the time is asked for: a GPU's speed on a crop, which tells
+ *        none, is measured again, as these maps can be small enough for a whole one
  * @returns {Promise<{ method, backend, reason, rates, adapter, decision, key, abandoned }>}
  *        `rates`: what is known of the method's speed (computeDecision.js ratesFor), or null;
  *        `key`: the machine profile's; `abandoned`: a GPU call of a measurement did not end
@@ -53,6 +55,7 @@ export async function chooseDepthRun({
   info,
   work,
   measure = null,
+  forTime = false,
   onMeasure,
   slowGpuMs = DENSE_TUNING.gpuProbeMs,
   log,
@@ -81,7 +84,8 @@ export async function chooseDepthRun({
   let abandoned = false // a GPU call that did not end
   const measureSide = async (method, side) => {
     const known = ratesOf(method)
-    if (!measure || known?.[side] > 0 || known?.late?.[side] > 0) return
+    const again = forTime && side === 'gpu' && known?.crop?.gpu
+    if (!measure || (known?.[side] > 0 && !again) || known?.late?.[side] > 0) return
     if (side === 'gpu' ? known?.failed?.gpu : cpuFailed.has(method)) return
     onMeasure?.()
     const limitMs = flags.measureLimitS * 1000

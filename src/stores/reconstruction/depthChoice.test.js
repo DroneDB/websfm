@@ -23,7 +23,14 @@ let build = 0
  *  unless `whole` is false (null: it gives no speed, its first call of 100 units not ended in
  *  10 s; 'cut': the same after a call that ended; an error: it fails). → the choice and what was measured, e.g.
  *  'full gpu'. */
-async function choose({ selected = 'auto', useGpu = true, rates = {}, whole = true, engine = `e${build}` } = {}) {
+async function choose({
+  selected = 'auto',
+  useGpu = true,
+  rates = {},
+  whole = true,
+  forTime,
+  engine = `e${build}`,
+} = {}) {
   const measured = []
   const measure = async (method, processor) => {
     const side = processor === GPU ? 'gpu' : 'cpu'
@@ -35,7 +42,7 @@ async function choose({ selected = 'auto', useGpu = true, rates = {}, whole = tr
       ? { ms: 10_000, done: false, failed: null, units: 100, samples }
       : { ms: 1000, done: true, failed: null, units: rate, whole }
   }
-  const got = await chooseDepthRun({ selected, useGpu, info: { engine }, work, measure, log: () => {} })
+  const got = await chooseDepthRun({ selected, useGpu, info: { engine }, work, measure, forTime, log: () => {} })
   return { ...got, measured }
 }
 
@@ -181,8 +188,10 @@ describe('chooseDepthRun', () => {
     const kept = await choose()
     expect([kept.measured, kept.rates.gpu, kept.decision.estimateS]).toEqual([[], 100, null])
     expect(timeFor(kept.rates, 'gpu', 1000).seconds).toBeNull()
-    const whole = await choose({ rates: { gpu: 100 }, engine: 'another' })
-    expect(timeFor(whole.rates, 'gpu', 1000).seconds).toBe(10)
+    // Where the time is asked for, the GPU is measured again, as a smaller map can be whole.
+    const whole = await choose({ rates: { gpu: 100 }, forTime: true })
+    expect([whole.measured, timeFor(whole.rates, 'gpu', 1000).seconds]).toEqual([['full gpu'], 10])
+    expect((await choose({ forTime: true })).measured).toEqual([])
   })
 
   // A weak GPU, by the measurement itself: its first call takes more than half the time limit,

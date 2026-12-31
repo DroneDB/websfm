@@ -509,9 +509,6 @@ export const useProjectsStore = defineStore('projects', () => {
     return data
   }
 
-  // The capture type: 'aerial' (mapping, with a CRS and the map) or 'object'. It sets
-  // the defaults that depend on it (detection resolution, depth-map consistent views,
-  // the dense cloud's position, the aerial-only tools); results made before are kept.
   // The detail a project's depth maps are made at, so that a continued or repeated run uses
   // the same (core/dense/depthDetail.js). A project that is not kept holds it in memory.
   async function setDepthDetail(id, depthDetail) {
@@ -523,6 +520,9 @@ export const useProjectsStore = defineStore('projects', () => {
     await saveIndex()
   }
 
+  // The capture type: 'aerial' (mapping, with a CRS and the map) or 'object'. It sets
+  // the defaults that depend on it (detection resolution, depth-map consistent views,
+  // the dense cloud's position, the aerial-only tools); results made before are kept.
   async function setSceneType(id, sceneType) {
     assertOwned(id)
     const p = projects.value.find((p) => p.id === id)

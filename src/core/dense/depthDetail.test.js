@@ -27,5 +27,7 @@ describe('keptDetail', () => {
     ['the kept one', ['high', 'medium'], 'high'],
     ['that of the maps of a project that kept none', [undefined, 'low'], 'low'],
     ['none for a project with neither', [null, null], null],
-  ])('%s', (_, [kept, made], detail) => expect(keptDetail(kept, made)).toBe(detail))
+    ['that of maps of its size', [null, 'medium', 1 / 16], 'medium'],
+    ['none for maps of a size set by hand', [null, 'medium', 0.4], null],
+  ])('%s', (_, given, detail) => expect(keptDetail(...given)).toBe(detail))
 })

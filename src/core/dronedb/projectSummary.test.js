@@ -65,7 +65,8 @@ it('references the photos the dataset still holds', () => {
 it.each([
   ['its depth maps', { maps: [{ uuid: 'a', width: 2000, height: 1500 }], settings: { quality: 'low' } }, 'high'],
   ['the last run without them', { maps: null, settings: { quality: 'high' } }, 'high'],
-  ['the default a run used', { maps: [], settings: {} }, 'medium'],
+  ['what it keeps, before its last run', { maps: [], kept: 'low', settings: { quality: 'high' } }, 'low'],
+  ['a run that left it to WebSfM and chose none', { maps: [], settings: {} }, null],
   ['the working size a run was given', { settings: { quality: 'low', maxDim: 4000 } }, 'ultra'],
   ['nothing', { maps: null, settings: null }, null],
 ])('takes the detail of a project from %s', (_, made, detail) => {

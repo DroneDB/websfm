@@ -6,15 +6,12 @@
 import { imageFileSize } from '../io/imageDuplicates.js'
 import { DATASET_DOCUMENT_PATH, isSafeArchiveEntry } from '../io/projectArchive.js'
 import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
-import { DEPTH_QUALITY_ORDER } from '../dense/depthMap.js'
-import { DETAIL_SCALE, askedDepthScale, depthMapScale, nearestDetail } from './capacityGate.js'
+import { AUTO_DETAIL } from '../dense/depthDetail.js'
+import { DETAILS, DETAIL_SCALE, askedDepthScale, depthMapScale, nearestDetail } from './capacityGate.js'
 import { HUB_BUILD_NUMBER } from './hubBuild.js'
 
 export { DATASET_DOCUMENT_PATH }
 export const DATASET_SCHEMA = 1
-// The details a project can be at: a depth-map quality, never 'auto'.
-const DETAIL_LEVELS = DEPTH_QUALITY_ORDER
-
 /** A project or photo ID that is safe as the name of a file or folder. */
 export const isSafeId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)
 
@@ -44,7 +41,8 @@ export function referencePhotos(records, { datasetHashes = null, hasOriginal = (
 
 /**
  * The detail a project is worked on at: that of its depth maps, else the one it keeps, else
- * of its last Depth Maps run or, for a project that has none of them, null.
+ * of its last Depth Maps run or, for a project that has none of them, or whose run left the
+ * detail to WebSfM and chose none, null.
  *
  * @param {object[]} records photo records of project.json
  * @param {{ maps?: object[]|null, kept?: string|null, settings?: object|null }} made `maps`
@@ -55,10 +53,11 @@ export function referencePhotos(records, { datasetHashes = null, hasOriginal = (
  */
 export function projectDetail(records, { maps, kept = null, settings }) {
   const photos = (records ?? []).map((r) => ({ uuid: r.uuid, width: r.meta?.width, height: r.meta?.height }))
+  const asked = settings && { ...DEPTHMAP_DEFAULTS, ...settings }
   const scale =
     depthMapScale(maps ?? [], photos) ??
     DETAIL_SCALE[kept] ??
-    (settings ? askedDepthScale({ ...DEPTHMAP_DEFAULTS, ...settings }, photos) : null)
+    (asked && !(asked.quality === AUTO_DETAIL && !(asked.maxDim > 0)) ? askedDepthScale(asked, photos) : null)
   return scale ? nearestDetail(scale) : null
 }
 
@@ -77,7 +76,7 @@ export function photoSummary(records, detail = null) {
   return {
     photos: records?.length ?? 0,
     megapixels: Math.round(pixels / 1000) / 1000,
-    detail: DETAIL_LEVELS.includes(detail) ? detail : null,
+    detail: DETAILS.includes(detail) ? detail : null,
     photoBytes,
   }
 }
@@ -110,7 +109,7 @@ export function readDatasetDocument(raw) {
   if (!isText(org) || !isText(ds)) return invalid('dataset')
   if (!isSafeDatasetPath(path)) return invalid('path')
   if (!summary || !['photos', 'megapixels', 'photoBytes'].every((k) => isCount(summary[k]))) return invalid('summary')
-  if (summary.detail != null && !DETAIL_LEVELS.includes(summary.detail)) return invalid('summary')
+  if (summary.detail != null && !DETAILS.includes(summary.detail)) return invalid('summary')
   if (!Array.isArray(references)) return invalid('list of references')
   const seen = new Set()
   for (const r of references) {

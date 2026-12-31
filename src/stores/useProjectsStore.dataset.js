@@ -15,6 +15,7 @@ import { imageFileSize } from '../core/io/imageDuplicates.js'
 import { DATASET_DOCUMENT_PATH, isSafeDatasetPath, isSafeId, projectDetail } from '../core/dronedb/projectSummary.js'
 import { noteRevision, projectState, withoutLocalFields } from '../core/dronedb/projectState.js'
 import { DIALOGS_PATH } from '../core/projectLayout.js'
+import { readLastSettings } from '../core/earlierDefaults.js'
 import { msg, userError } from '../core/i18n/msg.js'
 import { version as appVersion } from '../../package.json'
 
@@ -132,7 +133,7 @@ export function createDatasetProjects({
         .then(async (file) => file && JSON.parse(await file.text()))
         .catch(() => null),
     ])
-    const settings = dialogs?.['depth-maps']
+    const settings = readLastSettings(dialogs)['depth-maps']
     return projectDetail(data?.images, { maps: index?.maps, kept: data?.depthDetail, settings })
   }
 

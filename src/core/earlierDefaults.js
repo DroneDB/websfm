@@ -25,10 +25,14 @@ const EARLIER = {
 }
 const CARDS_NOW = { mesh: MESH_PRESETS }
 
+/** The version of the dialog files whose defaults a workflow saved with `version` had. */
+export const settingsVersionOf = (version) => version - 2
+
 /**
- * `settings` of an earlier version, of `kind` ('mesh', 'texture-mesh' or 'depth-maps'; others
- * come back as they are). `preset`: the card they name (a workflow block's), else they are a
- * card's where they hold every value it had. `version`: that of their file, where it says one.
+ * `settings` of an earlier version, of the dialog `kind` ('mesh', 'texture-mesh' or
+ * 'depth-maps'; those of others come back as they are). `preset`: the card they name (a
+ * workflow block's), else they are a card's where they hold every value it had. `version`:
+ * that of their file, where it says one.
  */
 export function fromEarlierDefaults(kind, settings, preset, version = 0) {
   const earlier = EARLIER[kind]

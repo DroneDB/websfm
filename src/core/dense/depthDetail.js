@@ -7,7 +7,7 @@
 import { DENSE_TUNING } from '../tuning.js'
 import { msg, scoped } from '../i18n/msg.js'
 import { roughDuration } from '../runTimes.js'
-import { DEPTH_QUALITY_ORDER } from './depthMap.js'
+import { DETAILS, DETAIL_SCALE } from '../dronedb/capacityGate.js'
 
 const A = scoped('depthMaps.auto')
 
@@ -21,8 +21,12 @@ export const BENCH_DETAIL = 'medium'
 export const detailName = (detail) => msg(`depthMaps.quality.${detail}.label`)
 
 /** The detail a project has: the one it keeps, else (a project that kept none) that of the
- *  run that made its depth maps; null for neither. */
-export const keptDetail = (kept, made) => [kept, made].find((d) => DEPTH_QUALITY_ORDER.includes(d)) ?? null
+ *  run that made its depth maps (`made`), unless their `scale` is known and is not that
+ *  detail's, as after a size set by hand; null for neither. */
+export function keptDetail(kept, made, scale = null) {
+  const own = scale == null || scale === DETAIL_SCALE[made] ? made : null
+  return [kept, own].find((d) => DETAILS.includes(d)) ?? null
+}
 
 /**
  * @param {object} p
@@ -61,8 +65,7 @@ export const detailReason = ({ reason, seconds }) =>
 export const detailLine = (choice) => A('line', { detail: detailName(choice.detail), why: detailReason(choice) })
 
 /**
- * What to ask before the maps start where the choice needed a timing, so that the dialog
- * could not show it: { title, message, detail, other } (`other`: the detail offered in its
+ * What to tell before the maps start where the dialog did not show the choice: { title, message, detail, other } (`other`: the detail offered in its
  * place). `notice`: what the run has to tell beside it (depthDecision.js depthNotice), whose
  * title then stands, or null.
  */

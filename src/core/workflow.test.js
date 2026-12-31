@@ -78,6 +78,16 @@ describe('workflow schema', () => {
     expect(written).toMatchObject(saved)
   })
 
+  it.each([
+    ['a depth block of version 4 that names no quality', 4, {}, 'medium'],
+    ['one that names a quality', 4, { quality: 'high' }, 'high'],
+    ['one of today that names none', 5, {}, 'auto'],
+    ['a leaf of version 4, no earlier default then', 4, { leafSpacings: 8 }, 8, 'gen-mesh'],
+  ])('reads %s with the meaning it had', (_name, version, settings, value, type = 'compute-depth') => {
+    const [block] = normalizeWorkflow({ version, blocks: [{ type, settings }] }).blocks
+    expect(block.settings[type === 'gen-mesh' ? 'leafSpacings' : 'quality']).toBe(value)
+  })
+
   it('validates dependencies through preceding outputs', () => {
     const good = createWorkflow('Sparse', ['detect-features', 'match-features', 'reconstruct'])
     expect(workflowPreflight(good, { images: true })).toEqual([])

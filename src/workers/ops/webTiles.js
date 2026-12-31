@@ -173,7 +173,7 @@ function xyzSink(ext) {
   let blob = null,
     size = 0
   const fold = (p) => {
-    parts.push(...p)
+    for (const part of p) parts.push(part)
     size += p.reduce((s, b) => s + b.length, 0)
     if (size >= 64 << 20) {
       blob = new Blob(blob ? [blob, ...parts] : parts)

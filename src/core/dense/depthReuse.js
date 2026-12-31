@@ -14,7 +14,7 @@ import { journalKey } from '../runJournal.js'
 import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
 import { DENSE_TUNING } from '../tuning.js'
 import { BUDGET_KEYS } from '../memLedger.js'
-import { qualityToMaxDim } from './depthMap.js'
+import { qualityToMaxDim, viewsByPlace } from './depthMap.js'
 import { isDepthIndexStale } from './depthMapCodec.js'
 import { regionDepthShape } from '../products/region.js'
 
@@ -40,18 +40,22 @@ export const depthSearchShape = (sceneType) => ({
 // resolution (`maxDim`: the run's own, after a memory step-down; else derived from
 // Quality over the largest original, `nativeLong`), the scene type a blank "Consistent
 // views" follows, the region, and the tile where the GPU's memory took a smaller one than
-// the run's own (`vramTilePx`; whole maps otherwise, or the tile that was set).
+// the run's own (`vramTilePx`; whole maps otherwise, or the tile that was set). Above Medium
+// also how many photos the depth filter chooses from for each place of a map: maps filtered
+// without that are computed again there, and those of Medium and below are kept.
 export function depthRunShape(
   s,
   { method = 'fast', nativeLong = 0, sceneType = null, region = null, maxDim = null, vramTilePx = null } = {},
 ) {
+  const longSide = maxDim ?? (s?.maxDim > 0 ? s.maxDim : qualityToMaxDim(s?.quality, nativeLong))
   return {
     ...s,
     method,
     viewSelection: s?.viewSelection ?? (method === 'full' ? 'acmh' : 'bestk'),
     planarPrior: s?.planarPrior ?? method === 'full',
     geomPass: s?.geomPass ?? method === 'full',
-    maxDim: maxDim ?? (s?.maxDim > 0 ? s.maxDim : qualityToMaxDim(s?.quality, nativeLong)),
+    maxDim: longSide,
+    ...(viewsByPlace(longSide, nativeLong) && { filterMapViews: DENSE_TUNING.filterMapViews }),
     ...depthSearchShape(sceneType),
     ...(vramTilePx > 0 && { tilePx: vramTilePx }),
     region: region ? regionDepthShape(region) : null,
@@ -67,6 +71,14 @@ export function depthMapsKey(shape) {
     if (!MACHINE.has(k) && v != null && !(k === 'twoPhotoDepths' && v === DEPTHMAP_DEFAULTS.twoPhotoDepths)) out[k] = v
   return journalKey(out)
 }
+
+// Whether a stopped run (its `journal`) holds maps that were filtered already, those it kept or
+// all of them once the filter ended, by another number of photos for each place than a run of
+// `shape` (depthRunShape) filters by: it cannot go on, as its new maps would stand beside them.
+export const filteredOtherwise = (journal, { filterMapViews }) =>
+  filterMapViews != null &&
+  journal.filterMapViews !== filterMapViews &&
+  (journal.kept?.length > 0 || journal.phase === 'promoteFilter')
 
 // One image's camera as a depth run uses it: { R, t, K, dist, selfCal, fid }, and its
 // mask (`mask`: its file's size, or null), which excludes pixels from the map.

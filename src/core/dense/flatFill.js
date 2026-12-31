@@ -54,14 +54,15 @@ export const fillJudgeBytes = (pixels) => 25 * pixels
  * How the fill over saved maps fits the memory. `n` maps, `pixels` those of the largest,
  * `views` the maps one may be judged against, `fillBytes` what the found fills take once (0
  * before they are found). A worker holds the planes of the map it finds or judges and, unless
- * the maps are too large for that (`byView`), measured planes of others for the next map; the
- * page holds the fills, and each worker a copy of its share.
+ * one worker could not hold those of all its views, measured planes of others for the next map;
+ * the page holds the fills, and each worker a copy of its share.
  * → { workers, cacheBytes (per worker), bytes (of the run) }, or null where one worker does
  * not fit `budget`.
  */
-export function fillPlan({ n, pixels, views, budget, poolSize, byView = false, fillBytes = 0, mapsPerWorker = 16 }) {
+export function fillPlan({ n, pixels, views, budget, poolSize, fillBytes = 0, mapsPerWorker = 16 }) {
   const fixed = Math.max(flatFillBytes(pixels), fillJudgeBytes(pixels))
-  const wanted = byView ? 0 : Math.max(0, views) * 4 * pixels
+  const all = Math.max(0, views) * 4 * pixels
+  const wanted = fixed + all <= budget ? all : 0
   for (let workers = Math.max(1, Math.min(poolSize, Math.floor(n / mapsPerWorker))); workers >= 1; workers--) {
     const data = (1 + workers) * fillBytes
     const each = (budget - data) / workers

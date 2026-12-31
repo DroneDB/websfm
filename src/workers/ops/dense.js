@@ -41,7 +41,6 @@ import {
   depthHelperBytes,
   depthRunExtras,
   formatBytes,
-  DEFAULT_BUDGET_BYTES,
   depthRasterBytes,
   peakLiveRasterBytes,
 } from '../../core/dense/memBudget.js'
@@ -793,20 +792,15 @@ export function makeDenseOps({ rasterize }) {
       const loopMs = performance.now() - tLoop
       emit('progress', [0, maps.length, msg('progress.label.filteringDepth'), LOOP_SHARE])
       const tFilt = performance.now()
-      filterDepthMapsGeometric(
-        maps,
-        { maxGeomCost, minConsistent, minNcc, minGeomAngleDeg, twoPhotoDepths: input.settings?.twoPhotoDepths },
-        (m, l, c) => emit('log', [m, l, c]),
-        {
-          onProgress: (d, t, lbl) =>
-            emit('progress', [
-              d,
-              t,
-              msg('progress.label.crossView', { detail: lbl }),
-              LOOP_SHARE + (1 - LOOP_SHARE) * (t > 0 ? d / t : 0),
-            ]),
-        },
-      )
+      filterDepthMapsGeometric(maps, filterSettings(input.settings), (m, l, c) => emit('log', [m, l, c]), {
+        onProgress: (d, t, lbl) =>
+          emit('progress', [
+            d,
+            t,
+            msg('progress.label.crossView', { detail: lbl }),
+            LOOP_SHARE + (1 - LOOP_SHARE) * (t > 0 ? d / t : 0),
+          ]),
+      })
       if (fillApplies(input.settings)) {
         // The maps are computed: a fill that fails is left out and they are kept.
         try {
@@ -1017,14 +1011,15 @@ export function makeDenseOps({ rasterize }) {
   // the in-memory pass (core/dense/mvs.js filterDepthMapsGeometricStreamed).
   //   input: { maps: [entry with files], settings, from } — `from` is where Stage A's
   //   loop left the progress bar.
-  // `refs` (a subset of map indices) and `workers` (how many such calls run at once)
-  // split one filter over the pool: each call judges its own maps with a 1/workers share
-  // of the cache budget and returns their masks, WITHOUT writing anything — the other
+  // `cacheBytes`: the candidate planes kept for the next map (core/dense/depthSplit.js
+  // filterSplit).
+  // `refs` (a subset of map indices) splits one filter over the pool: each call judges its
+  // own maps and returns their masks, WITHOUT writing anything — the other
   // calls are still reading these maps' unfiltered planes as candidates (and a File read
   // after its file was rewritten fails as NotReadable). Once every call has judged, the
   // caller sends the masks back (`apply`: { refs, masks }) to be applied and emitted.
   async function filterDepthMaps([input], { emit }) {
-    const { maps: entries, settings = {}, from = 0, refs = null, workers = 1, apply = null, byView = false } = input
+    const { maps: entries, settings = {}, from = 0, refs = null, cacheBytes, apply = null } = input
     // A map's filtered depth plane, as it is stored. The filter only takes pixels out, so
     // their codes are set to "no value": the range and every other code stay.
     const filtered = async (entry, mask) => {
@@ -1043,12 +1038,8 @@ export function makeDenseOps({ rasterize }) {
     const partial = !!refs
     const opts = {
       ...filterSettings(settings),
-      // A share of the run's memory budget for cached candidate planes.
-      cacheBytes:
-        Math.max(64 * 1024 ** 2, Math.min(2 * 1024 ** 3, (settings.memBudgetBytes || DEFAULT_BUDGET_BYTES) / 4)) /
-        workers,
+      cacheBytes,
       ...(partial ? { refs, summaryLogs: false } : {}),
-      byView,
     }
     const metas = entries.map(({ files: _files, ...meta }) => meta)
     const judgeShare = 0.9 // judging dominates; writing back is one read + one write per map
@@ -1089,7 +1080,6 @@ export function makeDenseOps({ rasterize }) {
           nCand,
           judgeMs,
           ms: performance.now() - t0,
-          cacheBytes: opts.cacheBytes,
           masks: own,
         },
         transfer: own.map((m) => m.buffer),

@@ -268,7 +268,7 @@ describe('the memory of the fill over saved maps', () => {
   it.each([
     ['keeps the planes of the others where they fit', { budget: 1e9 }, { workers: 4, cacheBytes: 48e6 }],
     ['keeps fewer planes before it takes fewer workers', { budget: 4 * fixed + 4e6 }, { workers: 4, cacheBytes: 1e6 }],
-    ['keeps none for maps too large for the filter', { budget: 1e9, byView: true }, { workers: 4, cacheBytes: 0 }],
+    ['keeps none where one worker cannot hold them all', { budget: fixed + 47e6 }, { workers: 2, cacheBytes: 0 }],
     ['counts the fills the page and each worker hold', { budget: 4 * fixed + 4e6, fillBytes: 1e6 }, { workers: 3 }],
   ])('%s', (_, over, want) => {
     const got = plan(over)

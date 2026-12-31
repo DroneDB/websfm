@@ -41,6 +41,15 @@ describe('depthMapsKey of depthRunShape', () => {
     expect(key(s, { sceneType: 'aerial' })).not.toBe(before('aerial'))
     expect(key(s, { sceneType: 'object' })).toBe(before('object'))
   })
+  it.each([
+    ['above Medium', { quality: 'high' }, {}, false],
+    ['at Medium', { quality: 'medium' }, {}, true],
+    ['where the memory held High at the size of Medium', { quality: 'high' }, { maxDim: 1000 }, true],
+    ['where a set size is above Medium', { quality: 'low', maxDim: 1200 }, {}, false],
+  ])('%s, keeps the maps that were checked by the same photos all over', (_, s, o, kept) => {
+    const before = depthMapsKey({ ...depthRunShape(s, { nativeLong: 4000, ...o }), filterMapViews: null })
+    expect(key(s, o) === before).toBe(kept)
+  })
 })
 
 describe('reusableDepthMaps', () => {

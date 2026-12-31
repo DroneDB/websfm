@@ -1017,23 +1017,22 @@ describe('filterDepthMapsGeometric (cross-view consistency)', () => {
       expect(maps[0].depth[at(12, 16)]).toBe(0)
     })
 
-    for (const byView of [false, true])
-      it(`drops what two photos agree on apart from surer ground${byView ? ' (one view at a time)' : ''}`, () => {
-        const maps = row()
-        // A patch at 0.9 of the depth in the columns of a that b alone sees (a's pixel u is
-        // b's u - 10 / depth), 10 % off the plane around it.
-        for (let v = 10; v < 20; v++)
-          for (let u = 14; u < 21; u++) {
-            maps[0].depth[at(u, v)] = 0.9
-            maps[1].depth[at(u - 11, v)] = 0.9
-          }
-        const s = filterDepthMapsGeometric(maps, { minConsistent: 2, cull: false, byView }, () => {})
-        expect(maps[0].depth[at(17, 14)]).toBe(0)
-        expect(maps[0].filterStats.unconnected).toBeGreaterThan(0)
-        expect(s.unconnected).toBeGreaterThanOrEqual(maps[0].filterStats.unconnected)
-        // The plane's two-photo ground around it connects to what three photos see.
-        expect(maps[0].depth[at(12, 25)]).toBe(1)
-      })
+    it('drops what two photos agree on apart from surer ground', () => {
+      const maps = row()
+      // A patch at 0.9 of the depth in the columns of a that b alone sees (a's pixel u is
+      // b's u - 10 / depth), 10 % off the plane around it.
+      for (let v = 10; v < 20; v++)
+        for (let u = 14; u < 21; u++) {
+          maps[0].depth[at(u, v)] = 0.9
+          maps[1].depth[at(u - 11, v)] = 0.9
+        }
+      const s = filterDepthMapsGeometric(maps, { minConsistent: 2, cull: false }, () => {})
+      expect(maps[0].depth[at(17, 14)]).toBe(0)
+      expect(maps[0].filterStats.unconnected).toBeGreaterThan(0)
+      expect(s.unconnected).toBeGreaterThanOrEqual(maps[0].filterStats.unconnected)
+      // The plane's two-photo ground around it connects to what three photos see.
+      expect(maps[0].depth[at(12, 25)]).toBe(1)
+    })
 
     // A roof 10 % nearer than the ground, which b alone sees beside a: a true surface of its
     // own, which the connection cannot tell from a patch in the air.
@@ -1147,17 +1146,16 @@ describe('filterDepthMapsGeometric (cross-view consistency)', () => {
     const run = (maps, opts) =>
       filterDepthMapsGeometric(maps, { minConsistent: 1, minGeomAngleDeg: 0, cull: false, ...opts }, () => {})
 
-    for (const byView of [false, true])
-      it(`drops a floater more views see past than confirm${byView ? ' (one view at a time)' : ''}`, () => {
-        const maps = row()
-        const s = run(maps, { freeSpace: true, byView })
-        expect(maps[0].depth[CENTER]).toBe(0)
-        expect(maps[0].filterStats.freeSpace).toBe(1)
-        expect(s.freeSpace).toBeGreaterThanOrEqual(1)
-        // The plane beside it, which b sees hidden behind the floater, stays.
-        expect(maps[0].depth[at(14, 16)]).toBe(1)
-        expect(maps[0].depth[at(8, 16)]).toBe(1)
-      })
+    it('drops a floater more views see past than confirm', () => {
+      const maps = row()
+      const s = run(maps, { freeSpace: true })
+      expect(maps[0].depth[CENTER]).toBe(0)
+      expect(maps[0].filterStats.freeSpace).toBe(1)
+      expect(s.freeSpace).toBeGreaterThanOrEqual(1)
+      // The plane beside it, which b sees hidden behind the floater, stays.
+      expect(maps[0].depth[at(14, 16)]).toBe(1)
+      expect(maps[0].depth[at(8, 16)]).toBe(1)
+    })
 
     it('turned off, keeps the floater one view confirms', () => {
       const maps = row()
@@ -1264,8 +1262,7 @@ describe('filterDepthMapsGeometric (cross-view consistency)', () => {
       expect(sc.stats[i]).toEqual(a[i].filterStats)
     }
 
-    // One candidate view at a time (byView): the same verdicts, with one candidate plane
-    // in the cache where the resident path holds all of a reference's at once.
+    // One plane kept beside the reference: the same verdicts as with all of them in memory.
     const buckets = { lowParallax: 0 }
     for (const opts of [
       {},
@@ -1273,20 +1270,21 @@ describe('filterDepthMapsGeometric (cross-view consistency)', () => {
       { minGeomAngleDeg: 0 },
       { minGeomAngleDeg: 25 },
       { maxViews: 2, minConsistent: 3 },
+      { maxViews: 3, viewsByPlace: true, mapViews: 6 },
     ]) {
-      const want = await filterDepthMapsGeometricStreamed(metas, io, { minConsistent: 2, ...opts }, () => {})
-      const byView = await filterDepthMapsGeometricStreamed(
+      const want = build()
+      const totals = filterDepthMapsGeometric(want, { minConsistent: 2, ...opts }, () => {})
+      const got = await filterDepthMapsGeometricStreamed(
         metas,
         io,
-        { minConsistent: 2, cacheBytes: S * S * 4, byView: true, ...opts },
+        { minConsistent: 2, cacheBytes: S * S * 4, ...opts },
         () => {},
       )
-      expect(byView.totals).toEqual(want.totals)
-      expect(byView.stats).toEqual(want.stats)
-      for (let i = 0; i < c.length; i++) expect([...byView.masks[i]]).toEqual([...want.masks[i]])
-      expect(byView.peakCached).toBeLessThanOrEqual(S * S * 4)
-      expect(want.peakCached).toBeGreaterThan(S * S * 4)
-      buckets.lowParallax += want.totals.lowParallax
+      expect(got.totals).toEqual(totals)
+      expect(got.stats).toEqual(want.map((m) => m.filterStats))
+      want.forEach((m, i) => expect(applyPackedMask(Float32Array.from(c[i].depth), got.masks[i])).toEqual(m.depth))
+      expect(got.peakCached).toBeLessThanOrEqual(S * S * 4)
+      buckets.lowParallax += totals.lowParallax
     }
     // The variants reach the parallax bucket at least once.
     expect(buckets.lowParallax).toBeGreaterThan(0)
@@ -1711,6 +1709,7 @@ describe('user-facing numeric options (engine-boundary sanitizing)', () => {
       minConsistent: 2, // blank = auto; an unknown scene type gets the aerial value
       minGeomAngleDeg: DEPTHMAP_DEFAULTS.minGeomAngleDeg,
       twoPhotoDepths: DEPTHMAP_DEFAULTS.twoPhotoDepths,
+      viewsByPlace: false,
     }
     expect(filterSettings(blank)).toEqual(want)
     expect(filterSettings({ ...blank, sceneType: 'object' }).minConsistent).toBe(1)
@@ -1918,7 +1917,7 @@ describe('depthMapForImage — Region seeding', () => {
 
 describe('filterDepthMapsGeometricStreamed — candidate cache bound', () => {
   // Eight mutually visible maps of a plane, so every reference's candidates are the seven
-  // others; a cache of 2.5 planes can never hold them, and must never hold more.
+  // others.
   const W = 32,
     H = 32
   const mk = (j) => ({
@@ -1950,21 +1949,22 @@ describe('filterDepthMapsGeometricStreamed — candidate cache bound', () => {
     return { ...out, counted: loads }
   }
 
-  it("never holds more than max(bound, the current reference's candidates)", async () => {
+  it('holds its bound of planes or one, and asks the kept ones first', async () => {
     const maps = Array.from({ length: 8 }, (_, j) => mk(j))
     const plane = W * H * 4
-    const cand = filterCandidates(maps)
-    const candBytes = Math.max(...cand.map((c) => c.length * plane))
-    for (const cacheBytes of [2.5 * plane, 6.5 * plane, 7.5 * plane, 20 * plane]) {
-      const out = await run(maps, cacheBytes)
+    let out
+    // 56 reads with nothing kept; with room for every plane each is read once.
+    for (const [planes, held, reads] of [
+      [0.5, 1, 52],
+      [2.5, 2, 43],
+      [7.5, 7, 14],
+      [20, 8, 8],
+    ]) {
+      out = await run(maps, planes * plane)
       expect(out.loads).toBe(out.counted)
-      expect(out.peakCached).toBeLessThanOrEqual(Math.max(cacheBytes, candBytes))
+      expect(out.peakCached).toBe(held * plane)
+      expect(out.loads).toBe(reads)
     }
-    // With a bound above the candidates' bytes (7 planes), the bound itself is never
-    // exceeded — the old order (load all, evict after) held the previous reference's
-    // planes on top of this one's: 8 planes here.
-    const out = await run(maps, 7.5 * plane)
-    expect(out.peakCached).toBeLessThanOrEqual(7.5 * plane)
     // And the verdicts are the in-memory filter's.
     const resident = maps.map((m) => ({ ...m, depth: Float32Array.from(m.depth) }))
     const totals = filterDepthMapsGeometric(resident, { minConsistent: 2 }, () => {})
@@ -1987,6 +1987,47 @@ describe('filterDepthMapsGeometricStreamed — candidate cache bound', () => {
     // vouch for nothing), and here keeps exactly the pixels judging every view keeps.
     const all = await filterDepthMapsGeometricStreamed(metas, io, { ...opts, maxViews: 0 }, () => {})
     expect([out.totals.kept, out.totals.considered]).toEqual([all.totals.kept, all.totals.considered])
+  })
+
+  // Eight cameras beside the reference over a plane at depth 100. Near its right edge it has a
+  // floater at depth 60 that the two nearest put there too. The next three see its left part
+  // alone; the last three see the right edge, and the plane behind the floater.
+  it.each([
+    { viewsByPlace: false, left: 60 },
+    { viewsByPlace: true, left: 0 },
+    { viewsByPlace: true, left: 0, planes: 1 },
+    { viewsByPlace: true, left: 0, planes: 9 },
+  ])('asks about the edge of a map the views that see it: %j', async ({ viewsByPlace, left, planes }) => {
+    const [w, h, f] = [256, 8, 200]
+    const cx = (w - 1) / 2,
+      cy = (h - 1) / 2,
+      x = ((250 - cx) / f) * 60
+    const maps = [0, 20, 22, -66, -67, -68, 71, 72, 73].map((X, i) => {
+      const depth = new Float32Array(w * h).fill(100)
+      const u = Math.floor(cx + (f * (x - X)) / 60)
+      if (i < 3) for (let v = 0; v < h; v++) depth.fill(60, v * w + u, v * w + u + (i ? 2 : 1))
+      return {
+        width: w,
+        height: h,
+        K: { fx: f, fy: f, cx, cy },
+        R: [
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+        t: [-X, 0, 0],
+        depth,
+        cost: new Float32Array(w * h),
+      }
+    })
+    const opts = { minConsistent: 2, maxViews: 5, viewsByPlace, refs: [0], cacheBytes: 4 * w * h * planes }
+    if (planes) {
+      const io = { loadReference: (i) => maps[i], loadDepth: (i) => maps[i].depth }
+      const { masks } = await filterDepthMapsGeometricStreamed(maps, io, opts)
+      applyPackedMask(maps[0].depth, masks[0])
+    } else filterDepthMapsGeometric(maps, opts)
+    expect(maps[0].depth[4 * w + 250]).toBe(left)
+    expect(maps[0].depth[4 * w + 200]).toBe(100)
   })
 })
 

@@ -46,6 +46,7 @@ export {
   depthStepDownText,
   autoBestK,
   depthMapSettings,
+  viewsByPlace,
   mapsAtMediumOrBelow,
   nativeLongSide,
 } from './depthMap.js'
@@ -58,6 +59,7 @@ export {
   logFilterCache,
   applyPackedMask,
   filterSettings,
+  filterViewsAtMost,
   autoMinConsistent,
   filterConfig,
   logFilterTotals,

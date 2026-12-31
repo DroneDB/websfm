@@ -14,8 +14,8 @@ import { pluralize } from '../textFormat.js'
 import { localArrays } from '../bigArray.js'
 
 // ── Candidate views for the cross-view filter (exact cull + ordering) ────────────
-// Which other maps could vouch for a pixel, and in what order to ask them. Neither
-// changes a verdict, only the work:
+// Which other maps could vouch for a pixel, and which come first. The cull changes no
+// verdict, only the work; the order changes one only by which views are chosen:
 //
 //   • CULL — exact, not a heuristic. Every valid pixel of a region lies in the frustum
 //     slice {u∈[u0,u1], v∈[v0,v1], depth∈[d0,d1]} of its own camera, a convex set whose
@@ -29,10 +29,12 @@ import { localArrays } from '../bigArray.js'
 //     Done per map, then per block: one stray
 //     far depth (sky) stretches a whole map's slice over every other camera, so a
 //     map-level cull alone cuts little on exactly the scenes this filter is for.
-//   • ORDER — nearest camera centre first. A pixel is kept as soon as `minConsistent`
-//     views agree, and agreeing views are the overlapping, i.e. nearby, ones; in index
-//     order a good pixel of map 150 first walked 149 maps that cannot see it. The count
-//     that decides the verdict does not depend on order.
+//   • ORDER — nearest camera centre first. The choice goes by it, where more maps reach a
+//     reference or a block than are asked (capViews, blockCandidates), and so does the
+//     in-memory filter when it asks them: agreeing views are the overlapping, i.e. nearby,
+//     ones, and a pixel is asked no further once it is kept whatever the rest say. The
+//     streamed filter asks the views first whose planes it still holds. The counts that
+//     decide a verdict do not depend on the order in which the chosen views are asked.
 const FILTER_BLOCK = 64
 
 // Candidate views of ONE reference map: every other map its depth slice can reach,
@@ -52,6 +54,22 @@ function referenceCandidates(ref, mi, others, centres) {
     .map((e) => e[1])
 }
 
+// The maps `ids` in an order that keeps neighbours together: after each the nearest one left.
+// The streamed filter judges in it, so that a map finds most of its views' planes kept from the
+// one before.
+function nearestNext(ids, centres) {
+  const left = [...ids],
+    out = []
+  for (let at = 0; left.length;) {
+    const [i] = left.splice(at, 1)
+    out.push(i)
+    const [x, y, z] = centres[i]
+    const dist = left.map((j) => Math.hypot(centres[j][0] - x, centres[j][1] - y, centres[j][2] - z))
+    at = dist.reduce((best, d, k) => (d < dist[best] ? k : best), 0)
+  }
+  return out
+}
+
 // Per map: the surviving candidate indices, nearest first.
 export function filterCandidates(maps) {
   const centres = maps.map((m) => cameraCenter(m))
@@ -59,8 +77,9 @@ export function filterCandidates(maps) {
 }
 
 // Per block of the reference map: the subset of its map-level candidates (order kept)
-// that survive that block's own slice. Row-major blocks of FILTER_BLOCK px.
-function blockCandidates(ref, others, mapCand) {
+// that survive that block's own slice, the first `most` of them at most. Row-major blocks of
+// FILTER_BLOCK px.
+function blockCandidates(ref, others, mapCand, most = Infinity) {
   const bw = Math.ceil(ref.width / FILTER_BLOCK),
     bh = Math.ceil(ref.height / FILTER_BLOCK)
   const out = new Array(bw * bh)
@@ -75,9 +94,8 @@ function blockCandidates(ref, others, mapCand) {
         va,
         Math.min(ref.height, va + FILTER_BLOCK),
       )
-      out[by * bw + bx] = corners
-        ? Int32Array.from(mapCand.filter((ci) => !sliceMisses(corners, others[ci])))
-        : new Int32Array(0)
+      const reach = corners ? mapCand.filter((ci) => !sliceMisses(corners, others[ci])) : []
+      out[by * bw + bx] = Int32Array.from(reach.slice(0, most))
     }
   }
   return { bw, lists: out }
@@ -175,6 +193,7 @@ export function filterDepthMapsGeometric(maps, opts = {}, onLog = () => {}, hook
   const { onProgress } = hooks
   const nMaps = maps.length
   const checkViews = nMaps >= 2 && cfg.minConsistent > 0
+  const asked = checkViews ? cfg : { ...cfg, minConsistent: 0 } // a lone map: only the correlation floor
   const params = maps.map(camParams)
   const centres = maps.map((m) => cameraCenter(m))
   const masks = maps.map((m) => new Uint8Array(m.width * m.height)) // 1 = drop
@@ -184,28 +203,16 @@ export function filterDepthMapsGeometric(maps, opts = {}, onLog = () => {}, hook
     const m = maps[mi]
     const label = m.name ?? m.uuid?.slice(0, 8) ?? ''
     onProgress?.(mi, nMaps, label)
-    const { cand, lists, need } = referencePlan(m, mi, maps, centres, cfg, checkViews)
+    const { cand, lists, need } = referencePlan(m, mi, maps, centres, asked)
     nCand += cand.length
-    if (need < cfg.minConsistent) totals.clampedMaps++
-    const depths = new Array(nMaps)
-    for (const ci of cand) depths[ci] = maps[ci].depth
+    if (need < asked.minConsistent) totals.clampedMaps++
     const tMap = Date.now()
-    m.filterStats = judgeReference(
-      mi,
-      m,
-      cand,
-      lists,
-      maps,
-      params,
-      centres,
-      cfg,
-      need,
-      checkViews,
-      depths,
-      masks[mi],
-      totals,
-      (frac) => onProgress?.(mi + frac, nMaps, label),
-    )
+    const judge = judgeReference(mi, m, cand, lists, asked, need)
+    cand.forEach((ci, k) => {
+      judge.add(ci, maps[ci].depth, maps, params, centres)
+      onProgress?.(mi + (k + 1) / (cand.length + 1), nMaps, label)
+    })
+    m.filterStats = judge.finish(masks[mi], totals)
     logReference(onLog, m.filterStats, label, mi, nMaps, cand.length, cfg, tMap)
   }
   if (checkViews) {
@@ -227,13 +234,11 @@ export function filterDepthMapsGeometric(maps, opts = {}, onLog = () => {}, hook
 }
 
 /**
- * Depth planes by map index, the last used kept for the next reader: before a read, planes
- * outside `keep` are evicted, least recently used first, until the incoming one fits, so no
- * more than max(`bytes`, the planes `keep` names) is ever held. (Evicting only after all of a
- * reference's candidates were read let the previous reference's planes sit on top of them: up
- * to ~2× the bound.) `load(i)` reads map i's plane, a Float32Array; `sizeOf(i)` its bytes,
- * before the read.
- * → { get(i, keep), loads, hits, peak (bytes) }
+ * Depth planes by map index, the last used kept for the next reader: before a read, planes are
+ * evicted, least recently used first, until the incoming one fits, so no more than `bytes`, or
+ * one plane, is ever held. `load(i)` reads map i's plane, a Float32Array; `sizeOf(i)` its
+ * bytes, before the read.
+ * → { has(i), get(i), loads, hits, peak (bytes) }
  */
 export function createPlaneCache({ bytes, load, sizeOf }) {
   const planes = new Map() // i → depth plane, in use order (least recently used first)
@@ -242,7 +247,8 @@ export function createPlaneCache({ bytes, load, sizeOf }) {
     loads: 0,
     hits: 0,
     peak: 0,
-    async get(i, keep = new Set([i])) {
+    has: (i) => planes.has(i),
+    async get(i) {
       const hit = planes.get(i)
       if (hit) {
         cache.hits++
@@ -253,7 +259,6 @@ export function createPlaneCache({ bytes, load, sizeOf }) {
       const incoming = sizeOf(i)
       for (const [k, plane] of planes) {
         if (held + incoming <= bytes) break
-        if (keep.has(k)) continue
         planes.delete(k)
         held -= plane.byteLength
       }
@@ -277,16 +282,11 @@ export function createPlaneCache({ bytes, load, sizeOf }) {
  *
  * metas[i]: { uuid, name, width, height, K, R, t, tieNear? } — no planes.
  * io.loadReference(i) → { depth, cost } (unfiltered); io.loadDepth(i) → depth plane.
- * Candidate depth planes are cached in a byte-bounded LRU (`cacheBytes`): before each
- * read, planes the current reference does not need are evicted until the incoming one
- * fits, so the cache never holds more than max(cacheBytes, the current reference's
- * candidate planes) — a reference whose candidates alone exceed the bound still runs,
- * over it by exactly those. (Evicting only after all of a reference's candidates were
- * read let the previous reference's planes sit on top of them: up to ~2× the bound.)
- * `opts.byView`: a reference is judged one candidate view at a time (judgeByView), so a
- * worker holds one candidate plane beside the reference and 3 B/px of counts, not every
- * candidate plane at once; the same verdicts. For maps whose candidate planes would not
- * fit (stores/reconstruction/depthRun.js decides). The cache then keeps the bound alone.
+ * A reference asks its candidates one after another (judgeReference), so one candidate plane is
+ * in use beside the reference and 4 B/px of counts. The planes last used are kept for the next
+ * reference within `cacheBytes` (createPlaneCache), which is the nearest one left (nearestNext),
+ * and a reference asks the kept ones first: asked in their own order, a cache smaller than the
+ * candidates would drop each before its turn.
  * `opts.refs` (indices) judges only those references — every reference is judged
  * against the same unfiltered planes, so disjoint subsets run in parallel workers give
  * exactly the full run's verdicts; `opts.summaryLogs: false` leaves the run-level log
@@ -301,6 +301,7 @@ export async function filterDepthMapsGeometricStreamed(metas, io, opts = {}, onL
   const cacheBytes = opts.cacheBytes ?? 512 * 1024 ** 2
   const nMaps = metas.length
   const checkViews = nMaps >= 2 && cfg.minConsistent > 0
+  const asked = checkViews ? cfg : { ...cfg, minConsistent: 0 } // a lone map: only the correlation floor
   const params = metas.map(camParams)
   const centres = metas.map((m) => cameraCenter(m))
   // A candidate's depth plane is Float32, width × height.
@@ -313,7 +314,7 @@ export async function filterDepthMapsGeometricStreamed(metas, io, opts = {}, onL
     stats = new Array(nMaps)
   const totals = emptyFilterTotals()
   let nCand = 0
-  const refs = opts.refs ?? Array.from({ length: nMaps }, (_, i) => i)
+  const refs = nearestNext(opts.refs ?? metas.map((_, i) => i), centres)
   for (let k = 0; k < refs.length; k++) {
     const mi = refs[k]
     const meta = metas[mi]
@@ -321,41 +322,21 @@ export async function filterDepthMapsGeometricStreamed(metas, io, opts = {}, onL
     onProgress?.(k, refs.length, label)
     const { depth, cost } = await io.loadReference(mi)
     const ref = { ...meta, depth, cost }
-    const { cand, lists, need } = referencePlan(ref, mi, metas, centres, cfg, checkViews)
+    const { cand, lists, need } = referencePlan(ref, mi, metas, centres, asked)
     nCand += cand.length
-    if (need < cfg.minConsistent) totals.clampedMaps++
+    if (need < asked.minConsistent) totals.clampedMaps++
     const mask = new Uint8Array(meta.width * meta.height)
     const tMap = Date.now()
-    if (opts.byView && checkViews) {
-      const judge = judgeByView(mi, ref, cand, lists, cfg, need)
-      for (let j = 0; j < cand.length; j++) {
-        judge.add(cand[j], await cache.get(cand[j]), metas, params, centres)
-        onProgress?.(k + (j + 1) / (cand.length + 1), refs.length, label)
-      }
-      stats[mi] = judge.finish(mask, totals)
-      logReference(onLog, stats[mi], label, mi, nMaps, cand.length, cfg, tMap)
-      masks[mi] = packBits(mask)
-      continue
+    const judge = judgeReference(mi, ref, cand, lists, asked, need)
+    // The planes at hand first, and the nearest view last, whose plane is then kept for the next
+    // reference: the verdict does not depend on the order.
+    const far = cand.toReversed()
+    const order = [...far.filter((ci) => cache.has(ci)), ...far.filter((ci) => !cache.has(ci))]
+    for (let j = 0; j < order.length; j++) {
+      judge.add(order[j], await cache.get(order[j]), metas, params, centres)
+      onProgress?.(k + (j + 1) / (order.length + 1), refs.length, label)
     }
-    const depths = new Array(nMaps),
-      keep = new Set(cand)
-    for (const ci of cand) depths[ci] = await cache.get(ci, keep)
-    stats[mi] = judgeReference(
-      mi,
-      ref,
-      cand,
-      lists,
-      metas,
-      params,
-      centres,
-      cfg,
-      need,
-      checkViews,
-      depths,
-      mask,
-      totals,
-      (frac) => onProgress?.(k + frac, refs.length, label),
-    )
+    stats[mi] = judge.finish(mask, totals)
     logReference(onLog, stats[mi], label, mi, nMaps, cand.length, cfg, tMap)
     masks[mi] = packBits(mask)
   }
@@ -412,15 +393,25 @@ export function filterSettings(settings = {}) {
     twoPhotoDepths: TWO_PHOTO_DEPTHS.includes(settings.twoPhotoDepths)
       ? settings.twoPhotoDepths
       : DEPTHMAP_DEFAULTS.twoPhotoDepths,
+    viewsByPlace: boolOpt(settings.viewsByPlace, false),
   }
 }
 
+// The most views one of `n` maps is judged against with these settings (depthSplit.js
+// filterSplit keeps no more planes than that).
+export function filterViewsAtMost(n, settings = {}) {
+  const { maxViews, mapViews } = filterConfig(settings)
+  return maxViews > 0 ? Math.min(n - 1, mapViews) : n - 1
+}
+
 export function filterConfig(opts = {}) {
-  const { minNcc, maxGeomCost, minConsistent, minGeomAngleDeg, twoPhotoDepths } = filterSettings(opts)
+  const { minNcc, maxGeomCost, minConsistent, minGeomAngleDeg, twoPhotoDepths, viewsByPlace } = filterSettings(opts)
   const cull = boolOpt(opts.cull, true)
-  // At most this many candidate views per reference, the nearest cameras first (0 =
-  // every view that overlaps it): see DENSE_TUNING.filterMaxViews.
+  // At most this many candidate views, the nearest cameras first (0 = every view that
+  // overlaps it), per reference or, with `viewsByPlace`, per block of it, out of its first
+  // `mapViews`: see DENSE_TUNING.filterMaxViews and filterMapViews.
   const maxViews = numOpt(opts.maxViews, DENSE_TUNING.filterMaxViews, { int: true, min: 0 })
+  const mapViews = viewsByPlace ? numOpt(opts.mapViews, DENSE_TUNING.filterMapViews, { int: true, min: 1 }) : maxViews
   // Where only one other view sees a pixel at all, one agreeing view is enough
   // (DENSE_TUNING.filterTwoPhotoStereo).
   const twoPhotoStereo = twoPhotoDepths !== 'none' && boolOpt(opts.twoPhotoStereo, DENSE_TUNING.filterTwoPhotoStereo)
@@ -438,6 +429,8 @@ export function filterConfig(opts = {}) {
   return {
     minNcc,
     maxViews,
+    viewsByPlace,
+    mapViews,
     twoPhotoStereo,
     connect,
     freeSpace,
@@ -486,11 +479,15 @@ export function requiredConsistentViews(minConsistent, nOverlapping) {
 // many of them must agree (`need`). A lone map has no cross-view evidence — the test
 // is meaningless, not "everything fails". `need` is taken from the culled candidate
 // count also when the cull is off, so the cull still never changes a verdict.
-// The `cfg.maxViews` candidates a reference is judged against: the nearest cameras
+// The `cfg.mapViews` candidates a reference is judged against: the nearest cameras
 // whose baseline gives at least the filter's parallax at the reference's median depth
 // first (nearer views see the same surface most alike), then the nearest of the rest.
 // Plain nearest-first would pick the views that can vouch for nothing: cameras at
 // almost the reference's own position (the three cameras of one aerial station).
+// Of these each block asks the first `cfg.maxViews` that reach it. The cameras nearest to the
+// reference's own see its middle, but few of them see its edges: twelve for the whole map
+// left a pixel there with two or three views, so two chance matches kept a point in the air
+// that twenty others see past.
 function capViews(ref, mi, cand, centres, cfg) {
   const step = Math.max(1, Math.floor(ref.depth.length / 4096))
   const sample = []
@@ -502,22 +499,30 @@ function capViews(ref, mi, cand, centres, cfg) {
   const base = (ci) => Math.hypot(centres[ci][0] - C[0], centres[ci][1] - C[1], centres[ci][2] - C[2])
   const wide = cand.filter((ci) => base(ci) >= minBase)
   const narrow = cand.filter((ci) => base(ci) < minBase)
-  return [...wide, ...narrow].slice(0, cfg.maxViews)
+  return [...wide, ...narrow].slice(0, cfg.mapViews)
 }
 
-function referencePlan(ref, mi, others, centres, cfg, checkViews) {
-  if (!checkViews) return { cand: [], lists: null, need: cfg.minConsistent }
+function referencePlan(ref, mi, others, centres, cfg) {
+  if (!(cfg.minConsistent > 0)) return { cand: [], lists: null, need: 0 }
   const all = referenceCandidates(ref, mi, others, centres)
-  const culled = cfg.maxViews > 0 && all.length > cfg.maxViews ? capViews(ref, mi, all, centres, cfg) : all
+  const capped = cfg.maxViews > 0 && all.length > cfg.maxViews
+  const culled = capped ? capViews(ref, mi, all, centres, cfg) : all
   const need = requiredConsistentViews(cfg.minConsistent, culled.length)
   if (!cfg.cull) return { cand: others.map((_, ci) => ci).filter((ci) => ci !== mi), lists: null, need }
-  return { cand: culled, lists: blockCandidates(ref, others, culled), need }
+  if (!(capped && cfg.viewsByPlace)) return { cand: culled, lists: blockCandidates(ref, others, culled), need }
+  const lists = blockCandidates(ref, others, culled, cfg.maxViews)
+  // A view that no block asks is not read.
+  const asked = new Set(lists.lists.flatMap((l) => [...l]))
+  return { cand: culled.filter((ci) => asked.has(ci)), lists, need }
 }
 
 // Math.hypot(x, y) > limit, asked of it only where the sum of the squares, which is within a
 // few ulps of the true one and many times faster, does not settle it. `limit` > 0 and
 // `near` = limit²·(1 − 1e-12).
-export const fartherThan = (x, y, limit, near) => !(x * x + y * y < near) && Math.hypot(x, y) > limit
+export const fartherThan = (x, y, limit, near) => {
+  const squares = x * x + y * y
+  return !(squares < near) && (squares > near * (1 + 3e-12) || Math.hypot(x, y) > limit)
+}
 export const nearSquare = (limit) => limit * limit * (1 - 1e-12)
 
 // In a map's mask: kept, but only because one agreeing view is enough where one other photo
@@ -597,140 +602,194 @@ function connectMap(map, mask, connect, totals) {
   return dropped
 }
 
-// The per-pixel verdict for one reference map (the filter's whole kernel, shared by
-// the in-memory and the streamed filter). `depths[ci]` is candidate ci's UNFILTERED
-// depth plane; `others[ci]` its camera and size. Writes 1 = drop into `mask`,
-// accumulates `totals`, returns the map's own counts.
-// judgeReference's verdicts, one candidate view at a time: per pixel it counts the views
-// that agree, that agree at too little parallax (`flat`) and that can see it (`seen`),
-// stopping a pixel once `minConsistent` agree, as judgeReference does; finish() then
-// decides each pixel from its counts. The verdict depends only on those counts, never on
-// the views' order (the loop there stops early only on a kept pixel), so the masks, stats
-// and totals are the same. The counts saturate at 255, past any requirement.
+// The four counts of a pixel in one word, a byte each: the views that agree, that round-trip but
+// at too little parallax, that can see it at enough parallax, and that see past it.
+const AGREE = 0,
+  FLAT = 8,
+  SEEN = 16,
+  FREE = 24
+const votesFor = (n, count) => (n >>> count) & 255
+// One more of a count, which stops at 255, past any requirement.
+const tally = (n, count) => (votesFor(n, count) < 255 ? (n + (1 << count)) | 0 : n)
+
+// The verdict on every pixel of one reference map: the filter's whole kernel, shared by the
+// in-memory and the streamed filter and the judgement of filled depths. The candidate views
+// are asked one after another, so one candidate plane is in use at a time. Per pixel it counts
+// the views that agree, that round-trip but at too little parallax (`flat`: they decide only
+// which bucket a rejected pixel is reported in), that can see it at enough parallax (`seen`)
+// and that see past it (`free`: their own surface lies beyond it and does not round-trip, so
+// it floats in space they saw empty). finish() decides each pixel from its counts, which do
+// not depend on the order of the views. A pixel is asked no further once it is kept whatever
+// the views left say: enough agree, and more than could ever see through it. The counts
+// saturate at 255, past any requirement.
+// `plan`: the views of each block (blockCandidates), or null: every block has all of `cand`.
 // `witness` (Uint8Array, or null) is set where a view says something about the depth: at
 // enough parallax it agrees, or it sees past.
-// → { add(ci, plane, others, params, centres), finish(mask, totals) → stats }
-function judgeByView(mi, ref, cand, plan, cfg, minConsistent, witness = null) {
+// → { add(ci, plane: view ci's UNFILTERED depths, others, params, centres),
+//     finish(mask: 1 = drop, totals) → the map's own counts }
+function judgeReference(mi, ref, cand, plan, cfg, minConsistent, witness = null) {
   const { width: w, height: h, depth, cost } = ref
   const { maxCostGate, maxGeomCost, angleOn, cosMinAngle, twoPhotoStereo, freeSpace, freeSpaceRatio } = cfg
   const connect = connectionFor(cfg, minConsistent)
-  // Without block lists every block has all the views.
-  const bw = plan ? plan.bw : Math.ceil(w / FILTER_BLOCK)
-  const lists = plan ? plan.lists : null
-  const flatList = lists ? null : Int32Array.from(cand)
-  const near = nearSquare(maxGeomCost)
-  const [agree, flat, seen, free] = localArrays([
-    [Uint8Array, w * h],
-    [Uint8Array, w * h],
-    [Uint8Array, w * h],
-    [Uint8Array, w * h],
-  ])
+  const bw = plan ? plan.bw : Math.ceil(w / FILTER_BLOCK),
+    bh = Math.ceil(h / FILTER_BLOCK)
+  const lists = plan?.lists ?? new Array(bw * bh).fill(cand)
+  const left = Uint16Array.from(lists, (list) => list.length) // views not asked yet, per block
+  // As numbers of a typed array, which the loop over the pixels reads without unboxing them.
+  const limits = Float64Array.of(maxCostGate, maxGeomCost, nearSquare(maxGeomCost), cosMinAngle, freeSpaceRatio)
+  const [votes] = localArrays([[Int32Array, w * h]]) // per pixel, a byte for each count
+  const rayX = Float64Array.from({ length: w }, (_, u) => (u - ref.K.cx) / ref.K.fx)
   return {
     add(ci, dm, others, params, centres) {
-      const pm = params[mi]
-      const mR00 = pm[0],
-        mR01 = pm[1],
-        mR02 = pm[2],
-        mR10 = pm[3],
-        mR11 = pm[4],
-        mR12 = pm[5]
-      const mR20 = pm[6],
-        mR21 = pm[7],
-        mR22 = pm[8],
-        mt0 = pm[9],
-        mt1 = pm[10],
-        mt2 = pm[11]
-      const mfx = pm[12],
-        mfy = pm[13],
-        mcx = pm[14],
-        mcy = pm[15]
-      const [mCx, mCy, mCz] = centres[mi]
-      const c = others[ci],
-        pc = params[ci],
-        Cs = centres[ci]
-      const bh = Math.ceil(h / FILTER_BLOCK)
-      for (let by = 0; by < bh; by++)
-        for (let bx = 0; bx < bw; bx++) {
-          const list = flatList ?? lists[by * bw + bx]
-          if (!list.includes(ci)) continue
-          const v1 = Math.min(h, (by + 1) * FILTER_BLOCK),
-            u1 = Math.min(w, (bx + 1) * FILTER_BLOCK)
-          for (let v = by * FILTER_BLOCK; v < v1; v++)
-            for (let u = bx * FILTER_BLOCK; u < u1; u++) {
-              const idx = v * w + u
-              const d = depth[idx]
-              // With the free-space test every view is asked, as judgeReference does.
-              if (!(d > 0) || cost[idx] > maxCostGate || (!freeSpace && agree[idx] >= minConsistent)) continue
-              // From here as judgeReference's loop body, for this one view.
-              const ax = ((u - mcx) / mfx) * d - mt0,
-                ay = ((v - mcy) / mfy) * d - mt1,
-                az = d - mt2
-              const Px = mR00 * ax + mR10 * ay + mR20 * az
-              const Py = mR01 * ax + mR11 * ay + mR21 * az
-              const Pz = mR02 * ax + mR12 * ay + mR22 * az
-              const zc = pc[6] * Px + pc[7] * Py + pc[8] * Pz + pc[11]
-              if (!(zc > 1e-9)) continue
-              const xc = pc[0] * Px + pc[1] * Py + pc[2] * Pz + pc[9]
-              const yc = pc[3] * Px + pc[4] * Py + pc[5] * Pz + pc[10]
-              const fu = pc[12] * (xc / zc) + pc[14],
-                fv = pc[13] * (yc / zc) + pc[15]
+      // The two cameras, unpacked once (see camParams), one number at a time: taken apart as a
+      // list they stay boxed, which slows the loop below.
+      const m = params[mi],
+        c = params[ci]
+      const mR00 = m[0],
+        mR01 = m[1],
+        mR02 = m[2],
+        mR10 = m[3],
+        mR11 = m[4],
+        mR12 = m[5],
+        mR20 = m[6],
+        mR21 = m[7],
+        mR22 = m[8],
+        mt0 = m[9],
+        mt1 = m[10],
+        mt2 = m[11],
+        mfx = m[12],
+        mfy = m[13],
+        mcx = m[14],
+        mcy = m[15]
+      const cR00 = c[0],
+        cR01 = c[1],
+        cR02 = c[2],
+        cR10 = c[3],
+        cR11 = c[4],
+        cR12 = c[5],
+        cR20 = c[6],
+        cR21 = c[7],
+        cR22 = c[8],
+        ct0 = c[9],
+        ct1 = c[10],
+        ct2 = c[11],
+        cfx = c[12],
+        cfy = c[13],
+        ccx = c[14],
+        ccy = c[15]
+      const mC = centres[mi],
+        cC = centres[ci]
+      const mCx = mC[0],
+        mCy = mC[1],
+        mCz = mC[2],
+        cCx = cC[0],
+        cCy = cC[1],
+        cCz = cC[2]
+      const { width: cw, height: ch } = others[ci]
+      const gate = limits[0],
+        farther = limits[1],
+        near = limits[2],
+        cosMin = limits[3],
+        past = limits[4]
+      // From here on every neighbour of a place in the source's frame is inside it.
+      const cu1 = cw - 1,
+        cv1 = ch - 1
+      for (let b = 0; b < lists.length; b++) {
+        if (!lists[b].includes(ci)) continue
+        const rest = left[b]-- // the views the block has not asked yet, this one included
+        const u0 = (b % bw) * FILTER_BLOCK,
+          v0 = Math.floor(b / bw) * FILTER_BLOCK
+        const u1 = Math.min(w, u0 + FILTER_BLOCK),
+          v1 = Math.min(h, v0 + FILTER_BLOCK)
+        for (let v = v0; v < v1; v++) {
+          const rayY = (v - mcy) / mfy
+          for (let u = u0; u < u1; u++) {
+            const idx = v * w + u
+            const d = depth[idx]
+            if (!(d > 0) || cost[idx] > gate) continue // a hole, or dropped for its correlation
+            const n = votes[idx]
+            const agreed = votesFor(n, AGREE)
+            if (agreed >= minConsistent && (!freeSpace || agreed > votesFor(n, FREE) + rest)) continue
+            // P = unprojectPixel(m, u, v, d), inlined (same arithmetic, no allocation).
+            const ax = rayX[u] * d - mt0,
+              ay = rayY * d - mt1,
+              az = d - mt2
+            const Px = mR00 * ax + mR10 * ay + mR20 * az
+            const Py = mR01 * ax + mR11 * ay + mR21 * az
+            const Pz = mR02 * ax + mR12 * ay + mR22 * az
+            // p = project(c, P)
+            const zc = cR20 * Px + cR21 * Py + cR22 * Pz + ct2
+            if (!(zc > 1e-9)) continue // behind the source camera
+            const xc = cR00 * Px + cR01 * Py + cR02 * Pz + ct0
+            const yc = cR10 * Px + cR11 * Py + cR12 * Pz + ct1
+            // The exact projection (fu, fv): the round trip starts there, as PatchMatch's
+            // geometric pass does (mvs.rs). From the rounded pixel's centre a view at another
+            // GSD lands up to half a source pixel off, which at 2× the reference's pixel
+            // size alone uses up the 1 px tolerance on an exact plane.
+            const fu = cfx * (xc / zc) + ccx,
+              fv = cfy * (yc / zc) + ccy
+            // Its depth at (fu, fv): bilinear in inverse depth (linear across a plane, as
+            // fusion.js depthAt) where the four neighbours have one, else the nearest pixel's.
+            let od
+            if (fu >= 0 && fv >= 0 && fu < cu1 && fv < cv1) {
+              const x0 = fu | 0,
+                y0 = fv | 0
+              const i0 = y0 * cw + x0
+              const d00 = dm[i0],
+                d10 = dm[i0 + 1],
+                d01 = dm[i0 + cw],
+                d11 = dm[i0 + cw + 1]
+              const tx = fu - x0,
+                ty = fv - y0
+              od =
+                d00 > 0 && d10 > 0 && d01 > 0 && d11 > 0
+                  ? 1 / (((1 - tx) * (1 - ty)) / d00 + (tx * (1 - ty)) / d10 + ((1 - tx) * ty) / d01 + (tx * ty) / d11)
+                  : dm[Math.round(fv) * cw + Math.round(fu)]
+            } else {
               const cu = Math.round(fu),
                 cv = Math.round(fv)
-              if (cu < 0 || cu >= c.width || cv < 0 || cv >= c.height) continue
-              let lowParallax = false
-              if (angleOn) {
-                const rx = mCx - Px,
-                  ry = mCy - Py,
-                  rz = mCz - Pz
-                const rr = rx * rx + ry * ry + rz * rz
-                const sx = Cs[0] - Px,
-                  sy = Cs[1] - Py,
-                  sz = Cs[2] - Pz
-                const ss = sx * sx + sy * sy + sz * sz
-                lowParallax = rx * sx + ry * sy + rz * sz > cosMinAngle * Math.sqrt(rr * ss)
-              }
-              if (!lowParallax && seen[idx] < 255) seen[idx]++
-              let od = dm[cv * c.width + cu]
-              if (!(od > 0)) continue
-              {
-                const x0 = Math.floor(fu),
-                  y0 = Math.floor(fv)
-                if (x0 >= 0 && y0 >= 0 && x0 + 1 < c.width && y0 + 1 < c.height) {
-                  const i0 = y0 * c.width + x0
-                  const a = dm[i0],
-                    b = dm[i0 + 1],
-                    cc = dm[i0 + c.width],
-                    dd = dm[i0 + c.width + 1]
-                  if (a > 0 && b > 0 && cc > 0 && dd > 0) {
-                    const tx = fu - x0,
-                      ty = fv - y0
-                    od = 1 / (((1 - tx) * (1 - ty)) / a + (tx * (1 - ty)) / b + ((1 - tx) * ty) / cc + (tx * ty) / dd)
-                  }
-                }
-              }
-              const bx2 = ((fu - pc[14]) / pc[12]) * od - pc[9],
-                by2 = ((fv - pc[15]) / pc[13]) * od - pc[10],
-                bz2 = od - pc[11]
-              const Qx = pc[0] * bx2 + pc[3] * by2 + pc[6] * bz2
-              const Qy = pc[1] * bx2 + pc[4] * by2 + pc[7] * bz2
-              const Qz = pc[2] * bx2 + pc[5] * by2 + pc[8] * bz2
-              const qz = mR20 * Qx + mR21 * Qy + mR22 * Qz + mt2
-              if (!(qz > 1e-9)) continue
-              const qx = mR00 * Qx + mR01 * Qy + mR02 * Qz + mt0
-              const qy = mR10 * Qx + mR11 * Qy + mR12 * Qz + mt1
-              if (fartherThan(mfx * (qx / qz) + mcx - u, mfy * (qy / qz) + mcy - v, maxGeomCost, near)) {
-                if (freeSpace && od > zc * freeSpaceRatio && free[idx] < 255) free[idx]++
-                if (witness && !lowParallax && od > zc * freeSpaceRatio) witness[idx] = 1
-                continue
-              }
-              if (lowParallax) {
-                if (flat[idx] < 255) flat[idx]++
-              } else {
-                if (agree[idx] < 255) agree[idx]++
-                if (witness) witness[idx] = 1
-              }
+              if (cu < 0 || cu >= cw || cv < 0 || cv >= ch) continue
+              od = dm[cv * cw + cu]
             }
+            // Parallax between the two rays to P: a view at too little of it cannot vouch.
+            let lowParallax = false
+            if (angleOn) {
+              const rx = mCx - Px,
+                ry = mCy - Py,
+                rz = mCz - Pz
+              const rr = rx * rx + ry * ry + rz * rz
+              const sx = cCx - Px,
+                sy = cCy - Py,
+                sz = cCz - Pz
+              const ss = sx * sx + sy * sy + sz * sz
+              lowParallax = rx * sx + ry * sy + rz * sz > cosMin * Math.sqrt(rr * ss)
+            }
+            const saw = lowParallax ? n : tally(n, SEEN)
+            votes[idx] = saw
+            if (!(od > 0)) continue // source has no depth here — no evidence either way
+            // The source's own surface point there. If the source is looking at something
+            // else entirely (occluder, or noise), the round trip lands far from (u,v) and
+            // this view simply doesn't vouch for the pixel.
+            // P2 = unprojectPixel(c, fu, fv, od)
+            const bx = ((fu - ccx) / cfx) * od - ct0,
+              by = ((fv - ccy) / cfy) * od - ct1,
+              bz = od - ct2
+            const Qx = cR00 * bx + cR10 * by + cR20 * bz
+            const Qy = cR01 * bx + cR11 * by + cR21 * bz
+            const Qz = cR02 * bx + cR12 * by + cR22 * bz
+            // q = project(m, P2)
+            const qz = mR20 * Qx + mR21 * Qy + mR22 * Qz + mt2
+            if (!(qz > 1e-9)) continue
+            const qx = mR00 * Qx + mR01 * Qy + mR02 * Qz + mt0
+            const qy = mR10 * Qx + mR11 * Qy + mR12 * Qz + mt1
+            if (fartherThan(mfx * (qx / qz) + mcx - u, mfy * (qy / qz) + mcy - v, farther, near)) {
+              if (!(od > zc * past)) continue // something nearer there: no evidence either way
+              if (freeSpace) votes[idx] = tally(saw, FREE)
+            } else votes[idx] = tally(saw, lowParallax ? FLAT : AGREE)
+            if (witness && !lowParallax) witness[idx] = 1
+          }
         }
+      }
     },
     finish(mask, totals) {
       let considered = 0,
@@ -748,10 +807,21 @@ function judgeByView(mi, ref, cand, plan, cfg, minConsistent, witness = null) {
           lowNcc++
           continue
         }
-        const needHere = twoPhotoStereo && seen[idx] <= 1 ? Math.min(1, minConsistent) : minConsistent
-        if (agree[idx] < needHere) {
+        const n = votes[idx]
+        const agree = votesFor(n, AGREE),
+          flat = votesFor(n, FLAT),
+          seen = votesFor(n, SEEN),
+          free = votesFor(n, FREE)
+        // Two-photo stereo: where only one other view can see the pixel at all, its agreement is
+        // all the evidence there is, and asking for two would drop every pixel of the ground only
+        // two photos cover (half of a 60 / 20 % film block). Where two or more other views see it,
+        // the full requirement holds. (`seen` is complete wherever it matters: a pixel is asked no
+        // further only once it is kept.)
+        const needHere = twoPhotoStereo && seen <= 1 ? Math.min(1, minConsistent) : minConsistent
+        if (agree < needHere) {
           mask[idx] = 1
-          if (agree[idx] + flat[idx] >= needHere) {
+          // Would have passed on views that only lacked parallax: reported as such.
+          if (agree + flat >= needHere) {
             totals.lowParallax++
             lowParallax++
           } else {
@@ -760,13 +830,14 @@ function judgeByView(mi, ref, cand, plan, cfg, minConsistent, witness = null) {
           }
           continue
         }
-        if (freeSpace && free[idx] > agree[idx]) {
+        // Seen through by more views than confirm it: a floater (Merrell et al. 2007).
+        if (freeSpace && free > agree) {
           mask[idx] = 1
           totals.freeSpace++
           seenThrough++
           continue
         }
-        if (connect && twoPhotosAlone(cfg, agree[idx])) mask[idx] = TWO_PHOTOS
+        if (connect && twoPhotosAlone(cfg, agree)) mask[idx] = TWO_PHOTOS
         totals.kept++
       }
       const unconnected = connectMap(ref, mask, connect, totals)
@@ -782,231 +853,6 @@ function judgeByView(mi, ref, cand, plan, cfg, minConsistent, witness = null) {
         keptPct: considered ? (100 * kept) / considered : 0,
       }
     },
-  }
-}
-
-function judgeReference(
-  mi,
-  ref,
-  cand,
-  plan,
-  others,
-  params,
-  centres,
-  cfg,
-  minConsistent,
-  checkViews,
-  depths,
-  mask,
-  totals,
-  onTick,
-) {
-  const { width: w, height: h, depth, cost } = ref
-  const { maxCostGate, maxGeomCost, angleOn, cosMinAngle, twoPhotoStereo, freeSpace, freeSpaceRatio } = cfg
-  const connect = connectionFor(cfg, minConsistent)
-  const bw = plan ? plan.bw : 1
-  const lists = plan ? plan.lists : null
-  const flatList = lists ? null : Int32Array.from(cand)
-  const near = nearSquare(maxGeomCost)
-  // This map's camera, unpacked once (see camParams).
-  const pm = params[mi]
-  const mR00 = pm[0],
-    mR01 = pm[1],
-    mR02 = pm[2],
-    mR10 = pm[3],
-    mR11 = pm[4],
-    mR12 = pm[5]
-  const mR20 = pm[6],
-    mR21 = pm[7],
-    mR22 = pm[8],
-    mt0 = pm[9],
-    mt1 = pm[10],
-    mt2 = pm[11]
-  const mfx = pm[12],
-    mfy = pm[13],
-    mcx = pm[14],
-    mcy = pm[15]
-  const [mCx, mCy, mCz] = centres[mi]
-  let mapLowNcc = 0,
-    mapInconsistent = 0,
-    mapLowParallax = 0,
-    mapFreeSpace = 0
-  let tTick = Date.now()
-  for (let v = 0; v < h; v++) {
-    // Within-map progress (a map is seconds on a big set): time-throttled so a
-    // 1000-row plane doesn't post 1000 events.
-    if ((v & 15) === 0 && v > 0) {
-      const now = Date.now()
-      if (now - tTick >= 100) {
-        tTick = now
-        onTick(v / h)
-      }
-    }
-    const rowBlock = ((v / FILTER_BLOCK) | 0) * bw
-    for (let u = 0; u < w; u++) {
-      const idx = v * w + u
-      const d = depth[idx]
-      if (!(d > 0)) continue // already a hole
-      totals.considered++
-      if (cost[idx] > maxCostGate) {
-        mask[idx] = 1
-        totals.lowNcc++
-        mapLowNcc++
-        continue
-      }
-      if (!checkViews) {
-        totals.kept++
-        continue
-      }
-
-      // P = unprojectPixel(m, u, v, d), inlined (same arithmetic, no allocation).
-      const ax = ((u - mcx) / mfx) * d - mt0,
-        ay = ((v - mcy) / mfy) * d - mt1,
-        az = d - mt2
-      const Px = mR00 * ax + mR10 * ay + mR20 * az
-      const Py = mR01 * ax + mR11 * ay + mR21 * az
-      const Pz = mR02 * ax + mR12 * ay + mR22 * az
-      const list = flatList ?? lists[rowBlock + ((u / FILTER_BLOCK) | 0)]
-      // Reference ray P→C, for the parallax gate.
-      const rx = mCx - Px,
-        ry = mCy - Py,
-        rz = mCz - Pz
-      const rr = rx * rx + ry * ry + rz * rz
-      // `flat` counts views that round-trip but at too little parallax: they decide
-      // only which bucket a rejected pixel is reported in, never the verdict. `seen`
-      // counts the views that could vouch at all (P in front of them, inside their frame,
-      // at enough parallax), for the two-photo rule below.
-      // `free` counts the views that see past P (their own surface lies beyond it, and does
-      // not round-trip): P would hide what they saw, so it floats in space they saw empty.
-      // Without the free-space test the loop stops once enough agree.
-      let agree = 0,
-        flat = 0,
-        seen = 0,
-        free = 0
-      // With it on, a pixel stops once it is kept whatever the views left say: enough
-      // agree, and more than could ever see through it.
-      for (
-        let k = 0;
-        k < list.length &&
-        (freeSpace ? !(agree >= minConsistent && agree > free + list.length - k) : agree < minConsistent);
-        k++
-      ) {
-        const ci = list[k]
-        const c = others[ci],
-          pc = params[ci]
-        // p = project(c, P)
-        const zc = pc[6] * Px + pc[7] * Py + pc[8] * Pz + pc[11]
-        if (!(zc > 1e-9)) continue // behind the source camera
-        const xc = pc[0] * Px + pc[1] * Py + pc[2] * Pz + pc[9]
-        const yc = pc[3] * Px + pc[4] * Py + pc[5] * Pz + pc[10]
-        // The exact projection (fu, fv): the round trip starts there, as PatchMatch's
-        // geometric pass does (mvs.rs). From the rounded pixel's centre a view at another
-        // GSD lands up to half a source pixel off, which at 2× the reference's pixel
-        // size alone uses up the 1 px tolerance on an exact plane.
-        const fu = pc[12] * (xc / zc) + pc[14],
-          fv = pc[13] * (yc / zc) + pc[15]
-        const cu = Math.round(fu),
-          cv = Math.round(fv)
-        if (cu < 0 || cu >= c.width || cv < 0 || cv >= c.height) continue
-        // Parallax between the two rays to P: a view at too little of it cannot vouch.
-        let lowParallax = false
-        if (angleOn) {
-          const Cs = centres[ci]
-          const sx = Cs[0] - Px,
-            sy = Cs[1] - Py,
-            sz = Cs[2] - Pz
-          const ss = sx * sx + sy * sy + sz * sz
-          lowParallax = rx * sx + ry * sy + rz * sz > cosMinAngle * Math.sqrt(rr * ss)
-        }
-        if (!lowParallax) seen++
-        const dm = depths[ci]
-        let od = dm[cv * c.width + cu]
-        if (!(od > 0)) continue // source has no depth here — no evidence either way
-        // Its depth at (fu, fv): bilinear in inverse depth (linear across a plane, as
-        // fusion.js depthAt) where the four neighbours have one, else the nearest pixel's.
-        {
-          const x0 = Math.floor(fu),
-            y0 = Math.floor(fv)
-          if (x0 >= 0 && y0 >= 0 && x0 + 1 < c.width && y0 + 1 < c.height) {
-            const i0 = y0 * c.width + x0
-            const a = dm[i0],
-              b = dm[i0 + 1],
-              cc = dm[i0 + c.width],
-              d = dm[i0 + c.width + 1]
-            if (a > 0 && b > 0 && cc > 0 && d > 0) {
-              const tx = fu - x0,
-                ty = fv - y0
-              od = 1 / (((1 - tx) * (1 - ty)) / a + (tx * (1 - ty)) / b + ((1 - tx) * ty) / cc + (tx * ty) / d)
-            }
-          }
-        }
-        // The source's own surface point there. If the source is looking at something
-        // else entirely (occluder, or noise), the round trip lands far from (u,v) and
-        // this view simply doesn't vouch for the pixel.
-        // P2 = unprojectPixel(c, fu, fv, od)
-        const bx = ((fu - pc[14]) / pc[12]) * od - pc[9],
-          by = ((fv - pc[15]) / pc[13]) * od - pc[10],
-          bz = od - pc[11]
-        const Qx = pc[0] * bx + pc[3] * by + pc[6] * bz
-        const Qy = pc[1] * bx + pc[4] * by + pc[7] * bz
-        const Qz = pc[2] * bx + pc[5] * by + pc[8] * bz
-        // q = project(m, P2)
-        const qz = mR20 * Qx + mR21 * Qy + mR22 * Qz + mt2
-        if (!(qz > 1e-9)) continue
-        const qx = mR00 * Qx + mR01 * Qy + mR02 * Qz + mt0
-        const qy = mR10 * Qx + mR11 * Qy + mR12 * Qz + mt1
-        if (fartherThan(mfx * (qx / qz) + mcx - u, mfy * (qy / qz) + mcy - v, maxGeomCost, near)) {
-          if (freeSpace && od > zc * freeSpaceRatio) free++
-          continue
-        }
-        if (lowParallax) {
-          flat++
-          continue
-        }
-        agree++
-      }
-      // Two-photo stereo: where only one other view can see the pixel at all, its
-      // agreement is all the evidence there is, and asking for two would drop every
-      // pixel of the ground only two photos cover (half of a 60 / 20 % film block).
-      // Where two or more other views see it, the full requirement holds. (`seen` is
-      // complete here whenever it matters: the loop stops early only on a kept pixel.)
-      const needHere = twoPhotoStereo && seen <= 1 ? Math.min(1, minConsistent) : minConsistent
-      if (agree < needHere) {
-        mask[idx] = 1
-        // Would have passed on views that only lacked parallax ⇒ report it as such.
-        if (agree + flat >= needHere) {
-          totals.lowParallax++
-          mapLowParallax++
-        } else {
-          totals.inconsistent++
-          mapInconsistent++
-        }
-        continue
-      }
-      // Seen through by more views than confirm it: a floater (Merrell et al. 2007).
-      if (freeSpace && free > agree) {
-        mask[idx] = 1
-        totals.freeSpace++
-        mapFreeSpace++
-        continue
-      }
-      if (connect && twoPhotosAlone(cfg, agree)) mask[idx] = TWO_PHOTOS
-      totals.kept++
-    }
-  }
-  const unconnected = connectMap(ref, mask, connect, totals)
-  let considered = 0
-  for (let k = 0; k < depth.length; k++) if (depth[k] > 0) considered++
-  const kept = considered - mapLowNcc - mapInconsistent - mapLowParallax - mapFreeSpace - unconnected
-  return {
-    unconnected,
-    considered,
-    lowNcc: mapLowNcc,
-    inconsistent: mapInconsistent,
-    lowParallax: mapLowParallax,
-    freeSpace: mapFreeSpace,
-    kept,
-    keptPct: considered ? (100 * kept) / considered : 0,
   }
 }
 
@@ -1038,10 +884,10 @@ export async function judgeFilledDepths(mi, metas, filled, io, opts = {}) {
     centres = metas.map((m) => cameraCenter(m))
   // A filled depth has no correlation, so the correlation floor does not apply to it.
   const ref = { ...meta, depth: filled, cost: new Uint8Array(pixels) }
-  const { cand, lists, need } = referencePlan(ref, mi, metas, centres, cfg, true)
+  const { cand, lists, need } = referencePlan(ref, mi, metas, centres, cfg)
   const witness = new Uint8Array(pixels),
     agreed = new Uint8Array(pixels)
-  const measured = judgeByView(mi, ref, cand, lists, cfg, need, witness)
+  const measured = judgeReference(mi, ref, cand, lists, cfg, need, witness)
   const agreement = { ...cfg, freeSpace: false }
   for (const ci of cand) {
     measured.add(ci, await io.measured(ci), metas, params, centres)
@@ -1049,7 +895,7 @@ export async function judgeFilledDepths(mi, metas, filled, io, opts = {}) {
     if (!other) continue
     // Whether this map's fill agrees, pixel by pixel.
     const mask = new Uint8Array(pixels)
-    const judge = judgeByView(mi, ref, [ci], null, agreement, 1)
+    const judge = judgeReference(mi, ref, [ci], null, agreement, 1)
     judge.add(ci, other, metas, params, centres)
     judge.finish(mask, emptyFilterTotals())
     for (let i = 0; i < pixels; i++) if (filled[i] > 0 && !mask[i]) agreed[i] = 1

@@ -1673,13 +1673,26 @@ export const DENSE_TUNING = {
   geomFilterUsPerPx: 0.4,
   // The cross-view filter checks each reference against at most this many overlapping
   // views, nearest cameras first (0 = all). More views judge a pixel on more evidence but
-  // cost time, and memory where the views' depth maps are held at once.
+  // cost time.
   //
-  // A pixel that fails is tested against every candidate, and the candidates' planes are
-  // resident while a reference is judged unless one worker cannot hold them (then one at a
-  // time, depthSplit.js filterSplit): with ~50 overlapping views a map on a 58-scan film
-  // block at High, that was 5.4 GB per worker and 25 min on the one worker it allowed.
+  // Per map up to Medium, per place of the map above it (filterMapViews).
+  // A pixel that fails is tested against every candidate.
   filterMaxViews: 12,
+  // Above Medium the views are chosen for each place of a depth map instead of once for the
+  // whole map, out of at most this many. The edges of a photo are then checked against as many
+  // photos as its middle, which removes points in the air. More covers the edges better, and
+  // costs time.
+  //
+  // geomFilter.js capViews and blockCandidates. Measured 2026-12-30 on UseGeo dataset 1 (224
+  // photos) against its laser scan. Of the depths more than 2 m in the air that twelve views a
+  // map kept, 1.7 % stay with 36, as with no limit, 7 % with 28 and 30 % with 20 (at Medium);
+  // twelve views a map but 24 for a map kept 15 %. At High the cloud has 44 points per million
+  // above 2 m in place of 125, the share within 5 cm is unchanged, and 1.4 times as many views
+  // are asked about a depth. Overhead cables lose a fifth of their depths.
+  // Two neighbouring blocks may ask other photos, but their border does not show: at High, of
+  // the pairs of neighbouring pixels that both have a depth, one is kept and the other dropped
+  // in 2.40 % across a border and in 2.40 % inside the blocks (1.002 times; 2027-01-01).
+  filterMapViews: 36,
   // Ground seen by two photos (all, joined or none), as the Depth Maps setting of that name:
   // set here it holds whatever the dialog says.
   //
@@ -1721,8 +1734,8 @@ export const DENSE_TUNING = {
   // their own surface lies beyond it along the same line of sight, so it floats in space
   // they saw empty. It removes floaters at the cost of asking every view about each pixel.
   //
-  // Merrell et al. 2007 (visibility-based fusion). geomFilter.js judgeReference and
-  // judgeByView count the views that see past a pixel (`free`).
+  // Merrell et al. 2007 (visibility-based fusion). geomFilter.js judgeReference counts the
+  // views that see past a pixel (`free`).
   filterFreeSpace: true,
   // A photo sees past a depth when its own depth there is beyond it by more than this share
   // of the distance. Larger forgives noisier depth maps and drops fewer floaters.

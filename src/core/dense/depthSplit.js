@@ -18,21 +18,23 @@ export function depthWorkerCount({ n, poolSize, budget, perWorkerBytes, minPerWo
 
 /**
  * How the cross-view depth filter splits `n` maps (core/dense/geomFilter.js): each worker
- * judges one reference at a time, holding its depth and cost (8 B/px), its mask (1 B/px),
- * while it follows the two-photo depths a queue of up to 4 B/px and, as a rule, all of its
- * `views` candidate depth planes (4 B/px each). Where even one
- * worker cannot hold that within `budget`, a worker takes the candidates one at a time
- * (`byView`: one plane in flight, one cached, 3 B/px of counts). `planeBytes` is the largest
- * map's depth plane; the 1.25 leaves room for the cache and the reads. At most `poolSize`
- * workers, at least `mapsPerWorker` maps each.
- * → { workers, byView, perWorker }
+ * judges one reference at a time, holding its depth and cost (8 B/px), its mask (1 B/px), its
+ * counts (4 B/px), while it follows the two-photo depths a queue of up to 4 B/px, and one
+ * candidate depth plane (4 B/px) in use. `planeBytes` is the largest map's depth plane; the 1.25
+ * leaves room for the reads. At most `poolSize` workers, at least `mapsPerWorker` maps each.
+ * What they leave of `budget` keeps planes for the next reference (`cacheBytes` a worker): at
+ * least one, at most those of its `views` candidates. A worker is worth more than kept planes:
+ * for maps of 10 MP with 36 candidates, on four cores of two threads, eight workers with one
+ * plane kept took 43 s, four with all of them 48 s and one 130 s.
+ * → { workers, perWorker, cacheBytes }
  */
 export function filterSplit({ n, views, planeBytes, budget, poolSize, mapsPerWorker = 16 }) {
-  const resident = Math.max(1, (Math.max(0, views) + 3.25) * planeBytes * 1.25)
-  const byView = resident > budget
-  const perWorker = byView ? Math.max(1, 6 * planeBytes * 1.25) : resident
-  const workers = Math.max(1, Math.min(poolSize, Math.floor(n / mapsPerWorker), Math.floor(budget / perWorker)))
-  return { workers, byView, perWorker }
+  const SPARE = 1.25
+  const fixed = 5.25 * planeBytes
+  const byMemory = Math.floor(budget / Math.max(1, SPARE * (fixed + planeBytes)))
+  const workers = Math.max(1, Math.min(poolSize, Math.floor(n / mapsPerWorker), byMemory))
+  const cacheBytes = Math.floor(Math.max(planeBytes, Math.min(views * planeBytes, budget / workers / SPARE - fixed)))
+  return { workers, perWorker: SPARE * (fixed + cacheBytes), cacheBytes }
 }
 
 /**

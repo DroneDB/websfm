@@ -997,6 +997,11 @@ export function mapsAtMediumOrBelow(maps, nativeLong) {
   return nativeLong > 0 && long > 0 && long <= qualityToMaxDim('medium', nativeLong)
 }
 
+/** Whether each place of a map of working long side `maxDim` is checked by photos that see it
+ *  (DENSE_TUNING.filterMapViews), not the whole map by the same few: above Medium. */
+export const viewsByPlace = (maxDim, nativeLong) =>
+  nativeLong > 0 && Math.min(maxDim, nativeLong) > qualityToMaxDim('medium', nativeLong)
+
 // The working long side a GPU run can upload: a map is one texture, so a side past the
 // device's maxTextureDimension2D fails, and its CPU fallback holds the same pixels in
 // WebAssembly memory. Returns { maxDim, held }: `held` when the limit lowered it (only

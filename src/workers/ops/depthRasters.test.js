@@ -2,7 +2,8 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRasterCache, createKeptRasters, depthToPng, prepareRaster } from './depthRasters.js'
 import { rgbaToGray } from '../../core/sfm/geometry.js'
 import { projectDensePeakBytes, keptPhotoBytes } from '../../core/dense/memBudget.js'
-import { setBigArrayCaps } from '../../core/bigArray.js'
+import { createPlaneRoom, planeBeside } from '../../core/dense/keptPlanes.js'
+import { LOCAL_MIN_BYTES, setBigArrayCaps, transferList } from '../../core/bigArray.js'
 import { MAX_BUFFER_BYTES } from '../../core/bufferLimit.js'
 import { halfGray, halfMask } from '../../core/dense/depthMap.js'
 import { maskTexels } from '../gpu/maskTexels.js'
@@ -140,6 +141,32 @@ describe('the photos of a very large project', () => {
     expect(buffers.size).toBe(1)
     // The last photo's planes did not write into the first one's.
     expect(kept.get({ uuid: 'u0', maxDim: W, meta: null, mask: null }).gray).toEqual(new Uint8Array(W * H))
+  })
+
+  it.each([
+    ['outside the pool, in wasm memory, where they take a block of it', LOCAL_MIN_BYTES, []],
+    ['in one buffer of the pool where they are few', 2 ** 20, [2 ** 20]],
+  ])('stand %s', (_, limit, inPool) => {
+    const kept = createKeptRasters()
+    kept.start(limit)
+    const gray = new Uint8Array(W * H)
+    const made = { r: { channel: gray, width: W, height: H }, mask: gray, gray, ms: {} }
+    const used = kept.keep({ uuid: 'a', maxDim: W, meta: null, mask: null }, made)
+    // Only a buffer of the pool can be transferred.
+    expect(transferList([used.gray, used.mask]).map((b) => b.byteLength)).toEqual(inPool)
+  })
+
+  it('go on in another block where the first has no room left for one, none cut in two', () => {
+    const room = createPlaneRoom(100, { blockBytes: 25 })
+    const photos = [1, 2, 3, 4].map((v) => {
+      const [gray, mask] = room.keep([new Uint8Array(6).fill(v), v % 2 ? new Uint8Array(2).fill(v) : null], 10)
+      return [gray, mask, planeBeside(gray, 2).fill(v)].filter(Boolean)
+    })
+    // Two photos of 10 bytes in a block of 25, and what they hold is still theirs.
+    expect(photos.map((planes) => new Set(planes.map((p) => p.buffer)).size)).toEqual([1, 1, 1, 1])
+    const [a, b, c, d] = photos.map(([gray]) => gray.buffer)
+    expect([a === b, b === c, c === d]).toEqual([true, false, true])
+    photos.forEach((planes, i) => expect(new Set(planes.flatMap((p) => [...p]))).toEqual(new Set([i + 1])))
   })
 
   it('are decoded again from the one on that the browser gives no memory for', () => {

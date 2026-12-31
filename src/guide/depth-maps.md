@@ -92,7 +92,10 @@ it if roof edges or façades come out frayed; lower it if spikes survive.
 Keep it on. Once all maps exist, each depth is checked against the overlapping maps and
 removed when they don't confirm it ([geometric consistency](help:geometric-consistency)),
 or when more of them see past it than confirm it (a floater). This removes most errors
-on sky, foliage, water and silhouettes, in the saved maps themselves.
+on sky, foliage, water and silhouettes, in the saved maps themselves. Above Medium each part
+of a photo is checked against photos that see that part, its edges as well as its middle, so
+far fewer points stay in the air, but a thin thing that most photos see past, such as an
+overhead cable, is kept less often.
 
 ## Agreement tolerance
 <!-- param: maxGeomCost  default: 1.0 px -->

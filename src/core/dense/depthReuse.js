@@ -72,6 +72,14 @@ export function depthMapsKey(shape) {
   return journalKey(out)
 }
 
+// Whether a stopped run (its `journal`) holds maps that were filtered already, those it kept or
+// all of them once the filter ended, by another number of photos for each place than a run of
+// `shape` (depthRunShape) filters by: it cannot go on, as its new maps would stand beside them.
+export const filteredOtherwise = (journal, { filterMapViews }) =>
+  filterMapViews != null &&
+  journal.filterMapViews !== filterMapViews &&
+  (journal.kept?.length > 0 || journal.phase === 'promoteFilter')
+
 // One image's camera as a depth run uses it: { R, t, K, dist, selfCal, fid }, and its
 // mask (`mask`: its file's size, or null), which excludes pixels from the map.
 export const depthCameraKey = (c) =>

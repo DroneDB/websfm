@@ -3,6 +3,7 @@
 // (workers/ops/dense.js) and the page asks it before it changes anything on disk
 // (stores/reconstruction/depthRun.js), so the two never disagree. Pure.
 
+import { bigArrayCaps, LOCAL_MIN_BYTES } from '../bigArray.js'
 import { DENSE_TUNING } from '../tuning.js'
 import { maxOf } from '../stats.js'
 import {
@@ -39,6 +40,15 @@ export function depthBudgets(settings) {
   // The whole limit (Settings ▸ Compute): a run past the buffer share may keep its planes in
   // wasm memory up to it (planDepthRun wasmPlanes).
   return { budget, ramBudget: settings.ramBudgetBytes > budget ? settings.ramBudgetBytes : budget }
+}
+
+/** What a step may hold that reads whole depth planes of `planeBytes` to keep them in its worker
+ *  (depthFileReader.js `local`): the whole limit where they go into wasm memory, else what the
+ *  tab's buffers may take. Planes under LOCAL_MIN_BYTES stay buffers, as those of a 61 MP photo
+ *  at High. */
+export function localPlaneBudget(settings, planeBytes) {
+  const { budget, ramBudget } = depthBudgets(settings)
+  return bigArrayCaps().wasm && planeBytes >= LOCAL_MIN_BYTES ? ramBudget : budget
 }
 
 /**

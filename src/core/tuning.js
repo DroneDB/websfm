@@ -1689,6 +1689,9 @@ export const DENSE_TUNING = {
   // twelve views a map but 24 for a map kept 15 %. At High the cloud has 44 points per million
   // above 2 m in place of 125, the share within 5 cm is unchanged, and 1.4 times as many views
   // are asked about a depth. Overhead cables lose a fifth of their depths.
+  // Two neighbouring blocks may ask other photos, but their border does not show: at High, of
+  // the pairs of neighbouring pixels that both have a depth, one is kept and the other dropped
+  // in 2.40 % across a border and in 2.40 % inside the blocks (1.002 times; 2027-01-01).
   filterMapViews: 36,
   // Ground seen by two photos (all, joined or none), as the Depth Maps setting of that name:
   // set here it holds whatever the dialog says.

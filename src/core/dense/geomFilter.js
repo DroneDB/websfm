@@ -14,8 +14,8 @@ import { pluralize } from '../textFormat.js'
 import { localArrays } from '../bigArray.js'
 
 // ── Candidate views for the cross-view filter (exact cull + ordering) ────────────
-// Which other maps could vouch for a pixel, and in what order to ask them. Neither
-// changes a verdict, only the work:
+// Which other maps could vouch for a pixel, and which come first. The cull changes no
+// verdict, only the work; the order changes one only by which views are chosen:
 //
 //   • CULL — exact, not a heuristic. Every valid pixel of a region lies in the frustum
 //     slice {u∈[u0,u1], v∈[v0,v1], depth∈[d0,d1]} of its own camera, a convex set whose
@@ -29,10 +29,12 @@ import { localArrays } from '../bigArray.js'
 //     Done per map, then per block: one stray
 //     far depth (sky) stretches a whole map's slice over every other camera, so a
 //     map-level cull alone cuts little on exactly the scenes this filter is for.
-//   • ORDER — nearest camera centre first. A pixel is kept as soon as `minConsistent`
-//     views agree, and agreeing views are the overlapping, i.e. nearby, ones; in index
-//     order a good pixel of map 150 first walked 149 maps that cannot see it. The count
-//     that decides the verdict does not depend on order.
+//   • ORDER — nearest camera centre first. The choice goes by it, where more maps reach a
+//     reference or a block than are asked (capViews, blockCandidates), and so does the
+//     in-memory filter when it asks them: agreeing views are the overlapping, i.e. nearby,
+//     ones, and a pixel is asked no further once it is kept whatever the rest say. The
+//     streamed filter asks the views first whose planes it still holds. The counts that
+//     decide a verdict do not depend on the order in which the chosen views are asked.
 const FILTER_BLOCK = 64
 
 // Candidate views of ONE reference map: every other map its depth slice can reach,

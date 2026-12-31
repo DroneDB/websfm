@@ -61,7 +61,13 @@ import {
 import * as opfs from '../../utils/opfs.js'
 import { serializeDepthMap } from '../../core/dense/depthMapCodec.js'
 import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
-import { depthBudgets, depthPreflight, planRunSize, sizeOfMaps } from '../../core/dense/depthPreflight.js'
+import {
+  depthBudgets,
+  depthPreflight,
+  localPlaneBudget,
+  planRunSize,
+  sizeOfMaps,
+} from '../../core/dense/depthPreflight.js'
 import { DEFAULT_BUDGET_BYTES, formatBytes } from '../../core/dense/memBudget.js'
 import { AUTO_DETAIL, BASE_DETAIL, detailLine, detailNotice, keptDetail } from '../../core/dense/depthDetail.js'
 import {
@@ -71,7 +77,6 @@ import {
   joinDepthParts,
   mergeDepthSummaries,
 } from '../../core/dense/depthSplit.js'
-import { bigArrayCaps } from '../../core/bigArray.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { pluralize } from '../../core/textFormat.js'
@@ -81,6 +86,7 @@ import {
   depthMapsKey,
   depthRunShape,
   depthSearchShape,
+  filteredOtherwise,
   reusableDepthMaps,
   depthCameraKey,
 } from '../../core/dense/depthReuse.js'
@@ -615,9 +621,13 @@ export function createDepthRun({
           search: depthSearchShape(sceneType),
           ...(region ? { region: regionKey(region) } : {}),
         })
+      const nativeLong = nativeLongSide(images.value)
       let journal = null
       if (resume && isPersisting()) {
-        const verdict = canContinue(resume, runKey())
+        const shape = depthRunShape(requested, { nativeLong, maxDim: resume.maxDim ?? null })
+        const verdict = filteredOtherwise(resume, shape)
+          ? { ok: false, why: 'the depth filter changed since it stopped' }
+          : canContinue(resume, runKey())
         if (verdict.ok) journal = await journalWithFiles(structuredClone(resume))
         else log(`The stopped depth-map run cannot continue (${verdict.why}); starting again`, 'warn', 'Dense')
         // It starts again: a detail that was left to WebSfM still is.
@@ -637,7 +647,6 @@ export function createDepthRun({
           'Dense',
         )
       }
-      const nativeLong = nativeLongSide(images.value)
       // The maps start on fresh workers: one that stayed idle since an earlier stage still
       // holds that stage's memory. Before the backend below, never after it: the GPU device
       // it prepares lives in its worker.
@@ -1263,6 +1272,8 @@ export function createDepthRun({
           if (auto || chosen) journal.auto = true // its detail was not picked by hand
         }
         if (vramTilePx) journal.vramTilePx = vramTilePx
+        // What its maps are filtered by from here on (depthReuse.js filteredOtherwise).
+        if (resolved.viewsByPlace) journal.filterMapViews = DENSE_TUNING.filterMapViews
         if (!stillWaits) delete journal.gpuAway
         const save = async (j) => {
           journalFailure = null
@@ -1975,8 +1986,7 @@ export function createDepthRun({
     }))
     const n = entries.length
     const pixels = run.metas.reduce((m, x) => Math.max(m, x.width * x.height), 0)
-    const poolBudget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
-    const budget = bigArrayCaps().wasm && settings.ramBudgetBytes > 0 ? settings.ramBudgetBytes : poolBudget
+    const budget = localPlaneBudget(settings, 4 * pixels)
     const views = filterViewsAtMost(n, settings)
     const sizes = { n, views, budget, poolSize: POOL_SIZE, mapsPerWorker: DENSE_TUNING.filterMapsPerWorker }
     let split = null
@@ -2168,11 +2178,8 @@ export function createDepthRun({
     const n = entries.length
     const own = judge ? entries.map((_, i) => i).filter((i) => judge.has(entries[i].uuid)) : null
     // Memory, not only the map count, bounds the split (core/dense/depthSplit.js filterSplit).
-    // The judging reads go into wasm memory (depthFileReader.js `local`), so the whole limit
-    // holds them where it exists.
     const planeBytes = run.metas.reduce((m, x) => Math.max(m, 4 * x.width * x.height), 0)
-    const poolBudget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
-    const budget = bigArrayCaps().wasm && settings.ramBudgetBytes > 0 ? settings.ramBudgetBytes : poolBudget
+    const budget = localPlaneBudget(settings, planeBytes)
     const views = filterViewsAtMost(n, settings)
     const { workers, perWorker, cacheBytes } = filterSplit({
       n: own ? own.length : n,

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { fisheyeCanvas } from '../products/undistort.js'
 import { DENSE_TUNING } from '../tuning.js'
-import { depthPreflight, sizeOfMaps } from './depthPreflight.js'
+import { setBigArrayCaps } from '../bigArray.js'
+import { depthPreflight, localPlaneBudget, sizeOfMaps } from './depthPreflight.js'
 import { relativePose } from './denseGeometry.js'
 import { planSourceTiles, sourceCropRect, sourceLayers, sourceMargin } from './depthTiles.js'
 
@@ -30,6 +31,22 @@ describe('sizeOfMaps', () => {
     expect(canvas.width).toBeGreaterThan(1.2 * fisheye.width)
     const at = (n) => Math.round(n / 4)
     expect(sizeOfMaps([fisheye, large], [map(fisheye, at(canvas.width), at(canvas.height))])).toBe(1000)
+  })
+})
+
+describe('localPlaneBudget', () => {
+  const GiB = 2 ** 30
+  // A step of 24 GiB, 12 of them in buffers, over the maps of a 61 MP photo.
+  const step = { memBudgetBytes: 12 * GiB, ramBudgetBytes: 24 * GiB }
+  it.each([
+    ['at High, whose planes stay buffers', 4752 * 3168, true, 12],
+    ['at Ultra, whose planes go into wasm memory', 9504 * 6336, true, 24],
+    ['at Ultra in a browser without it', 9504 * 6336, false, 12],
+  ])('%s', (_, pixels, wasm, gib) => {
+    setBigArrayCaps({ wasm })
+    const budget = localPlaneBudget(step, 4 * pixels)
+    setBigArrayCaps()
+    expect(budget).toBe(gib * GiB)
   })
 })
 

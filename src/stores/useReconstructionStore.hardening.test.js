@@ -1356,6 +1356,33 @@ describe('saved depth maps whose files are gone', () => {
     expect(await opfs.loadDepthFiles('depth', store.depthMapsMeta)).toHaveLength(3)
   })
 
+  it.each([
+    // [case, phase, the maps it kept, the number of photos its filter chose from, detail, the maps computed]
+    ['kept by the filter before, start the run again', 'pass1', ['a'], undefined, 'high', uuids],
+    ['kept by a filter of another number, start the run again', 'pass1', ['a'], 24, 'high', uuids],
+    ['kept by the same filter, stay', 'pass1', ['a'], 36, 'high', ['b']],
+    ['not filtered yet, stay', 'pass1', [], undefined, 'high', ['b']],
+    ['at Medium, stay', 'pass1', ['a'], undefined, 'medium', ['b']],
+    ['all filtered by the filter before, start the run again', 'promoteFilter', [], undefined, 'high', uuids],
+    ['all filtered by the same filter, stay', 'promoteFilter', [], 36, 'high', null],
+  ])('of a stopped run, %s', async (_, phase, kept, filterMapViews, quality, expected) => {
+    standInFill([])
+    const images = useImagesStore()
+    images.images = images.images.map((im) => ({ ...im, meta: { width: 4000, height: 3000 } }))
+    const asked = { ...filtered, maxDim: null, quality }
+    await store.computeDepthMaps(asked)
+    const metas = structuredClone(store.depthMapsMeta)
+    const done = phase === 'pass1' ? metas.filter((m) => m.uuid !== 'b') : []
+    const stopped = { ...journals[0], phase, kept, done, metas, filterMapViews }
+    await opfs.removeProjectFile('depth', 'depthmaps/index.json')
+    journals.length = 0
+    await store.computeDepthMaps(asked, null, { resume: stopped })
+    expect(computed.slice(1)).toEqual(expected ? [expected] : [])
+    // The next continue knows the filter of this run.
+    expect(journals.at(-1).filterMapViews).toBe(quality === 'high' ? 36 : undefined)
+    expect(store.depthMapCount).toBe(3)
+  })
+
   // Before the start: what is told, and whether the run waits for an answer.
   const notices = () => toasts.value.filter((t) => /^(depthMaps|leftGpu)\./.test(t.detail?.key))
   const full = { ...settings, method: 'auto', useGpu: true }

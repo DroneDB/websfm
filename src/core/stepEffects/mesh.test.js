@@ -27,6 +27,21 @@ describe('meshEffects', () => {
   })
 })
 
+describe('the floating pieces', () => {
+  // The run takes a smaller share the more leaves Auto has in the scene.
+  const sheet = (side) => ({ count: side ** 2, spacing: 1, extent: side })
+  it.each([
+    ['as set in a small scene', {}, sheet(512), /less than 1 % of the main surface's points are removed\.$/, '< 1 %'],
+    ['less in a large one', {}, sheet(4096), /less than about 0\.17 % .* a smaller share than set/, '< 0.17 %'],
+    ['as set for a depth set by hand', { depth: 11 }, sheet(4096), /less than 1 % .* removed\.$/, '< 1 %'],
+    ['at most what is set where the scene is not known', {}, null, /less than 1 % .* in a large scene/, '≤ 1 %'],
+  ])('are judged by the share the run takes: %s', (_name, more, basis, long, short) => {
+    const s = { ...MESH_DEFAULTS, ...more }
+    expect(meshEffects(s, { source, basis }).floaters).toMatch(long)
+    expect(meshShorts(s, { source, basis }).floaters).toBe(`${short} pieces out`)
+  })
+})
+
 describe('the texture step', () => {
   it('bakes from the registered photos at the chosen card, or says why not', () => {
     const on = meshEffects(MESH_DEFAULTS, { source, cameras: 212 })

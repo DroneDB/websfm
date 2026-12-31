@@ -69,7 +69,7 @@ export default {
     },
     minPiecePct: {
       label: 'Floating piece size',
-      hint: "Pieces supported by less than this share of the main surface's points are removed.",
+      hint: "Pieces supported by less than this share of the main surface's points are removed. In a large scene Auto depth takes a smaller share, so that single trees stay.",
     },
     colorize: {
       label: 'Transfer colour from the dense cloud',
@@ -126,7 +126,7 @@ export default {
       off: 'Off: holes the trimming opened stay open.',
     },
     floaters: {
-      on: "Disconnected pieces supported by less than {pct, number} % of the main surface's points are removed.",
+      on: "Disconnected pieces supported by less than {how, select, about {about } other {}}{pct, number} % of the main surface's points are removed{how, select, about {, a smaller share than set, so that single trees stay in a scene this large.} most {; in a large scene the share is smaller, so that single trees stay.} other {.}}",
       off: 'Off: every disconnected piece is kept.',
     },
     colour: {
@@ -155,7 +155,7 @@ export default {
     trim: { gentle: 'gentle', strong: 'strong' },
     nothingTrimmed: 'nothing trimmed',
     holesClosed: 'small holes closed',
-    floaters: '< {pct, number} % pieces out',
+    floaters: '{how, select, most {≤} other {<}} {pct, number} % pieces out',
     colour: 'from the cloud',
     noPhotos: 'no photos',
     texture: '{card} · {n, plural, one {# photo} other {# photos}}',

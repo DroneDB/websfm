@@ -5,7 +5,7 @@
 // is a message (core/i18n); its words are in core/i18n/<lang>/mesh.js.
 import { fmtCount } from './format.js'
 import { msg, scoped } from '../i18n/msg.js'
-import { autoSolveDepth, predictMeshTriangles } from '../products/mesh.js'
+import { autoSolveDepth, pieceShare, predictMeshTriangles } from '../products/mesh.js'
 import { MESH_TUNING } from '../tuning.js'
 import { TEXTURE_DEFAULTS, TEXTURE_PRESETS } from '../defaults.user.js'
 
@@ -67,6 +67,16 @@ export function meshDepthPlan(s, basis = null) {
   }
 }
 
+// The size under which a floating piece goes: `pct` as the run judges it, of what `plan` tells.
+// `how`: 'set' as set, 'about' where the size of the scene makes it less, 'most' where Auto does
+// not know the size before the run.
+function pieceSize(s, plan) {
+  const known = plan.auto && plan.solved > 0
+  const pct = 100 * pieceShare(s, known ? plan.solved / MESH_TUNING.trianglesPerLeaf : 1)
+  const how = known ? (pct < s.minPiecePct ? 'about' : 'set') : plan.auto ? 'most' : 'set'
+  return { pct: how === 'about' ? Number(pct.toPrecision(2)) : pct, how }
+}
+
 // source: { name, count } of the dense cloud meshed, or null; basis: meshDepthPlan's;
 // cameras: the registered photos the texture is baked from.
 export function meshEffects(s, { source = null, basis = null, cameras = 0, texturePages } = {}) {
@@ -112,7 +122,7 @@ export function meshEffects(s, { source = null, basis = null, cameras = 0, textu
 
   const holes = M(s.trim === 'off' ? 'effect.holes.notUsed' : s.fillHoles ? 'effect.holes.on' : 'effect.holes.off')
 
-  const floaters = s.removeFloaters ? M('effect.floaters.on', { pct: s.minPiecePct }) : M('effect.floaters.off')
+  const floaters = s.removeFloaters ? M('effect.floaters.on', pieceSize(s, plan)) : M('effect.floaters.off')
 
   const textured = s.texture && cameras ? 'yes' : 'no'
   const colour = M(s.colorize ? 'effect.colour.on' : 'effect.colour.off', { texture: textured })
@@ -142,7 +152,7 @@ export function meshShorts(s, { source = null, basis = null, cameras = 0 } = {})
     solve,
     trim: s.trim === 'off' ? off : M(`short.trim.${s.trim === 'strong' ? 'strong' : 'gentle'}`),
     holes: s.trim === 'off' ? M('short.nothingTrimmed') : s.fillHoles ? M('short.holesClosed') : off,
-    floaters: s.removeFloaters ? M('short.floaters', { pct: s.minPiecePct }) : off,
+    floaters: s.removeFloaters ? M('short.floaters', pieceSize(s, plan)) : off,
     colour: s.colorize ? M('short.colour') : off,
     texture: !s.texture
       ? off

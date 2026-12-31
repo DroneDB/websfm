@@ -1870,7 +1870,8 @@ export const MESH_TUNING = {
   //
   // products/mesh.js solvedTriangles. Eighteen solves of five aerial blocks and an object in a
   // noisy setting, before the floating pieces go: 0.43 to 0.50 a node at 4.4 to 5.3 nodes a
-  // filled leaf, 0.53 to 0.63 at 7 to 8. The count is within 11 % where it is near the cap.
+  // filled leaf, 0.55 to 0.67 at 7 to 8. Near the cap the solve makes 5 % fewer to 10 % more, and
+  // up to 23 % more of the object.
   // The filled leaves alone make 2.1 to 5.1 each and were no measure.
   trianglesPerNode: 0.45,
   trianglesPerNoiseNode: 0.34,
@@ -1878,8 +1879,8 @@ export const MESH_TUNING = {
   // The memory of what follows the solve is set aside for this many times the triangles
   // counted so.
   //
-  // products/mesh.js prepareMesh. A small noisy solve made 1.26 times as many.
-  solvedTrianglesMargin: 1.25,
+  // products/mesh.js prepareMesh. The solves made at most 1.26 times as many.
+  solvedTrianglesMargin: 1.35,
   // How fast the triangles grow fewer with a larger leaf, for the first step to leaves that
   // hold the cap: with the square of the leaf where the cloud is a surface, more slowly where
   // it is thick with noise. The next steps take what the last one showed.
@@ -1889,11 +1890,21 @@ export const MESH_TUNING = {
   // Leaves that make this share fewer triangles than the cap allows are fine enough.
   // Lower comes closer to the cap, with more passes over the cloud before the solve.
   leafSlack: 0.04,
+  // The passes over the cloud for that, at most, once one of them held the cap. More comes
+  // closer to it.
+  leafTrials: 3,
+  // The first passes read an eighth of the cloud, in blocks this many leaves wide. Smaller
+  // blocks are spread more evenly over the scene, but count more at their borders than there is.
+  //
+  // products/mesh.js partOctree. On nine clouds of 5 to 76 M points, blocks of 32 told 84 to
+  // 104 % of the triangles of the whole, of 64 88 to 128 % and of 128 85 to 144 %, in a sixth of
+  // the time.
+  blockLeaves: 32,
   // No solve takes a heap larger than this: it is tiled. A tab holds the cloud and the page
   // beside the heap, and one has crashed beside a solve of 15.5 GiB.
   largestSolveBytes: 12 * 2 ** 30,
   // The most solves that may follow one another for that fine solve: where the memory budget
-  // asks for more, Auto solves a level lower.
+  // asks for more, Auto takes larger leaves.
   //
   // meshTiles.js solveTurns. A fine solve of an aerial block of about 80 photos is 9 tiles,
   // one at a time in a memory budget of 4 GB: minutes more, and worth it.
@@ -1935,7 +1946,7 @@ export const MESH_TUNING = {
   tileHeapBytes: 3 * 2 ** 30,
   tileOverlapCells: 12,
   // The narrowest a tile may be without its overlap, in overlaps. Higher keeps the seams
-  // apart, and builds the mesh at a lower octree depth sooner where memory is short.
+  // apart, and builds the mesh with larger leaves sooner where memory is short.
   //
   // At 4 the overlaps, on both sides, are just over half of the work; at 2, three quarters.
   tileMinCoreOverlaps: 4,
@@ -1956,13 +1967,13 @@ export const MESH_TUNING = {
   // bridged cap of a sphere while keeping an open rim (≈ ½ median); 0.3 also eats thinly
   // observed surface. A ratio, so it means the same at every scale.
   trimRatio: { off: 0, gentle: 0.1, strong: 0.3 },
-  // Floating pieces are judged by the share of points set in Build Mesh, but in a scene too
-  // large for the leaf size asked, of a surface of at most this many leaves: a tree or a shed
-  // that stands alone is under any share of the whole there. Lower keeps smaller pieces, and
-  // more noise with them.
+  // Floating pieces are judged by the share of points set in Build Mesh, but with the octree
+  // depth on Auto of a surface of at most this many leaves: in a large scene a tree that stands
+  // alone is under any share of the whole. Lower keeps smaller pieces, and more noise with them.
   //
-  // products/mesh.js prepareMesh. A crown of 5,750 leaves, 0.31 % of a synthetic zoo, went and
-  // took 7 cm of the mean distance from the truth to the mesh with it.
+  // products/mesh.js pieceShare. A crown of 5,750 leaves, 0.31 % of a synthetic zoo, went and
+  // took 7 cm of the mean distance from the truth to the mesh with it. Every piece more
+  // that four aerial blocks kept was a crown, a group of trees or ground that trees cut off.
   floaterLeaves: 250_000,
   // Hole refill: a region the trim removed that is closed all round and no larger than this
   // share of the surface around it is put back, as a hole the solve had bridged. Higher

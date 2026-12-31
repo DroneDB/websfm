@@ -683,7 +683,7 @@ export const MESH_DEFAULTS = {
   trim: 'gentle', // 'off' | 'gentle' | 'strong' — support-density trim (MESH_TUNING.trimRatio)
   fillHoles: true, // re-add small closed holes the trim opened
   removeFloaters: true, // drop disconnected pieces with little sample support
-  minPiecePct: 1, // … below this % of the best-supported piece's support
+  minPiecePct: 1, // … below this % of the best-supported piece's support (Auto: products/mesh.js pieceShare)
   distanceTrim: 0, // proximity trim radius in input-sample cells; 0 = off
   colorize: true, // transfer dense-cloud colour onto the mesh vertices
   // Texture the new mesh from the registered photos (Texture Mesh's run, at the texture

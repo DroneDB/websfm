@@ -2818,10 +2818,10 @@ cleanup below is part of the method.
 - **Floating pieces** (`removeFloaters`, `minPiecePct`): a component is dropped when it
   explains < 1 % of the support of the best-supported one, support being the summed weight
   of the samples whose nearest kept vertex lies on it. Evidence, not area: Poisson inflates
-  a 20-point speck into a ball of comparable area to real surface. In a scene whose leaves the
-  cap on the triangles sets (*Depth Auto* below), the share is of at most `floaterLeaves`
-  (250 k) samples: finer leaves cut a tree crown off the ground around it, and such an object
-  is under 1 % of a large scene.
+  a 20-point speck into a ball of comparable area to real surface. With the depth on Auto the
+  share is of at most `floaterLeaves` (250 k) samples (`pieceShare`): the more leaves a scene
+  has, the more often they cut a tree crown off the ground around it, and such an object is
+  under 1 % of a large scene.
 - **Distance trim** (`distanceTrim`, off): culls triangles farther than `distanceTrim ×`
   the sample spacing from the input: extrapolated sheets, not a speck's shell.
 - **Colour**: from the nearest dense-cloud voxel, then a grid of one leaf, at least 16
@@ -2835,14 +2835,14 @@ cleanup below is part of the method.
   the solver allocates in several arrangements of the small blocks and takes the largest
   heap. Without the support trim the surface goes on to the edge of the octree, at most about
   400·4^d cells, whose tables can take more than the matrix. How far shows only when it is
-  taken out, so such a solve is planned by that most: in tiles, or at a lower depth. The
+  taken out, so such a solve is planned by that most: in tiles, or with larger leaves. The
   32-bit build solves what surely fits its 4 GiB (and 2²⁷ entries), the Memory64 build the
   rest.
 - **Memory of what follows the solves** (`finishBytes`, `meshMemory.js`): joining the tiles,
   closing their seams, simplifying and colouring take about 180 B per solved triangle and 480 B
   per triangle of the mesh (measured: 1.4 GiB for 2.9 M solved triangles kept as 2.9 M, 5.4 GiB
   for 9.0 M kept as 8.8 M). The solved triangles are planned from the octree
-  (`solvedTriangles`, below), and a quarter more. The plan holds that beside a solve: over a pool the solver workers are ended first, a single
+  (`solvedTriangles`, below), and a third more (`solvedTrianglesMargin`). The plan holds that beside a solve: over a pool the solver workers are ended first, a single
   worker keeps its heap, and the tiles cut must not depend on the number of workers. Where the
   step does not hold both at the leaves asked, the surface is solved with larger ones, said
   before the start.
@@ -2887,10 +2887,13 @@ cleanup below is part of the method.
   octree of the cloud thinned to those leaves decides (`octreeWithin`): a thick, noisy cloud
   fills far more leaves than its area says, and its octree tells. A surface has about 5 nodes
   a filled leaf and a cloud thick with noise 7 to 8, whose triangles are smaller shells: a node
-  makes 0.45 solved triangles, and 0.34 more past 5.2 nodes a leaf (`solvedTriangles`, within
-  11 % on eighteen solves near the cap). The triangles fall with the leaf to a power between
-  1.5 (thick with noise) and 2 (a plane), so a trial or two find the leaf that makes 96–100 %
-  of the cap. So the solve of a
+  makes 0.45 solved triangles, and 0.34 more past 5.2 nodes a leaf (`solvedTriangles`: near
+  the cap the solves make 5 % fewer to 10 % more, and up to 23 % more in the thickest noise). The
+  triangles fall with the leaf to a power between 1.5 (thick with noise) and 2 (a plane), so a
+  trial or two find the leaf that makes 96–100 % of the cap. The first trials count an eighth of
+  the cloud, in blocks of 32 leaves spread evenly over it (`partOctree`), as each trial over a
+  large cloud takes seconds; after three over the whole of it, the finest that held the cap is
+  taken. So the solve of a
   small block is set by its spacing and that of a large one by the cap.
 - **Simplification** (`completeMesh`, `meshDecimate.js`; Garland & Heckbert 1997): where
   the solved surface has more triangles than `maxTriangles` (the cards: 350 k / 1 M / 4 M),

@@ -400,6 +400,35 @@ const openEdges = (idx) => {
   return open
 }
 
+describe('the floating pieces of a large scene', () => {
+  // Over the ground: a ball of points, a tree's crown, and specks of noise.
+  const ground = terrain()
+  const ball = (n, r, at) =>
+    Array.from({ length: n }, (_, i) => {
+      const [z, turn] = [1 - (2 * i + 1) / n, i * Math.PI * (3 - Math.sqrt(5))]
+      const normal = [Math.sqrt(1 - z * z) * Math.cos(turn), Math.sqrt(1 - z * z) * Math.sin(turn), z]
+      return [normal.map((v, k) => at[k] + r * v), normal]
+    })
+  const over = [
+    ...ball(90, 1.2, [20, 15, 8]),
+    ...Array.from({ length: 12 }, (_, i) => ball(12, 0.3, [3 + 3 * i, 6 + 18 * (i % 2), 6 + (i % 3)])).flat(),
+  ]
+  const dense = {
+    count: ground.pos.length / 3 + over.length,
+    pos: Float32Array.of(...ground.pos, ...over.flatMap(([p]) => p)),
+    nrm: Float32Array.of(...ground.nrm, ...over.flatMap(([, n]) => n)),
+  }
+  it.each([
+    ['its crown stays, the specks go', 1000, 2],
+    ['both go in a scene that is not large', Infinity, 1],
+    ['both would stay under a far smaller share', 200, 14],
+  ])('%s', (_name, floaterLeaves, pieces) => {
+    const planOctree = { depth: 7, leafScale: 1 }
+    const { stats } = generateMesh(dense, poissonFn, { planOctree, colorize: false, floaterLeaves }).summary
+    expect(stats.components - stats.componentsDropped).toBe(pieces)
+  })
+})
+
 describe('generateMesh in tiles', () => {
   // Each tile trims and refills against the scene's median support. Moving the trim and
   // refill after the stitch was tried (2026-10-24) and is worse on this scene: the untrimmed

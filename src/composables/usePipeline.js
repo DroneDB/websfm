@@ -398,7 +398,7 @@ export function usePipeline({
       useLog().log('Every image already has keypoints — nothing to detect in Append mode', 'info', 'Detection')
       return { ok: true, unchanged: true }
     }
-    const no = blocked('detect', settings)
+    const no = blocked('detect', settings, (maxKeypoints) => runDetect({ ...settings, maxKeypoints }, opts))
     if (no) return no
     // Model consent BEFORE openProgress — see ensureModels.
     const learned = learnedDetector(settings.detector)

@@ -77,7 +77,9 @@ it off to detect every image once.
 The keypoint limit per image. SIFT keeps the largest features first, as COLMAP does,
 since they survive viewpoint changes best. Raise it when many images log exactly the
 limit; there is no upper bound, and the field says what a large value costs in
-matching.<!-- hub:omit --> The learned detectors keep their best-scoring points; their default stays
+matching. Sparse Model holds the keypoints of all photos in memory at once, so a large
+project may need a lower limit: in a project that was opened from DroneDB, detection
+offers one before it starts.<!-- hub:omit --> The learned detectors keep their best-scoring points; their default stays
 lower because LightGlue's time grows with its square.<!-- /hub:omit -->
 
 ## Tiling

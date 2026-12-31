@@ -137,7 +137,7 @@ async function launch(
     })),
     gcpFile,
     project: null,
-    limits: { memBudgetGb: 2, maxPhotos: 77, maxGigapixels: 1, detail: 'medium', meshQuality: 'low' },
+    limits: { memBudgetGb: 2, maxGigapixels: 1, detail: 'medium', meshQuality: 'low' },
   }
   await page.addInitScript(
     ({ token, id, stored }) => {

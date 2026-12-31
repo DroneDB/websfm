@@ -248,6 +248,14 @@ the same setting.
   gaps) and the frames extracted. Use H.264, VP9 or AV1: the bench runs Chrome.
   Pair it with `"match": { "strategy": "sequential" }`, the dialog's start for frames.
 - `sceneType`: `object` or `aerial`.
+- `launchLimits`: `{ memBudgetGb, maxGigapixels, detail, meshQuality, maxDetail }`, all of them: the
+  project gets the limits of a launch from the Hub (`COMPUTER_CLASSES` there). Use it for each
+  memory test of a computer class. `memBudgetGb` with `memBudgetScope: "tab"` is the setting of a
+  user, and gives a step more: 3.3 GiB of 5 GB where a launch gives 2, 6.7 of 10 where it gives 4
+  (16 of 24 in both). The run prints `== launch limits: 5 GB for the tab, 2 GiB a step`, and
+  stops when a step may use another amount. The checks of such a project work too: a step that
+  does not fit is not started. Not together with `memBudgetGb` or `memBudgetScope`, and only for
+  a run that makes its project.
 - `detect`, `match`, `recon`: settings layered over the app's defaults, exactly as the
   modals do it. `preset` selects a preset delta (`low` / `high`). `detect`, `match`,
   `recon`, `depth`, `dense`, `dem`, `ortho`, `mesh`, `texture` and `decimate` run through

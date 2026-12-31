@@ -230,6 +230,31 @@ export function sparseMemoryDecision({
 }
 
 /**
+ * The decisions for the two isolates of a sparse run with a projected `peak`
+ * (projectSparsePeakBreakdownBytes). `roomBytes`: what the step may use; the heap figures
+ * are those of the renderer now, absent where the browser gives none.
+ */
+export function sparseIsolateDecisions(peak, { roomBytes = null, usedHeapBytes = null, heapLimitBytes = null } = {}) {
+  const decide = (estimateBytes, bufferBytes, usedBytes) =>
+    sparseMemoryDecision({
+      estimateBytes,
+      bufferBytes,
+      usedHeapBytes: usedBytes,
+      heapLimitBytes,
+      fallbackBudgetBytes: roomBytes,
+    })
+  return {
+    renderer: decide(peak.rendererHeapBytes, peak.rendererBufferBytes, usedHeapBytes),
+    // A Web Worker is a separate V8 isolate with its own heap ceiling. Comparing
+    // renderer-used + worker-projected bytes to one isolate's limit rejected safe
+    // runs (the 127-image DJI set: 1.40 + 2.35 > 3.52 GB) even though neither heap
+    // approached its own ceiling. The renderer's input buffers are transferred into the
+    // worker, so they are part of its buffers, not held twice.
+    worker: decide(peak.workerHeapBytes, peak.workerBufferBytes, 0),
+  }
+}
+
+/**
  * The first limit a projected sparse run passes, with its own two figures (what a refusal
  * or a reduced run shows): an isolate's heap, its buffers, the solver's memory, or the
  * whole step's `roomBytes`. → { needBytes, availableBytes } or null when it fits.

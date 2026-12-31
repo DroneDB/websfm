@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { askedDepthScale, capacityCheck, DETAIL_SCALE, depthMapScale } from './capacityGate.js'
+import { askedDepthScale, capacityCheck, DETAIL_SCALE, depthMapScale, mapPixels } from './capacityGate.js'
+import { fitDepthQuality } from '../dense/depthMap.js'
+import { workingPixels } from '../dense/memBudget.js'
 import { createRunEstimate } from './capacityGateEstimate.js'
 
 const photos = (n, mp) => Array.from({ length: n }, (_, i) => ({ uuid: `p${i}`, width: mp * 1000, height: 1000 }))
-const PC8 = { maxPhotos: 77, maxGigapixels: 0.087, maxDetail: 'medium' }
-const PC16 = { maxPhotos: 363, maxGigapixels: 0.273, maxDetail: 'medium' }
-const PC32 = { maxPhotos: 1859, maxGigapixels: 2.58, maxDetail: 'high' }
+const PC8 = { maxGigapixels: 0.087, maxDetail: 'medium' }
+const PC16 = { maxGigapixels: 0.273, maxDetail: 'medium' }
+const PC32 = { maxGigapixels: 2.58, maxDetail: 'high' }
 
 describe('whether a step fits the computer', () => {
   // [limits, photos, MP, step, detail, result, the detail offered]
@@ -13,7 +15,7 @@ describe('whether a step fits the computer', () => {
     [PC8, 60, 20, 'depth', 'medium', null],
     [PC8, 60, 20, 'depth', 'high', 'gigapixels', 'medium'],
     [PC8, 75, 20, 'depth', 'medium', 'gigapixels', 'low'],
-    [PC8, 78, 20, 'depth', 'medium', 'photos'],
+    [PC8, 279, 20, 'depth', 'medium', 'gigapixels', null],
     [PC16, 218, 20, 'depth', 'medium', null],
     [PC16, 219, 20, 'depth', 'medium', 'gigapixels', 'low'],
     // Fits by its gigapixels, but the computer takes no such detail; the offer respects it too.
@@ -21,17 +23,19 @@ describe('whether a step fits the computer', () => {
     [PC32, 10, 20, 'depth', 'ultra', 'detail', 'high'],
     [PC16, 5, 20, 'depth', 'ultra', 'detail', 'medium'],
     [PC16, 55, 20, 'depth', 'high', 'gigapixels', 'medium'],
-    [PC16, 364, 12, 'depth', 'medium', 'photos'],
+    // Small photos are limited by their pixels alone, not by their number.
+    [PC16, 364, 12, 'depth', 'medium', null],
+    [PC16, 365, 12, 'depth', 'medium', 'gigapixels', 'low'],
     [PC32, 516, 20, 'depth', 'high', null],
     [PC32, 517, 20, 'depth', 'high', 'gigapixels', 'medium'],
     [PC32, 861, 48, 'depth', 'medium', 'gigapixels', 'low'],
-    [PC32, 1860, 12, 'dense', 'medium', 'photos'],
+    [PC32, 3000, 12, 'dense', 'medium', null],
     // A project opened although it is too large: the later steps take the maps' detail.
     [PC8, 60, 20, 'ortho', 'high', 'gigapixels', 'medium'],
     [PC8, 60, 20, 'mesh', 'medium', null],
-    // The alignment is limited by the number of photos alone.
-    [PC8, 77, 48, 'sparse', 'ultra', null],
-    [PC8, 78, 1, 'detect', 'low', 'photos'],
+    // The alignment is refused only for photos that not even Low detail would take.
+    [PC8, 115, 48, 'sparse', 'ultra', null],
+    [PC8, 117, 48, 'detect', 'low', 'size', null],
     // No detail fits.
     [PC8, 70, 100, 'dem', 'low', 'gigapixels', null],
     [null, 5000, 100, 'depth', 'ultra', null],
@@ -45,6 +49,35 @@ describe('whether a step fits the computer', () => {
     const list = [...photos(10, 20), ...Array.from({ length: 60 }, () => ({}))]
     const verdict = capacityCheck({ step: 'depth', limits: PC8, photos: list, scale: DETAIL_SCALE.medium })
     expect(verdict.gigapixels).toBeCloseTo((70 * 20e6) / 16 / 1e9, 9)
+  })
+
+  // A map's long side is at most a quarter of the longest photo's at Medium.
+  it('counts the maps of a smaller camera at the size they get', () => {
+    const big = { uuid: 'big', width: 8000, height: 6000 }
+    const small = { uuid: 'small', width: 4000, height: 3000 }
+    expect(mapPixels([big, small], DETAIL_SCALE.medium)).toBe(2 * 3e6)
+    const map = { width: 2000, height: 1500 }
+    const maps = [{ uuid: 'small', ...map }]
+    expect(depthMapScale(maps, [big, small])).toBe(DETAIL_SCALE.medium)
+    expect(depthMapScale(maps, [small])).toBe(DETAIL_SCALE.high)
+  })
+
+  it.each([
+    ['low', [[5472, 3648]]],
+    ['medium', [[2736, 1824]]],
+    [
+      'high',
+      [
+        [8000, 6000],
+        [4000, 3000],
+        [3000, 4000],
+      ],
+    ],
+  ])('counts at %s the pixels Depth Maps plans for the same photos', (quality, sides) => {
+    const sizes = sides.map(([width, height]) => ({ width, height }))
+    const { maxDim } = fitDepthQuality({ quality, sizes, budget: Infinity })
+    const planned = sizes.reduce((sum, s) => sum + workingPixels(s.width, s.height, maxDim), 0)
+    expect(mapPixels(sizes, askedDepthScale({ quality }, sizes)) / planned).toBeCloseTo(1, 2)
   })
 
   it('reads the detail of the depth maps from their sizes, and of a run from its settings', () => {

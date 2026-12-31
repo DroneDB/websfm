@@ -7,7 +7,7 @@ import { imageFileSize } from '../io/imageDuplicates.js'
 import { DATASET_DOCUMENT_PATH, isSafeArchiveEntry } from '../io/projectArchive.js'
 import { AUTO_DETAIL } from '../dense/depthDetail.js'
 import { DEPTHMAP_DEFAULTS, DEPTHMAP_QUALITY_META } from '../defaults.user.js'
-import { askedDepthScale, depthMapScale, nearestDetail } from './capacityGate.js'
+import { DETAIL_SCALE, askedDepthScale, depthMapScale, mapPixels, nearestDetail } from './capacityGate.js'
 import { HUB_BUILD_NUMBER } from './hubBuild.js'
 
 export { DATASET_DOCUMENT_PATH }
@@ -46,6 +46,15 @@ export function referencePhotos(records, { datasetHashes = null, hasOriginal = (
     .map((r) => ({ uuid: r.uuid, path: r.datasetPath, hash: r.hash }))
 }
 
+// The sizes of the photos that get depth maps: those the alignment `placed` (their uuids),
+// all of them without an alignment.
+function mappedSizes(records, placed) {
+  const known = new Set(placed)
+  return (records ?? [])
+    .filter((r) => !known.size || known.has(r.uuid))
+    .map((r) => ({ uuid: r.uuid, width: r.meta?.width, height: r.meta?.height }))
+}
+
 /**
  * The detail a project is worked on at: that of its depth maps, else of its last Depth
  * Maps run or, for a project that has neither or whose run left the detail to WebSfM, null.
@@ -55,33 +64,42 @@ export function referencePhotos(records, { datasetHashes = null, hasOriginal = (
  *   index of the depth maps; `settings` `{ quality }` of the detail that the project keeps,
  *   else the last run's settings of the Depth Maps dialog,
  *   which keeps only what differs from the defaults
+ * @param {string[]|null} [placed] as in photoSummary
  * @returns {string|null} depth-map quality ('low' … 'ultra')
  */
-export function projectDetail(records, { maps, settings }) {
-  const photos = (records ?? []).map((r) => ({ uuid: r.uuid, width: r.meta?.width, height: r.meta?.height }))
+export function projectDetail(records, { maps, settings }, placed = null) {
+  const photos = mappedSizes(records, placed)
   const scale =
     depthMapScale(maps ?? [], photos) ??
     (namesDetail(settings) ? askedDepthScale({ ...DEPTHMAP_DEFAULTS, ...settings }, photos) : null)
   return scale ? nearestDetail(scale) : null
 }
 
+// Rounded to a thousandth.
+const toMegapixels = (pixels) => Math.round(pixels / 1000) / 1000
+
 /**
  * @param {object[]} records photo records of project.json
  * @param {string|null} [detail] depth-map quality ('low' … 'ultra')
- * @returns {{ photos: number, megapixels: number, detail: string|null, photoBytes: number }}
+ * @param {string[]|null} [placed] the uuids of the photos the alignment placed, which are the
+ *   ones that get depth maps; none, or null without an alignment: all photos
+ * @returns {{ photos: number, megapixels: number, workingMegapixels?: number, detail: string|null, photoBytes: number }}
+ *   `workingMegapixels`: the pixels of the depth maps at `detail`; absent when no size is known
  */
-export function photoSummary(records, detail = null) {
+export function photoSummary(records, detail = null, placed = null) {
   let pixels = 0
   let photoBytes = 0
   for (const r of records ?? []) {
     pixels += (r.meta?.width || 0) * (r.meta?.height || 0)
     photoBytes += imageFileSize(r) ?? 0
   }
+  const working = mapPixels(mappedSizes(records, placed), DETAIL_SCALE[detail] ?? DETAIL_SCALE.medium)
   return {
     photos: records?.length ?? 0,
-    megapixels: Math.round(pixels / 1000) / 1000,
+    megapixels: toMegapixels(pixels),
     detail: DETAIL_LEVELS.includes(detail) ? detail : null,
     photoBytes,
+    ...(working != null ? { workingMegapixels: toMegapixels(working) } : {}),
   }
 }
 
@@ -115,6 +133,7 @@ export function readDatasetDocument(raw) {
   if (!summary || !['photos', 'megapixels', 'photoBytes'].every((k) => isCount(summary[k]))) return invalid('summary')
   if (summary.detail != null && !DETAIL_LEVELS.includes(summary.detail)) return invalid('summary')
   if (!Array.isArray(references)) return invalid('list of references')
+  if (summary.workingMegapixels != null && !isCount(summary.workingMegapixels)) return invalid('summary')
   const seen = new Set()
   for (const r of references) {
     if (!isSafeId(r?.uuid) || seen.has(r.uuid)) return invalid('reference ID')
@@ -134,6 +153,7 @@ export function readDatasetDocument(raw) {
       summary: {
         photos: summary.photos,
         megapixels: summary.megapixels,
+        ...(summary.workingMegapixels != null ? { workingMegapixels: summary.workingMegapixels } : {}),
         detail: summary.detail ?? null,
         photoBytes: summary.photoBytes,
       },

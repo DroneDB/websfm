@@ -22,6 +22,8 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isText = (v) => typeof v === 'string' && v !== '' && v.length <= 256 && !/\p{Cc}/u.test(v)
 const isCount = (v) => Number.isSafeInteger(v) && v >= 0
 const isAmount = (v) => Number.isFinite(v) && v > 0
+// 0 is a limit of the pixels too: it permits no step that makes something of the photos.
+const isLimit = (v) => Number.isFinite(v) && v >= 0
 const isAbsent = (v) => v === undefined || v === null
 const isSide = (v) => isAbsent(v) || (Number.isSafeInteger(v) && v > 0)
 
@@ -34,13 +36,13 @@ function photoOf(p) {
 }
 
 function limitsOf(l, isProject) {
-  if (!isObject(l) || !isAmount(l.memBudgetGb) || !isCount(l.maxPhotos) || !isAmount(l.maxGigapixels)) return null
+  if (!isObject(l) || !isAmount(l.memBudgetGb) || !isLimit(l.maxGigapixels)) return null
   // A project carries its own detail, so the record of one has none.
   if (isProject ? l.detail !== null : ![AUTO_DETAIL, ...DETAILS].includes(l.detail)) return null
   if (!MESH_QUALITIES.includes(l.meshQuality)) return null
   if (!isAbsent(l.maxDetail) && !DETAILS.includes(l.maxDetail)) return null
-  const { memBudgetGb, maxPhotos, maxGigapixels, detail, meshQuality, maxDetail = null } = l
-  return { memBudgetGb, maxPhotos, maxGigapixels, detail, meshQuality, maxDetail }
+  const { memBudgetGb, maxGigapixels, detail, meshQuality, maxDetail = null } = l
+  return { memBudgetGb, maxGigapixels, detail, meshQuality, maxDetail }
 }
 
 /**

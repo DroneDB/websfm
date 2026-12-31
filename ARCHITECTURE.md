@@ -119,7 +119,7 @@ it the app is upstream WebSfM, apart from the fixes and features that both build
 | Where | What it holds |
 | --- | --- |
 | `src/core/buildFlags.js` | `HUB_BUILD`, a constant set at build time, and the release version |
-| `src/core/dronedb/` | the pure rules: the launch record, paths and addresses, project states, `data/dronedb.json`, publishing, the capacity gate and the time estimate |
+| `src/core/dronedb/` | the pure rules: the launch record, paths and addresses, project states, `data/dronedb.json`, publishing, the capacity gate, the time estimate and what is packed for the tests of the Hub (`launchContract.js`) |
 | `src/utils/dronedb/` | the client of the Registry: session, requests, downloads that resume, uploads in chunks, range reads of a file on the server |
 | `src/composables/dronedb/` | the flows: start from the Hub, photo download, save, open, publish |
 | `src/components/dronedb/` | their screens, dialogs and banners |

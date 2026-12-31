@@ -66,7 +66,6 @@ export default {
     tooLarge:
       'This project is larger than this computer was tested with. {limits} You can open it and look at it, but some steps may not run.',
     limit: {
-      photos: '{value, number} photos (tested up to {max, number}).',
       pixels: '{value, number} working megapixels (tested up to {max, number}).',
       detail:
         'Detail {value, select, low {Low} medium {Medium} high {High} ultra {Ultra} other {{value}}} (tested up to {max, select, low {Low} medium {Medium} high {High} ultra {Ultra} other {{max}}}).',

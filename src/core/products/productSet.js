@@ -44,6 +44,18 @@ export function mainOf(records, kind, mainId) {
 }
 
 /**
+ * The main sparse model, which the later steps take: the one `mainId` names, else the first.
+ * @template {{ id: string, kind: string }} T
+ * @param {T[]} clouds
+ * @param {string|null|undefined} mainId
+ * @returns {T|null}
+ */
+export function mainSparseOf(clouds, mainId) {
+  const sparse = clouds.filter((c) => c.kind === 'sparse')
+  return sparse.find((c) => c.id === mainId) ?? sparse[0] ?? null
+}
+
+/**
  * What a product records about one input it was built from.
  * @param {{ id: string, kind: string, createdAt?: number }} record
  * @returns {{ id: string, kind: string, createdAt: number|null }}

@@ -7,7 +7,7 @@ test.skip(process.env.VITE_HUB_BUILD !== '1', 'needs the Hub build (VITE_HUB_BUI
 
 const AT = { org: 'acme', ds: 'quarry' }
 const SAVE_PATH = 'local_processing/Quarry/Quarry.websfm'
-const LIMITS = { memBudgetGb: 16, maxPhotos: 100, maxGigapixels: 2, detail: null, meshQuality: 'low' }
+const LIMITS = { memBudgetGb: 16, maxGigapixels: 2, detail: null, meshQuality: 'low' }
 
 // The requests of the page, answered by the stand-in.
 async function serve(context, server) {

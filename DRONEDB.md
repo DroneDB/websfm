@@ -54,8 +54,9 @@ npx playwright test tests/browser/dronedb- --project=chromium
 
 `npm run pack:hub` builds for `/websfm/`, checks `dist/`
 ([check-release.mjs](scripts/check-release.mjs)) and writes
-`release-hub/websfm-hub-<version>-dronedb.<n>.tgz`. It holds `dist/`, `LICENSE` and
-`licenses/`. It prints the size and the sha512 of the file. No Rust toolchain is needed:
+`release-hub/websfm-hub-<version>-dronedb.<n>.tgz`. It holds `dist/`, `LICENSE`, `licenses/`
+and `launch-contract.mjs`: how this version reads a launch record, and how many keypoints a
+project takes. The tests of the Hub read their launch records with it. It prints the size and the sha512 of the file. No Rust toolchain is needed:
 the WebAssembly files are committed.
 
 After a change in `crates/`, build that module again with the versions upstream uses: Rust 1.99.0
@@ -72,7 +73,9 @@ this fork: it raises the upstream version and tags it. Changes of the fork stay 
 2. Run `npm run pack:hub` on the commit to release. Keep the file.
 3. In the Hub, pin the address of the release asset in `package.json`, and the sha512 of
    that file in the lockfile. Until the release is published, `npm ci` there works only
-   after `npm cache add <file>`.
+   after `npm cache add <file>`. The Hub's `launchContract.spec.js` fails for a version that
+   refuses its launch records. To run it before the pin changes, unpack the file and set
+   `WEBSFM_PACKAGE` to its `package/` folder.
 4. Publish a GitHub release in `DroneDB/websfm` with the tag `v<version>-dronedb.<n>` and
    the same file as its asset.
 5. Release Registry with the Hub.
@@ -139,16 +142,17 @@ number in for a later one.
 
 ### Runs on real computers
 
-The limits come from one workstation with a large GPU. On each computer below, run the 77
-photos of the Aukerman set, and one selection at the limit of photos for Medium detail. All
-products must complete. If one does not, lower the limits in the Hub and run again.
+The limits come from one workstation with a large GPU. They are pixels, not photos: all depth
+maps of a project together. On each computer below, run the 77 photos of the Aukerman set,
+and one selection at the limit for Medium detail. The table gives that limit as photos of one
+size. All products must complete. If one does not, lower the limits in the Hub and run again.
 
 | Computer | Limit for 12 MP | 20 MP | 48 MP |
 | --- | --- | --- | --- |
-| Laptop, 8 GB, integrated graphics | 77 | 69 | 29 |
-| Laptop, 16 GB, integrated graphics | 363 | 218 | 91 |
-| 32 GB with a GPU of 6 to 8 GB | 1,859 | 1,859 | 860 |
-| Apple Mac, 16 GB, in Chrome and in Safari | 363 in Chrome | 218 in Chrome | 91 in Chrome |
+| Laptop, 8 GB, integrated graphics | 116 | 69 | 29 |
+| Laptop, 16 GB, integrated graphics | 364 | 218 | 91 |
+| 32 GB with a GPU of 6 to 8 GB | 3,440 | 2,064 | 860 |
+| Apple Mac, 16 GB, in Chrome and in Safari | 364 in Chrome | 218 in Chrome | 91 in Chrome |
 
 Safari does not report the memory size, so it gets the limits of the 8 GB row. On the
 32 GB computer, also run High detail at its limit: 860, 516 or 215 photos of 12, 20 or

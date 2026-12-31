@@ -1,3 +1,5 @@
+import { planeBeside } from '../../core/dense/keptPlanes.js'
+
 // A source mask as the PatchMatch kernel reads it (patchmatch.wgsl maskHit).
 //
 // A tap is rejected when any of the four source texels its bilinear sample weighs is
@@ -14,9 +16,9 @@
 //
 // `mask`: a 0/1 (or any truthy) value per source pixel, row-major, w × h.
 // Returns { texels: Uint8Array of 0/255, clear: [x0, y0, x1, y1] } (x0 > x1 when there is
-// no clear rectangle).
+// no clear rectangle). The texels of a kept mask are beside it (core/dense/keptPlanes.js).
 export function maskTexels(mask, w, h) {
-  const texels = new Uint8Array(w * h)
+  const texels = planeBeside(mask, w * h)
   for (let y = 0; y < h; y++) {
     const y1 = Math.min(y + 1, h - 1)
     for (let x = 0; x < w; x++) {

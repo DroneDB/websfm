@@ -17,7 +17,7 @@ import { availableParallelism } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { DEPTHMAP_DEFAULTS } from '../../src/core/defaults.user.js'
+import { BENCH_DETAIL } from '../../src/core/dense/depthDetail.js'
 import { SYNTH, scratchOut } from './lib/paths.mjs'
 import { readJson } from './score/lib/inputs.mjs'
 import { prepare, readChain } from './truth/inputs.mjs'
@@ -177,8 +177,8 @@ async function main() {
   if (!values.truth && !SYNTH)
     throw new Error('where are the surveys? $WEBSFM_SYNTH, "synth" in paths.local.json or --truth')
   const chain = await readChain(resolve(values.chain))
-  // A run that names no quality has the app's own.
-  const ran = chain.record.stages.depth?.settings?.quality ?? DEPTHMAP_DEFAULTS.quality
+  // A run that names no quality has the bench's own.
+  const ran = chain.record.stages.depth?.settings?.quality ?? BENCH_DETAIL
   if (values.quality && values.quality !== ran)
     throw new Error(`the complete run computed its depth maps at ${ran}, not ${values.quality}`)
   const wanted = values.stage ? values.stage.split(',') : Object.keys(STAGES)

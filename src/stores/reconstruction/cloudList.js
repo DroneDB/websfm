@@ -8,7 +8,7 @@
 
 import { isStreamed, isKeptInOctree, hasNormals } from '../../core/lod/streamed.js'
 import { computed } from 'vue'
-import { mainOf } from '../../core/products/productSet.js'
+import { mainOf, mainSparseOf } from '../../core/products/productSet.js'
 import { productLogSource } from '../../core/logRules.js'
 import { cleanNote, noteGist, noteForCommand } from '../../core/notes.js'
 import { editCommand } from '../../core/help/consoleEdits.js'
@@ -42,12 +42,7 @@ export function createCloudList({
   // dense cloud, whose camera Map is empty, would otherwise blank the table).
   // The main sparse cloud — what downstream stages consume. Falls back to the first
   // sparse cloud when `mainSparseId` is stale/unset (legacy projects, post-delete).
-  const mainSparseCloud = computed(
-    () =>
-      clouds.value.find((c) => c.id === mainSparseId.value && c.kind === 'sparse') ??
-      clouds.value.find((c) => c.kind === 'sparse') ??
-      null,
-  )
+  const mainSparseCloud = computed(() => mainSparseOf(clouds.value, mainSparseId.value))
 
   const sparseCameras = computed(() => mainSparseCloud.value?.cameras ?? new Map())
 

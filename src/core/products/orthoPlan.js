@@ -71,10 +71,11 @@ export function chooseGroupSize(
           [1, passes],
         ]
       : [[0, passes]]
-    const seq = [],
-      reads = [] // whether the visit reads its map, or only moves its next use
+    // One list of every visit: with thousands of photos hundreds of thousands, which are
+    // never passed as arguments.
+    const seq = stages.flatMap(([from, to]) => visitSequence(groupMaps, from, to))
+    const reads = [] // whether the visit reads its map, or only moves its next use
     for (const [from, to] of stages) {
-      seq.push(...visitSequence(groupMaps, from, to))
       for (let gi = 0; gi < groupMaps.length; gi++) {
         const own = owners && from > 0 ? new Set(groupList[gi].flatMap((bi) => [...owners[bi]])) : null
         for (let k = from; k < to; k++) for (const mi of passOrder(groupMaps[gi], k)) reads.push(!own || own.has(mi))

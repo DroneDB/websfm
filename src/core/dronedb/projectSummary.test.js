@@ -20,6 +20,8 @@ const reference = (change) => ({ references: [{ ...DOCUMENT.references[0], ...ch
 describe('readDatasetDocument', () => {
   it('reads what was written', () => {
     expect(readDatasetDocument(JSON.parse(JSON.stringify(DOCUMENT)))).toEqual({ ok: true, document: DOCUMENT })
+    const document = { ...DOCUMENT, summary: { ...DOCUMENT.summary, workingMegapixels: 0.75 } }
+    expect(readDatasetDocument(document)).toEqual({ ok: true, document })
   })
 
   it.each([
@@ -30,6 +32,7 @@ describe('readDatasetDocument', () => {
     ['invalid', { org: '' }],
     ['invalid', { path: '/q.websfm' }],
     ['invalid', { summary: { photos: -1 } }],
+    ['invalid', { summary: { ...DOCUMENT.summary, workingMegapixels: '1' } }],
     ['invalid', { references: null }],
     ['invalid', reference({ uuid: '../x' })],
     ['invalid', reference({ uuid: 'a/b' })],
@@ -65,7 +68,7 @@ it('references the photos the dataset still holds', () => {
 it.each([
   ['its depth maps', { maps: [{ uuid: 'a', width: 2000, height: 1500 }], settings: { quality: 'low' } }, 'high'],
   ['the last run without them', { maps: null, settings: { quality: 'high' } }, 'high'],
-  ['the default a run used', { maps: [], settings: {} }, 'medium'],
+  ['a run that left it to WebSfM and chose none', { maps: [], settings: {} }, null],
   ['the working size a run was given', { settings: { quality: 'low', maxDim: 4000 } }, 'ultra'],
   ['nothing', { maps: null, settings: null }, null],
 ])('takes the detail of a project from %s', (_, made, detail) => {
@@ -77,5 +80,26 @@ it('sums the photos, taking the size from the record id', () => {
     { id: 'a.jpg-100-5', name: 'a.jpg', meta: { width: 4000, height: 3000 } },
     { id: 'b.jpg-50-5', name: 'b.jpg', meta: null },
   ]
-  expect(photoSummary(records, 'high')).toEqual({ photos: 2, megapixels: 12, detail: 'high', photoBytes: 150 })
+  // The photo of unknown size counts as the largest one.
+  expect(photoSummary(records, 'high')).toEqual({
+    photos: 2,
+    megapixels: 12,
+    workingMegapixels: 6,
+    detail: 'high',
+    photoBytes: 150,
+  })
+  expect(photoSummary([records[1]])).not.toHaveProperty('workingMegapixels')
+})
+
+it('states the depth maps of the aligned photos, at the size the largest of them gives', () => {
+  const records = [
+    { uuid: 'large', meta: { width: 8000, height: 6000 } },
+    { uuid: 'small', meta: { width: 4000, height: 3000 } },
+  ]
+  const working = (placed) => photoSummary(records, 'medium', placed).workingMegapixels
+  expect(working(['small'])).toBe(0.75)
+  expect(working([])).toBe(6)
+  expect(working(null)).toBe(6)
+  const maps = [{ uuid: 'small', width: 2000, height: 1500 }]
+  expect(projectDetail(records, { maps, settings: null }, ['small'])).toBe('high')
 })

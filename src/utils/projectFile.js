@@ -747,7 +747,8 @@ const isDepthMap = (entry) => entry.relPath.startsWith('depthmaps/')
 /**
  * Plan the project file of a dataset save. `project` is the project's index entry,
  * `location` { org, ds, path } where the file goes, `detail` the depth-map quality for
- * the summary, `datasetHashes` (path → entry hash) what the dataset holds now.
+ * the summary, `placed` the uuids of the aligned photos for it (null: none are),
+ * `datasetHashes` (path → entry hash) what the dataset holds now.
  *
  * → { fileName, revision, references, summary,
  *     sizes: { withDepthmaps, withoutDepthmaps },   exact bytes of the file
@@ -764,6 +765,7 @@ export async function planProjectArchive({
   appVersion = null,
   location,
   detail = null,
+  placed = null,
   datasetHashes = null,
   onLog = null,
 }) {
@@ -787,7 +789,7 @@ export async function planProjectArchive({
   if (lost.length)
     log(`${pluralize(lost.length, 'photo')} without an original: the project file cannot hold them`, 'warn')
 
-  const summary = photoSummary(records, detail)
+  const summary = photoSummary(records, detail, placed)
   const { revision } = await markerOf(
     files
       // As projectRevision: a binary document names its generation files.

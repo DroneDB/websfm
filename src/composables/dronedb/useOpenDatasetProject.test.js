@@ -20,7 +20,7 @@ vi.mock('../../utils/handleStore.js', () => ({
   deleteProjectHandle: async (id) => void handles.delete(id),
 }))
 
-const LIMITS = { memBudgetGb: 16, maxPhotos: 100, maxGigapixels: 2, detail: null, meshQuality: 'low' }
+const LIMITS = { memBudgetGb: 16, maxGigapixels: 2, detail: null, meshQuality: 'low' }
 const RECORD = { ...AT, project: SAVE_PATH, photos: [], limits: LIMITS }
 
 let server
@@ -268,7 +268,7 @@ describe('opening a project of a dataset', () => {
     [
       'a warning the user does not accept',
       () => {},
-      { record: { ...RECORD, limits: { ...LIMITS, maxPhotos: 1 } }, confirm: async () => false },
+      { record: { ...RECORD, limits: { ...LIMITS, maxGigapixels: 0 } }, confirm: async () => false },
       /cancelled/,
     ],
     ['a file that is gone', () => server.files.delete(SAVE_PATH), {}, /no longer in the dataset/],
@@ -299,7 +299,7 @@ describe('opening a project of a dataset', () => {
   it('warns about a project over the limits, and opens it when the user says so', async () => {
     const confirm = vi.fn(async () => true)
     const env = browser({ server })
-    const result = await open(env, { record: { ...RECORD, limits: { ...LIMITS, maxPhotos: 1 } }, confirm })
+    const result = await open(env, { record: { ...RECORD, limits: { ...LIMITS, maxGigapixels: 0 } }, confirm })
     expect(confirm).toHaveBeenCalledOnce()
     expect(result.ok).toBe(true)
   })

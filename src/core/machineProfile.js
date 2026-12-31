@@ -4,7 +4,8 @@
 //
 //   { key, measuredAt, gpu: { usableVramBytes, uploadBps, readbackBps, maxBufferBytes },
 //     rates: { <step>: { gpu, cpu, atMost?: { gpu, cpu }, crop?: { gpu, cpu },
-//                        workers?, unitCost?: { gpu, cpu }, others?: [entry, …] } },
+//                        size?: { gpu, cpu }, workers?, unitCost?: { gpu, cpu },
+//                        others?: [entry, …] } },
 //     chosen?: { <adapter>: { <step>: [{ backend, unitCost? }, …] } },
 //     geomShare?: { gpu, cpu } }
 //
@@ -15,7 +16,8 @@
 // processor that did not finish its unit in the time limit, and then `atMost` holds the
 // rate it stayed under. The depth maps tell no time from such a limit: their entry has `late`
 // ({ gpu, cpu }) in place of `atMost`, and `crop` marks a rate measured on a part of a map,
-// which no time is told from either (rateProbe.js rateEntry). `workers` and `unitCost` say what it was measured with: how many
+// which no time is told from either (rateProbe.js rateEntry). `size`: the pixels of the maps
+// it was measured on, as a small map takes longer for each pixel. `workers` and `unitCost` say what it was measured with: how many
 // workers, and what one unit costs each processor, in numbers that only compare with those
 // of other work of the step. An entry holds for work near that (workDistance); `others` are
 // the entries of other work, the newest first, so that projects of two sizes in turn are
@@ -44,6 +46,7 @@ const isEntry = (e) =>
   isRate(e.cpu) &&
   isPair(e.atMost) &&
   (e.crop === undefined || isObject(e.crop)) &&
+  isPair(e.size) &&
   isCount(e.workers) &&
   isPair(e.unitCost) &&
   (e.others === undefined || (Array.isArray(e.others) && e.others.every(isEntry)))
@@ -65,6 +68,10 @@ const MAX_ENTRIES = 8
 // The works whose processor a step remembers at most. A work is about 80 bytes of the text,
 // and one that is run again is the newest, so only projects not opened for long are dropped.
 const MAX_CHOSEN = 64
+
+/** Whether the rate of a side (computeDecision.js ratesFor's) tells no time of the work: it was
+ *  measured on a part of a piece of it, or on far smaller ones. */
+export const tellsNoTime = (rates, side) => !!(rates?.crop?.[side] || rates?.small?.[side])
 
 /** The entries of a step, the newest first. */
 export const entriesOf = (entry) => (entry ? [entry, ...(entry.others ?? [])] : [])

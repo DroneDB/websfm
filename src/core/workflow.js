@@ -29,7 +29,7 @@ import {
   OPTIMIZE_CAMERAS_DEFAULTS,
   AUTO_MASK_DEFAULTS,
 } from './defaults.user.js'
-import { fromEarlierDefaults } from './earlierDefaults.js'
+import { fromEarlierDefaults, settingsVersionOf } from './earlierDefaults.js'
 import { autoMaskDoesSomething } from './stepEffects/autoMask.js'
 import { DETECTOR_IDS, MATCHER_IDS } from './features/learnedDetectors.js'
 import { HUB_BUILD } from './buildFlags.js'
@@ -68,7 +68,7 @@ import {
   gateDefaults,
 } from './workflowGate.js'
 
-export const WORKFLOW_VERSION = 4
+export const WORKFLOW_VERSION = 5
 
 const ENGLISH = {
   detectFeatures: DETECT_FEATURES_EN,
@@ -335,7 +335,7 @@ export const WORKFLOW_BLOCKS = [
     ['depthMaps'],
     { ...DEPTHMAP_DEFAULTS },
     [
-      { key: 'quality', label: 'Quality', type: 'select', options: ['low', 'medium', 'high', 'ultra'] },
+      { key: 'quality', label: 'Quality', type: 'select', options: ['auto', 'low', 'medium', 'high', 'ultra'] },
       { key: 'maxSources', label: 'Source views', type: 'number' },
       { key: 'geomConsistency', label: 'Geometric consistency', type: 'boolean' },
     ],
@@ -734,8 +734,8 @@ export function createWorkflowBlock(type, name = '') {
 export function normalizeWorkflow(value) {
   const src = value && typeof value === 'object' ? value : {}
   // Only what was saved says a version: a recipe's text states its values. One saved
-  // before version 4 holds earlier defaults (core/earlierDefaults.js).
-  const earlier = src.version > 0 && src.version < 4
+  // by an earlier version holds its defaults (core/earlierDefaults.js).
+  const earlier = src.version > 0 && src.version < WORKFLOW_VERSION
   const rawBlocks = Array.isArray(src.blocks) ? src.blocks : []
   const blocks = rawBlocks.flatMap((block) => {
     const spec = WORKFLOW_BLOCK_BY_ID.get(block?.type)
@@ -743,8 +743,8 @@ export function normalizeWorkflow(value) {
     const keys = workflowSettingKeys(block.type)
     const settings = structuredCopy(spec.settings)
     const given = block.settings || {}
-    const kind = block.type === 'gen-mesh' ? 'mesh' : block.type
-    const saved = earlier ? fromEarlierDefaults(kind, given, given.preset) : given
+    const kind = BLOCK_PRESET_OP[block.type]
+    const saved = earlier ? fromEarlierDefaults(kind, given, given.preset, settingsVersionOf(src.version)) : given
     for (const [key, v] of Object.entries(saved)) {
       // Unset (null) is the same as absent for a key without a default.
       if (!keys.has(key) || v === undefined || (v === null && !(key in settings))) continue

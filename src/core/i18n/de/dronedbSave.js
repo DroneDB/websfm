@@ -73,7 +73,6 @@ export default {
     tooLarge:
       'Dieses Projekt ist größer als alles, was auf diesem Computer getestet wurde. {limits} Sie können es öffnen und ansehen, aber manche Schritte laufen vielleicht nicht.',
     limit: {
-      photos: '{value, number} Fotos (getestet bis {max, number}).',
       pixels: '{value, number} Arbeits-Megapixel (getestet bis {max, number}).',
       detail:
         'Detailstufe {value, select, low {Niedrig} medium {Mittel} high {Hoch} ultra {Ultra} other {{value}}} (getestet bis {max, select, low {Niedrig} medium {Mittel} high {Hoch} ultra {Ultra} other {{max}}}).',

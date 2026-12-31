@@ -880,6 +880,13 @@ describe('choosing the group size (P6)', () => {
         .every((g) => 3 * 100 - (g - 1) * 200 >= 100),
     ).toBe(true)
   })
+
+  it('plans the visits of thousands of photos', () => {
+    // 64 blocks that see 1,500 of 3,000 photos each: 192,000 visits in the colour passes.
+    const many = Array.from({ length: 64 }, (_, b) => ({ maps: Array.from({ length: 1500 }, (_, i) => 20 * b + i) }))
+    const r = chooseGroupSize(8, 8, many, 3, true, { cacheBytes: 20 * MB, blockBytes: MB, entryBytes: MB })
+    expect(r.predicted[1]).toBeGreaterThanOrEqual(64 * 1500)
+  })
 })
 
 describe('the mosaic survey without photo decodes (P6)', () => {

@@ -71,7 +71,7 @@ cannot be recomputed at all.
 
 | Path | Written by | Contents | Recompute |
 | --- | --- | --- | --- |
-| `project.json` | `useImagesStore`, `useProjectsStore` | name, scene type, CRS (and fetched CRS definitions), the image list with each image's metadata and status (with the fiducial marks Detect Fiducials left to review, `fiducialDrafts`; absent: none; and its `note`, absent: none), image groups, `formatVersion`, `newestAppVersion` | user data |
+| `project.json` | `useImagesStore`, `useProjectsStore` | name, scene type, CRS (and fetched CRS definitions), the automatic detail chosen for its depth maps (`depthDetail`: `detail` and `work`, a key of the photos and the Region it was chosen for; absent: none kept), the image list with each image's metadata and status (with the fiducial marks Detect Fiducials left to review, `fiducialDrafts`; absent: none; and its `note`, absent: none), image groups, `formatVersion`, `newestAppVersion` | user data |
 | `project.json`, in an image record | `useImagesStore` (ingest), `useProjectsStore` | for a photo that came from a DroneDB dataset: `originalName` (its file name there), `datasetPath` (its path in the dataset) and `hash` (the hash of that dataset entry). All three are optional; absent: the photo was added from this computer | user data |
 | `data/sensors.json` | `useSensorsStore` | cameras: size, pixel size, focal length, principal point, distortion, fiducial or reseau calibration | user data |
 | `images/<uuid>` | `useImagesStore` (ingest) | the original photos, as imported | user data |
@@ -126,7 +126,7 @@ rewrites a project must not take a file to belong to one cloud only.
 | `hubBuild` | the DroneDB build that wrote the file ([DRONEDB.md](../DRONEDB.md#build-number)) |
 | `projectId` | the ID the project keeps in each copy opened from the file |
 | `org`, `ds`, `path` | organization, dataset and path the file was saved to |
-| `summary` | `photos`, `megapixels`, `detail` (or null) and `photoBytes`, to judge the project before the download |
+| `summary` | `photos`, `megapixels`, `workingMegapixels` (the depth maps of the aligned photos together; absent in older files), `detail` (or null) and `photoBytes`, to judge the project before the download |
 | `references` | `uuid`, `path` and `hash` of each photo that stayed in the dataset |
 
 It is read before the download. A file with a higher `hubBuild` or `schema` than the

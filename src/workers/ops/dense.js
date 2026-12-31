@@ -45,8 +45,9 @@ import {
   peakLiveRasterBytes,
 } from '../../core/dense/memBudget.js'
 import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
-import { depthPreflight, depthTiling } from '../../core/dense/depthPreflight.js'
+import { depthPreflight, depthTiling, planDepthViews } from '../../core/dense/depthPreflight.js'
 import { pluralize } from '../../core/textFormat.js'
+import { maxOf } from '../../core/stats.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { joinCloudParts } from '../../core/dense/cloudParts.js'
 import {
@@ -333,7 +334,7 @@ export function makeDenseOps({ rasterize }) {
     // first pass that a geometric pass follows, and the planes kept on the GPU.
     const onGpu = !!bk.backend && !tilePx && !wasmPlanes
     const keepFor = !!settings.geomPass && !input.geomFrom && streamMaps
-    const largest = Math.max(1, ...workPixels)
+    const largest = maxOf(workPixels, 1)
     const masked = images.map(depthRasterMasked)
     const used = [...new Set(rasterUses.flat())]
     // The halvings and kernel masks beside the rasters held at once, which the plan's
@@ -361,7 +362,13 @@ export function makeDenseOps({ rasterize }) {
     const extras = depthRunExtras({
       spare: Math.min(ramBudget - proj.total, budget - proj.pool) - derivedBytes - heldBytes,
       maxHelpers: onGpu ? Math.max(0, Math.min(DENSE_TUNING.depthHelperWorkers, cores - 2)) : 0,
-      helperBytes: depthHelperBytes(Math.max(0, ...images.map((im) => im.width * im.height || 0)), largest),
+      helperBytes: depthHelperBytes(
+        maxOf(
+          images.map((im) => im.width * im.height || 0),
+          0,
+        ),
+        largest,
+      ),
       // The kernel buffers of one call, as the plan charges them once.
       secondCallBytes:
         proj.gpu + proj.crops + 4 * largest * ((settings.planarPrior ? 8 : 0) + (settings.geomPass ? maxSources : 0)),
@@ -421,7 +428,15 @@ export function makeDenseOps({ rasterize }) {
     })
     cleanups.push(helpers.close)
     if (input.geomFrom) cleanups.push(keptRasters.clear)
-    else keptRasters.start(extras.keptBytes)
+    else
+      keptRasters.start(extras.keptBytes, () =>
+        emit('log', [
+          `Depth maps: the browser gave memory for ${formatBytes(keptRasters.bytes)} of photos; ` +
+            'the others are decoded again in the geometric pass',
+          'warn',
+          'Dense',
+        ]),
+      )
     keepSourcePlanes(extras.gpuBytes)
     cleanups.push(() => keepSourcePlanes(0))
     // A GPU call made again (depthMapGpu.js): one map at a time for the rest of this pass.
@@ -460,8 +475,7 @@ export function makeDenseOps({ rasterize }) {
         const kept = input.geomFrom ? keptRasters.get(job) : null
         if (kept) return kept
         const made = await helpers.prepare(job)
-        if (keepFor) keptRasters.keep(job, made)
-        return made
+        return keepFor ? keptRasters.keep(job, made) : made
       },
     })
 
@@ -883,7 +897,7 @@ export function makeDenseOps({ rasterize }) {
       // Post-filter survival: the DF item needs both the cost of the pass and how
       // much it actually removed, per map rather than as one blended figure.
       geomFilterMedianKeptPct: med(filterKept),
-      geomFilterMinKeptPct: filterKept.length ? Math.min(...filterKept) : null,
+      geomFilterMinKeptPct: filterKept.length ? filterKept.reduce((a, b) => Math.min(a, b)) : null,
       geomFilterMarginalMaps: filterKept.filter((v) => v < 1).length,
       projectedPeakBytes: proj.total,
       budgetBytes: budget,
@@ -1248,6 +1262,7 @@ export function makeDenseOps({ rasterize }) {
   return {
     depthBackend,
     ...makeDepthMeasureOps({ rasterize }),
+    planDepthViews: ([input]) => ({ result: planDepthViews(input) }),
     computeDepthMaps,
     depthAck,
     depthStop,

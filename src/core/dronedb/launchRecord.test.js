@@ -6,7 +6,6 @@ const NOW = Date.parse('2026-12-24T20:05:00Z')
 const photo = { path: 'flight-1/DJI_0001.JPG', hash: 'abc', size: 8123456, width: 5472, height: 3648 }
 const limits = {
   memBudgetGb: 2,
-  maxPhotos: 77,
   maxGigapixels: 0.087,
   detail: 'medium',
   meshQuality: 'low',
@@ -32,7 +31,7 @@ const readChanged = (change, base = record) => read(JSON.stringify({ ...base, ..
 
 describe('launch record', () => {
   it('gives the record, without what it does not know', () => {
-    expect(readChanged({ token: 'secret' })).toEqual({ ok: true, record })
+    expect(readChanged({ token: 'secret', limits: { ...limits, maxPhotos: 77 } })).toEqual({ ok: true, record })
     expect(readChanged({}, project)).toEqual({ ok: true, record: project })
   })
 
@@ -41,7 +40,9 @@ describe('launch record', () => {
     ['with a photo of unknown size', { photos: [{ ...photo, width: null, height: undefined }] }],
     ['with a name that only looks like climbing', { photos: [{ ...photo, path: 'a..b/..c.jpg' }] }],
     ['just inside the age limit', { createdAt: '2026-12-24T19:55:00Z' }],
+    ['whose detail is automatic', { limits: { ...limits, detail: 'auto' } }],
     ['written a few seconds ahead', { createdAt: '2026-12-24T20:05:30Z' }],
+    ['with a limit of no pixels', { limits: { ...limits, maxGigapixels: 0 } }],
   ])('accepts one %s', (_name, change) => {
     expect(readChanged(change).ok).toBe(true)
   })
@@ -68,8 +69,10 @@ describe('launch record', () => {
     ['with a climbing GCP file', { gcpFile: '../gcp_list.txt' }, 'invalid', 'gcpFile'],
     ['without limits', { limits: null }, 'invalid', 'limits'],
     ['with no memory budget', { limits: { ...limits, memBudgetGb: 0 } }, 'invalid', 'limits'],
+    ['with no limit of pixels', { limits: { ...limits, maxGigapixels: undefined } }, 'invalid', 'limits'],
     ['with an unknown detail', { limits: { ...limits, detail: 'best' } }, 'invalid', 'limits'],
     ['with an unknown highest detail', { limits: { ...limits, maxDetail: 'best' } }, 'invalid', 'limits'],
+    ['with an automatic highest detail', { limits: { ...limits, maxDetail: 'auto' } }, 'invalid', 'limits'],
     ['with an unknown mesh quality', { limits: { ...limits, meshQuality: 1 } }, 'invalid', 'limits'],
   ])('refuses one %s', (_name, change, reason, field) => {
     expect(readChanged(change)).toEqual({ ok: false, reason, ...(field && { field }) })

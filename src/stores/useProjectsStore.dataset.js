@@ -10,11 +10,14 @@ import { acquireProjectLease } from '../utils/projectLease.js'
 import { saveProjectHandle, deleteProjectHandle } from '../utils/handleStore.js'
 import { ProjectFileError, importedProjectName } from '../core/io/projectArchive.js'
 import { STORAGE_FOLDER, isFolderProject } from '../core/io/folderProject.js'
+import { RECONSTRUCTION_DIR, RECONSTRUCTION_DOCUMENT } from '../core/projectLayout.js'
+import { mainSparseOf } from '../core/products/productSet.js'
 import { basename } from '../core/io/nameMatch.js'
 import { imageFileSize } from '../core/io/imageDuplicates.js'
 import { DATASET_DOCUMENT_PATH, isSafeDatasetPath, isSafeId, projectDetail } from '../core/dronedb/projectSummary.js'
 import { noteRevision, projectState, withoutLocalFields } from '../core/dronedb/projectState.js'
 import { DIALOGS_PATH } from '../core/projectLayout.js'
+import { readLastSettings } from '../core/earlierDefaults.js'
 import { msg, userError } from '../core/i18n/msg.js'
 import { version as appVersion } from '../../package.json'
 
@@ -122,17 +125,28 @@ export function createDatasetProjects({
   // Pending writes of the other stores must have landed first (the caller's part, as
   // for an export). See planProjectArchive for what comes back.
 
+  const jsonOf = (id, path) =>
+    opfs
+      .getProjectFile(id, path)
+      .then(async (file) => file && JSON.parse(await file.text()))
+      .catch(() => null)
+
   // The detail to state for the project, from its files as they are now.
-  async function detailOf(id) {
+  async function detailOf(id, placed) {
     const [data, index, dialogs] = await Promise.all([
       opfs.readProject(id),
       opfs.loadDepthIndex(id),
-      opfs
-        .getProjectFile(id, DIALOGS_PATH)
-        .then(async (file) => file && JSON.parse(await file.text()))
-        .catch(() => null),
+      jsonOf(id, DIALOGS_PATH),
     ])
-    return projectDetail(data?.images, { maps: index?.maps, settings: dialogs?.['depth-maps'] })
+    const settings = readLastSettings(dialogs)['depth-maps']
+    // A run that left the detail to WebSfM: the one it kept.
+    return projectDetail(data?.images, { maps: index?.maps, settings }, placed) ?? data?.depthDetail?.detail
+  }
+
+  // The photos of the saved main sparse model, null without one.
+  async function placedOf(id) {
+    const model = await jsonOf(id, `${RECONSTRUCTION_DIR}/${RECONSTRUCTION_DOCUMENT}`)
+    return mainSparseOf(model?.clouds ?? [], model?.mainSparseId)?.cameras?.map((c) => c.uuid) ?? null
   }
 
   async function planDatasetSave(id, { location, detail, datasetHashes, onLog } = {}) {
@@ -141,12 +155,14 @@ export function createDatasetProjects({
     await flushPersistence()
     const project = projectEntry(id)
     if (!project) throw new Error('project not found')
+    const placed = await placedOf(id)
     return planProjectArchive({
       projectId: id,
       project,
       appVersion,
       location: location ?? project.dataset,
-      detail: detail ?? (await detailOf(id)) ?? project.dataset?.limits?.detail,
+      detail: detail ?? (await detailOf(id, placed)) ?? project.dataset?.limits?.detail,
+      placed,
       datasetHashes,
       onLog,
     })

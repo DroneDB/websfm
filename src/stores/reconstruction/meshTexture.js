@@ -434,7 +434,7 @@ export function createMeshTexture({
             },
           )
           decoded += r.decoded
-          failed.push(...r.failed)
+          for (const photo of r.failed) failed.push(photo)
           await textureBakeAdd(
             { runId, list: r.list, data: r.data },
             { worker: 0, transfer: [r.data.buffer, r.list.buffer] },

@@ -11,6 +11,7 @@ export default {
   },
   quality: {
     label: 'Quality',
+    auto: { label: 'Automatic', blurb: 'High where it is quick and fits, else Medium' },
     low: { label: 'Low', blurb: '⅛ native · fastest' },
     medium: { label: 'Medium', blurb: '¼ native · balanced' },
     high: { label: 'High', blurb: '½ native · denser, slower' },
@@ -92,6 +93,25 @@ export default {
     minNcc: {
       label: 'Minimum NCC',
       hint: "Absolute photometric floor per pixel (0–1). The dense cloud's cost gate is only a loose backstop above it.",
+    },
+  },
+  auto: {
+    title: 'Depth map detail',
+    line: 'Automatic detail {detail}: {why}.',
+    pending: 'Automatic: High or Medium, chosen by a short timing after you start, and shown before the maps are made.',
+    withNotice: '{line} {notice}',
+    replaces:
+      '{n, plural, one {The # saved depth map has} other {The # saved depth maps have}} another detail or size and {n, plural, one {is} other {are}} made again.',
+    start: 'Start at {detail}',
+    use: 'Use {detail}',
+    reason: {
+      kept: 'it was chosen before for these photos',
+      estimate: 'the depth maps at High are estimated at {time}',
+      slow: 'the depth maps at High are estimated at {time}, more than {limit}',
+      noEstimate: 'the time at High cannot be estimated on this computer',
+      limits: 'High is past the limits of this computer',
+      memory: 'the memory budget would not let High run without a coarser cloud',
+      storage: 'the free storage does not hold High',
     },
   },
   notice: {

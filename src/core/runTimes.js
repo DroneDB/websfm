@@ -6,6 +6,7 @@
 // last time is said as it was, and that its settings differed. A raster step also keeps
 // its size: a cell size left to the app can change the work under the same settings. Pure.
 import { msg } from './i18n/msg.js'
+import { tellsNoTime } from './machineProfile.js'
 
 // The steps that keep their time.
 export const RUN_TIME_STEPS = ['sparse', 'depth', 'dense', 'dem', 'ortho', 'mesh']
@@ -53,10 +54,10 @@ export function roughDuration(seconds) {
  * The time `units` take on a processor (`side`: 'gpu' or 'cpu') at the rates the profile has
  * (computeDecision.js ratesFor) → { seconds: null when nothing is known, atLeast: the processor
  * did not end its unit in the time limit, so the time is a lower bound }. A rate of a part of
- * the work (`crop`) tells no time.
+ * the work, or of far smaller maps, tells no time (machineProfile.js tellsNoTime).
  */
 export function timeFor(rates, side, units) {
-  if (rates?.crop?.[side]) return { seconds: null, atLeast: false }
+  if (tellsNoTime(rates, side)) return { seconds: null, atLeast: false }
   const rate = rates?.[side],
     bound = rates?.atMost?.[side]
   if (rate > 0) return { seconds: units / rate, atLeast: false }

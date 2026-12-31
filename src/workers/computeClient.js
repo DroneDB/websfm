@@ -1059,6 +1059,9 @@ export const depthGpuAgain = (worker = 0) =>
   call('depthBackend', [{ gpu: true, again: true }], { worker, background: true })
 // The run `token` on `worker` starts no further map: it returns the ones it left as `rest`.
 export const depthStop = (token, worker) => call('depthStop', [token], { worker, background: true })
+// What the dialog plans a run from (core/dense/depthPreflight.js), off the page: background
+// work, which takes no Cancel from a run.
+export const planDepthViews = (input) => call('planDepthViews', [input], { background: true })
 export const measureDepthMaps = (input, worker = 0) => call('measureDepthMaps', [input], { worker })
 
 // The cross-view filter over SAVED depth maps (file handles, read on demand). Emits

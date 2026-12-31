@@ -63,6 +63,7 @@ import { filesFromDisk } from './diskPhotos.js'
 import { accountRun, mergeGpuTimes, octreeStages, stageTiming } from './accounting.js'
 import { checkFollowApp, followsApp } from './follow.js'
 import { applyPhotoVariant } from './variant.js'
+import { checkLaunchStep, readLaunchLimits } from './launchLimits.js'
 import { EXPORTS, exportsAfter, writeExport, writeProjectCloud } from './exports.mjs'
 import { TRUTH_STAGES, truthStage } from '../truth/runStages.mjs'
 import { MANIFEST, freeBytes, inputName, refuseStageBudgets, upstreamOf } from '../inputs/inputs.mjs'
@@ -171,6 +172,7 @@ if (cfg.input) {
 }
 const followApp = followsApp(cfg)
 if (followApp) checkFollowApp(stages, cfg)
+const launchLimits = readLaunchLimits(cfg, { newProject: !opened && stages[0] !== 'reopen' })
 const port = Number(cfg.port ?? 4180)
 // Without `out`: today's scratch experiment (scripts/bench/lib/paths.mjs). Inside the eval root an
 // `out` must sit in exp/, results/ or ref/ (`npm run bench -- run` sets it).
@@ -711,6 +713,10 @@ try {
   const reuse = opened || (!!cfg.profile && stages[0] === 'reopen')
   if (!reuse)
     await page.evaluate((o) => window.bench.start(o), { name, sceneType: cfg.sceneType ?? 'object', crs: cfg.crs })
+  if (launchLimits) {
+    const { stepBytes } = await page.evaluate((l) => window.bench.setLaunchLimits(l), launchLimits)
+    console.log(checkLaunchStep(launchLimits, stepBytes))
+  }
   if (cfg.reference)
     console.log(
       '== reference:',

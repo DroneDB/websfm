@@ -21,6 +21,8 @@ import {
   MAX_BUDGET_BYTES,
 } from './memBudget.js'
 import { formatBytes } from '../formatBytes.js'
+import { planeBeside } from './keptPlanes.js'
+import { maxOf } from '../stats.js'
 import { filterSettings } from './geomFilter.js'
 import { planarSupport, drawPlanarPrior, packPlanarPrior, packedPlanarPrior } from './planarPrior.js'
 import { MAX_BUFFER_BYTES } from '../bufferLimit.js'
@@ -223,7 +225,7 @@ export function searchedDepths({ images, sparse, index, settings }) {
 function downsampleGray2x(gray, w, h) {
   const nw = Math.max(1, w >> 1),
     nh = Math.max(1, h >> 1)
-  const out = new Uint8Array(nw * nh)
+  const out = planeBeside(gray, nw * nh)
   for (let v = 0; v < nh; v++) {
     const v0 = 2 * v,
       v1 = Math.min(v0 + 1, h - 1)
@@ -239,7 +241,7 @@ function downsampleGray2x(gray, w, h) {
 // A photo's coarser grey plane, kept with its plane: built once, and the same array for
 // every map that reads the photo, so that the GPU can keep it too (depthMapGpu.js).
 const halfGrays = new WeakMap()
-function halfGray(gray, w, h) {
+export function halfGray(gray, w, h) {
   let half = halfGrays.get(gray)
   if (!half) halfGrays.set(gray, (half = downsampleGray2x(gray, w, h)))
   return half
@@ -249,7 +251,7 @@ function halfGray(gray, w, h) {
 // photos, and a mask object that stays the same lets the GPU keep what it derives from it
 // (depthMapGpu.js maskTexels).
 const halfMasks = new WeakMap()
-function halfMask(mask, w, h) {
+export function halfMask(mask, w, h) {
   let half = halfMasks.get(mask)
   if (!half) halfMasks.set(mask, (half = downsampleMaskMax2x(mask, w, h)))
   return half
@@ -261,7 +263,7 @@ function halfMask(mask, w, h) {
 function downsampleMaskMax2x(mask, w, h) {
   const nw = Math.max(1, w >> 1),
     nh = Math.max(1, h >> 1)
-  const out = new Uint8Array(nw * nh)
+  const out = planeBeside(mask, nw * nh)
   for (let v = 0; v < nh; v++) {
     const v0 = 2 * v,
       v1 = Math.min(v0 + 1, h - 1)
@@ -1109,7 +1111,7 @@ function projectDepthRun({
     masked: sizes.map((s) => !!s.masked),
     rasterUses: uses,
     reach,
-    retainedMaps: streamMaps ? streamedRetainedMaps(depthMapsUnsavedFor(15 * Math.max(0, ...pixels))) : sizes.length,
+    retainedMaps: streamMaps ? streamedRetainedMaps(depthMapsUnsavedFor(15 * maxOf(pixels, 0))) : sizes.length,
     filterMaps: geomConsistency && !streamMaps ? sizes.length : 0,
     planarPrior: full,
     geomPass: full,
@@ -1118,7 +1120,7 @@ function projectDepthRun({
     tileOverlap,
     wasmPlanes,
   })
-  if ((proj.tiles > 0 ? 4 : 12) * Math.max(0, ...pixels) > MAX_BUFFER_BYTES) proj.total = proj.pool = Infinity
+  if ((proj.tiles > 0 ? 4 : 12) * maxOf(pixels, 0) > MAX_BUFFER_BYTES) proj.total = proj.pool = Infinity
   return proj
 }
 
@@ -1233,7 +1235,8 @@ export function autoBestK(nSources) {
 // 800 px when absent. The cross-view filter's four come from filterSettings.
 export function depthMapSettings(settings = {}) {
   return {
-    quality: Object.hasOwn(QUALITY_FRACTION, settings.quality) ? settings.quality : DEPTHMAP_DEFAULTS.quality,
+    // 'auto' is resolved by the run before the worker hears of it (depthDetail.js).
+    quality: Object.hasOwn(QUALITY_FRACTION, settings.quality) ? settings.quality : 'medium',
     maxDim: numOpt(settings.maxDim, 800, { int: true, min: 1 }),
     maxSources: numOpt(settings.maxSources, DEPTHMAP_DEFAULTS.maxSources, { int: true, min: 1 }),
     minAngleDeg: numOpt(settings.minAngleDeg, DENSE_TUNING.minAngleDeg, DENSE_KNOB_RANGES.minAngleDeg),

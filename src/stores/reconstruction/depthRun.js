@@ -15,6 +15,7 @@ import { expectsFilmFrame, makeFrameModelResolver } from '../../core/sfm/display
 import { rollingShutterWarps } from '../../core/sfm/rollingShutter.js'
 import {
   qualityToMaxDim,
+  viewsByPlace,
   nativeLongSide,
   holdToTextureLimit,
   planDepthRun,
@@ -732,7 +733,7 @@ export function createDepthRun({
         }
         // Maps above Medium choose the views that check them for each place
         // (DENSE_TUNING.filterMapViews).
-        resolved.viewsByPlace = Math.min(resolved.maxDim, nativeLong) > qualityToMaxDim('medium', nativeLong)
+        resolved.viewsByPlace = viewsByPlace(resolved.maxDim, nativeLong)
         return { resolved, vramTilePx, gpu, report: () => notes.forEach((note) => note()) }
       }
       // Each map's size of work: its working pixels and sources (core/dense/depthDecision.js).
@@ -1805,12 +1806,10 @@ export function createDepthRun({
     const budget = bigArrayCaps().wasm && settings.ramBudgetBytes > 0 ? settings.ramBudgetBytes : poolBudget
     const views = filterViewsAtMost(n, settings)
     const sizes = { n, views, budget, poolSize: POOL_SIZE, mapsPerWorker: DENSE_TUNING.filterMapsPerWorker }
-    // Where the filter takes the views one at a time, no measured plane is kept here either.
-    const { byView } = filterSplit({ ...sizes, planeBytes: 4 * pixels })
     let split = null
     // The plan with `fillBytes` of found fills, reserved; false: it does not fit.
     const planned = (fillBytes) => {
-      split = fillPlan({ ...sizes, pixels, byView, fillBytes })
+      split = fillPlan({ ...sizes, pixels, fillBytes })
       if (!wanted) split ??= { workers: 1, cacheBytes: 0, bytes: 0 }
       return !!split && (!wanted || reserveFor({ step: 'depth', bytes: split.bytes }))
     }
@@ -1885,8 +1884,7 @@ export function createDepthRun({
       if (held > 0)
         log(
           `Fill clipped surfaces: judging held at most ${formatBytes(held)} of measured depth a worker ` +
-            `(≤${formatBytes(split.cacheBytes)} cache, ${pluralize(split.workers, 'worker')}` +
-            `${byView ? ', one view at a time' : ''})`,
+            `(≤${formatBytes(split.cacheBytes)} cache, ${pluralize(split.workers, 'worker')})`,
           'info',
           'Dense',
         )
@@ -1996,17 +1994,14 @@ export function createDepthRun({
     // views, which keeps each worker's cache warm) give the single run's verdicts.
     const n = entries.length
     const own = judge ? entries.map((_, i) => i).filter((i) => judge.has(entries[i].uuid)) : null
-    // Memory, not only the map count, bounds the split: each reference is judged with
-    // all its candidate views resident at once (core/dense/geomFilter.js), up to
-    // filterViewsAtMost depth planes. 3 workers at High on 58 film maps (27 MP, 108 MB a plane)
-    // filled the tab's buffer pool in 35 s. Where one worker cannot hold that, it takes the
-    // views one at a time (core/dense/depthSplit.js filterSplit). The judging reads go into
-    // wasm memory (depthFileReader.js `local`), so the whole limit holds them where it exists.
+    // Memory, not only the map count, bounds the split (core/dense/depthSplit.js filterSplit).
+    // The judging reads go into wasm memory (depthFileReader.js `local`), so the whole limit
+    // holds them where it exists.
     const planeBytes = run.metas.reduce((m, x) => Math.max(m, 4 * x.width * x.height), 0)
     const poolBudget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     const budget = bigArrayCaps().wasm && settings.ramBudgetBytes > 0 ? settings.ramBudgetBytes : poolBudget
     const views = filterViewsAtMost(n, settings)
-    const { workers, byView, perWorker } = filterSplit({
+    const { workers, perWorker, cacheBytes } = filterSplit({
       n: own ? own.length : n,
       views,
       planeBytes,
@@ -2015,10 +2010,8 @@ export function createDepthRun({
       mapsPerWorker: DENSE_TUNING.filterMapsPerWorker,
     })
     log(
-      `Depth filter: ${pluralize(workers, 'worker')} (up to ${formatBytes(perWorker)} each, budget ${formatBytes(budget)})` +
-        (byView
-          ? `; ${pluralize(views, 'candidate view')} of ${formatBytes(planeBytes)} a map do not fit one worker at once, so each reference takes them one at a time`
-          : ''),
+      `Depth filter: ${pluralize(workers, 'worker')} (up to ${formatBytes(perWorker)} each, budget ${formatBytes(budget)}), ` +
+        `up to ${pluralize(views, 'candidate view')} of ${formatBytes(planeBytes)} a map, one at a time`,
       'info',
       'Dense',
     )
@@ -2027,7 +2020,7 @@ export function createDepthRun({
     // Judging a subset goes through the split path (judge, then apply), on one worker too.
     if (workers === 1 && !own) {
       ;({ stats, ms } = await workerFilterDepthMaps(
-        { maps: entries, settings, from, byView },
+        { maps: entries, settings, from, cacheBytes },
         {
           onLog: (m, l, c) => log(m, l, c ?? 'Dense'),
           onProgress: (d, t, lbl, f) => onProgress?.(d, t, lbl, f),
@@ -2044,7 +2037,7 @@ export function createDepthRun({
       const parts = await Promise.all(
         chunks.map((refs, w) =>
           workerFilterDepthMaps(
-            { maps: entries, settings, from, refs, workers, byView },
+            { maps: entries, settings, from, refs, cacheBytes },
             {
               worker: w,
               onLog: (m, l, c) => log(m, l, c ?? 'Dense'),
@@ -2091,7 +2084,7 @@ export function createDepthRun({
       ms = performance.now() - t0
       const cfg = filterConfig(filterSettings(settings))
       if (n >= 2 && cfg.minConsistent > 0)
-        logFilterCache(log, { nMaps: n, nCand, loads, hits, cacheBytes: parts[0].cacheBytes, cull: cfg.cull, workers })
+        logFilterCache(log, { nMaps: n, nCand, loads, hits, cacheBytes, cull: cfg.cull, workers })
       logFilterTotals(log, totals, n, cfg)
       const marginal = entries
         .map((e, i) => ({ e, s: stats[i] }))

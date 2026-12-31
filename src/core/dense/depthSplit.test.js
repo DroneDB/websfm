@@ -68,28 +68,22 @@ it('joins the parts of one pass, run one after another: counts summed, the most 
 
 describe('filterSplit', () => {
   const GB = 1e9
-  it('holds every candidate plane where one worker can, and splits by maps and memory', () => {
-    // 58 film maps of 108 MB planes, 12 views, a 16 GB budget: by maps (58 / 16), all resident.
-    expect(filterSplit({ n: 58, views: 12, planeBytes: 108e6, budget: 16 * GB, poolSize: 8 })).toMatchObject({
-      workers: 3,
-      byView: false,
-    })
-    // Four 29,900 px maps (1.77 GB planes), 3 views each, 32 GB: one worker, all resident.
-    const few = filterSplit({ n: 4, views: 3, planeBytes: 1.77 * GB, budget: 32 * GB, poolSize: 8 })
-    expect(few).toMatchObject({ workers: 1, byView: false })
-    expect(few.perWorker).toBeLessThanOrEqual(32 * GB)
+  it.each([
+    // 58 film maps of 27 MP: by maps (58 / 16), every candidate plane kept.
+    ['by the maps', { n: 58, planeBytes: 108e6, budget: 16 * GB }, { workers: 3, cacheBytes: 12 * 108e6 }],
+    // Maps of 45 MP photos at High and a budget of 4 GiB: fewer planes kept before fewer workers.
+    ['by the pool', { n: 224, views: 36, planeBytes: 45e6, budget: 4 * 2 ** 30 }, { workers: 8 }],
+    // Maps of 29,900 px: as many workers as hold a map and one plane kept.
+    ['by the memory', { n: 40, planeBytes: 1.77 * GB, budget: 32 * GB }, { workers: 2 }],
+  ])('takes workers %s, and keeps planes in what they leave', (_, over, want) => {
+    const args = { views: 12, poolSize: 8, ...over }
+    const got = filterSplit(args)
+    expect(got).toMatchObject(want)
+    expect(got.cacheBytes).toBeGreaterThanOrEqual(args.planeBytes)
+    expect(got.workers * got.perWorker).toBeLessThanOrEqual(args.budget)
   })
-  it('takes the views one at a time only where one worker cannot hold them all', () => {
-    const at = (budget) => filterSplit({ n: 40, views: 12, planeBytes: 1.77 * GB, budget, poolSize: 8 })
-    const resident = (12 + 3.25) * 1.77 * GB * 1.25
-    expect(at(resident).byView).toBe(false)
-    const tight = at(resident - 1)
-    expect(tight.byView).toBe(true)
-    expect(tight.perWorker).toBeLessThan(resident / 2)
-    // The memory freed buys workers, within the budget.
-    expect(tight.workers).toBe(2)
-    expect(tight.workers * tight.perWorker).toBeLessThanOrEqual(resident)
-    // Below one worker's share it still runs, on one.
-    expect(at(1 * GB)).toMatchObject({ workers: 1, byView: true })
+  it('runs on one worker with one plane kept where not even that fits', () => {
+    const got = filterSplit({ n: 40, views: 12, planeBytes: 1.77 * GB, budget: 1 * GB, poolSize: 8 })
+    expect(got).toMatchObject({ workers: 1, cacheBytes: 1.77 * GB })
   })
 })

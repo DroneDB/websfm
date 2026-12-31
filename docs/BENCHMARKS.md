@@ -388,6 +388,21 @@ overall (median 9.8 and 9.4 cm); without the bowl, Metashape's is the closest on
 and ODM's and WebSfM's are about level. WebSfM's Method Fast, measured on an earlier version (2026-10-28), came
 to 10 cm, and 5.1 cm / 78 % without the bowl.
 
+At High, each place of a depth map is checked against twelve photos that see it, not the whole
+map against the same twelve (2026-12-31, the same block and scan):
+
+| | one choice a map | by place |
+| --- | --- | --- |
+| cloud: points more than 2 m in the air, per million | 124.7 | 44.5 |
+| cloud: F1 at 5 cm on smooth ground (%) | 90.1 | 90.3 |
+| DEM: F1 at 5 cm on smooth ground (%) | 93.4 | 93.3 |
+| DEM: raised things lacking (%) | 2.25 | 2.52 |
+| cloud: raised things lacking (%) | 1.88 | 2.06 |
+| time of the check, 8 workers, two runs in turn (s) | 175, 153 | 198, 161 |
+
+What is lacking more is vegetation and overhead cables. The time by place is that of a check
+that asks one photo after another; for one choice a map the same check takes 137 and 139 s.
+
 ---
 
 ---

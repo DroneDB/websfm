@@ -2201,14 +2201,14 @@ plus an absolute `minNcc` floor.
   was judged by two or three views: two chance matches, over water or on a repeated pattern,
   then keep a point in the air that twenty other views see past. Above Medium each block of
   64 px therefore asks the first twelve views that reach it, out of the first
-  `DENSE_TUNING.filterMapViews` (36). As a rule
-  every candidate plane is resident while a reference is judged, so the cap bounds memory.
-  Where one worker cannot hold them (very large maps: `filterSplit`), a reference takes its
-  candidates one at a time (`judgeByView`): per pixel it counts the views that agree, that
-  agree at too little parallax, that see it and that see past it, at 4 B/px, and decides at
-  the end. The
-  verdict depends only on those counts, never on the views' order, so the masks are the
-  same; a worker then holds one candidate plane beside the reference.
+  `DENSE_TUNING.filterMapViews` (36). Depth maps kept from an earlier run (Keep valid depth
+  maps) are of the same rule: above Medium the number is part of what they are compared by
+  (`depthReuse.js`). A reference takes its candidates one after another (`judgeReference`):
+  per pixel it counts the views that agree, that agree at too little parallax, that see it and
+  that see past it, at 4 B/px, and decides at the end. The verdict depends only on those
+  counts, never on the views' order, so a worker holds one candidate plane beside the
+  reference, and keeps others only to read fewer again for the next one, in the memory that the
+  workers leave (`filterSplit`).
 - **Free space** (Merrell et al. 2007's visibility test): a source whose own depth at the
   projection lies beyond `P` by more than `DENSE_TUNING.freeSpaceRelTol` (2 %) of `P`'s
   depth there, and does not round-trip, has seen through `P`. A pixel that more sources

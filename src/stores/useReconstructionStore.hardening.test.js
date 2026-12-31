@@ -1630,6 +1630,23 @@ describe('saved depth maps whose files are gone', () => {
     expect(bar).toEqual([...bar].sort((a, b) => a - b))
   })
 
+  it.each([
+    ['high', true],
+    ['medium', false],
+  ])('at %s, checks each place of a map by photos that see it: %s', async (quality, viewsByPlace) => {
+    const images = useImagesStore()
+    images.images = images.images.map((im) => ({ ...im, meta: { width: 4000, height: 3000 } }))
+    const asked = []
+    spies.push(
+      vi.spyOn(workers, 'filterDepthMaps').mockImplementation(async (input) => {
+        asked.push(input.settings.viewsByPlace)
+        throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+      }),
+    )
+    await store.computeDepthMaps({ ...full, maxDim: 0, quality, geomConsistency: true })
+    expect(asked).toEqual([viewsByPlace])
+  })
+
   it('does not start when the user declines what it tells, and asks nothing where there is nothing', async () => {
     const confirmStart = vi.fn(async () => false)
     expect(await store.computeDepthMaps({ ...full, useGpu: false }, null, { confirmStart })).toEqual({ declined: true })

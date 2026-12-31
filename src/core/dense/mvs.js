@@ -46,6 +46,7 @@ export {
   depthStepDownText,
   autoBestK,
   depthMapSettings,
+  viewsByPlace,
   mapsAtMediumOrBelow,
   nativeLongSide,
 } from './depthMap.js'

@@ -55,6 +55,17 @@ describe('createDepthHelpers', () => {
     expect(said).toEqual(['2 of 2 helper workers did not load'])
   })
 
+  it('posts of a photo only its own planes, not the memory they are part of', async () => {
+    const posted = []
+    const { helpers } = await helpersOf([{ answer: (w, { id, job }) => (posted.push(job), done.answer(w, { id })) }])
+    const room = new Uint8Array(100).map((_, i) => i)
+    const [channel, refMask] = [room.subarray(8, 16), room.subarray(16, 24)]
+    await helpers.finish({ dm: {}, of: { rRef: { channel, width: 4, height: 2 }, refMask }, opts: {} })()
+    const { rRef, refMask: mask } = posted[0].of
+    expect([rRef.channel, mask]).toEqual([channel, refMask])
+    expect([rRef.channel.buffer.byteLength, mask.buffer.byteLength]).toEqual([8, 8])
+  })
+
   it('gives jobs to its helpers and ends them', async () => {
     const { helpers, made } = await helpersOf([done, done])
     expect(helpers.count).toBe(2)

@@ -10,10 +10,22 @@ import { prepareRaster } from './depthRasters.js'
 import { finishDepthMapJob } from './depthMapFinish.js'
 import { packedPlanarPrior } from '../../core/dense/planarPrior.js'
 import { asFloatNormals } from '../../core/dense/octNormals.js'
+import { postedAlone } from '../../core/bigArray.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { hasLocks, whenLockFree } from '../../utils/heldLock.js'
 
 const spawnHelper = (name) => new Worker(new URL('../depthHelper.worker.js', import.meta.url), { type: 'module', name })
+
+// A finishing job as it is posted: a kept photo's planes are parts of a large memory
+// (core/dense/keptPlanes.js).
+const finishPosted = ({ of, ...job }) => ({
+  ...job,
+  of: {
+    ...of,
+    refMask: postedAlone(of.refMask),
+    rRef: of.rRef.channel ? { ...of.rRef, channel: postedAlone(of.rRef.channel) } : of.rRef,
+  },
+})
 
 // One helper once its script has loaded, or null when it does not. A worker that ends tells
 // nobody by itself: each shares a lock under its name for as long as it lives
@@ -139,7 +151,7 @@ export async function createDepthHelpers({
     finish(job, pause) {
       const here = () => finishDepthMapJob(job, pause)
       if (!free()) return here
-      const done = run('finish', job, here)
+      const done = run('finish', finishPosted(job), here)
       done.catch(() => {}) // awaited in turn, after the maps before it
       return () => done
     },

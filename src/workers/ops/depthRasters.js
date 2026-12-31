@@ -23,6 +23,7 @@ import { depthColor } from '../../core/products/colormap.js'
 import { percentileRange } from '../../core/io/rasterStyle.js'
 import { clamp } from '../../core/stats.js'
 import { createMemLedger, keptPhotoBytes } from '../../core/dense/memBudget.js'
+import { createPlaneRoom } from '../../core/dense/keptPlanes.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 
 // ── Raster → pinhole frame ──────────────────────────────────────────────────
@@ -318,35 +319,53 @@ export const sourceView = (im, { r, gray, mask }) => ({
 // What a first pass keeps of its prepared photos for the geometric pass over the same
 // photos, so that it decodes none of them again: the grey plane and the mask (the
 // reference's colours are in its first-pass map), up to `limit` bytes, the photos that no
-// longer fit left to be decoded again.
+// longer fit left to be decoded again. They are moved into memory of their own
+// (core/dense/keptPlanes.js), with room for what the maps derive from them.
 export function createKeptRasters() {
   // Photos are known by their uuid: a source may be any object (a File, a pyramid), and a
   // copy of it in each call.
   const held = new Map() // uuid → { signature, prepared }
   let bytes = 0,
-    limit = 0
+    limit = 0,
+    room = null,
+    refused = null
   // What the preparation depends on: a photo is taken back only as it would be made.
   const signature = ({ maxDim, meta, mask }) => JSON.stringify([maxDim, meta, mask?.size ?? null])
   const clear = () => {
     held.clear()
     bytes = 0
+    room = null
   }
   return {
-    // Empty the store and keep up to `max` bytes from here on.
-    start(max) {
+    // Empty the store and keep up to `max` bytes from here on. `onRefused()` is told when
+    // the browser gives less: no further photo is kept.
+    start(max, onRefused = null) {
       clear()
       limit = max
+      room = createPlaneRoom(max)
+      refused = onRefused
     },
     clear,
     // What the kept photos take.
     get bytes() {
       return bytes
     },
-    keep(job, { r, mask, gray }) {
-      const size = keptPhotoBytes(gray.length, !!mask)
-      if (held.has(job.uuid) || bytes + size > limit) return
+    // → the photo as the pass reads it: what is kept of it in its new place, or as it came.
+    keep(job, made) {
+      const size = keptPhotoBytes(made.gray.length, !!made.mask)
+      if (held.has(job.uuid) || bytes + size > limit) return made
+      const planes = room.keep([made.gray, made.mask], size)
+      if (!planes) {
+        limit = bytes
+        refused?.()
+        return made
+      }
       bytes += size
+      const [gray, mask] = planes
+      // A grey photo's channel is its grey plane.
+      const r = made.r.channel ? { ...made.r, channel: gray } : made.r
       held.set(job.uuid, { signature: signature(job), prepared: { r: { ...r, data: null }, mask, gray, ms: null } })
+      return { ...made, r, mask, gray }
     },
     // → prepareRaster's result without colours and with `ms` null, or null.
     get(job) {

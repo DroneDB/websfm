@@ -184,6 +184,11 @@ export const isSharedArray = (arr) => !!arr && isShared(arr.buffer)
  *  ending the worker cannot detach the caller's own array. */
 export const postableCopy = (arr, n = arr.length) => (isSharedArray(arr) ? arr.subarray(0, n) : arr.slice(0, n))
 
+/** `arr` for a postMessage that copies it: itself, or a copy of it where its buffer holds
+ *  more than it (posting a view copies all of its buffer). */
+export const postedAlone = (arr) =>
+  !arr || isSharedArray(arr) || arr.byteLength === arr.buffer.byteLength ? arr : arr.slice()
+
 /** A postMessage transfer list from buffers, typed arrays, other transferables (ports,
  *  bitmaps) or nulls: views by their buffer, each item once. Shared buffers are left out
  *  (they cannot be transferred, and are shared anyway), and so are local arrays' wasm

@@ -5,7 +5,9 @@
 // without limits passes every check. Pure.
 //
 // A detail's scale is the share of its pixels that a map of the largest photo has; its long
-// side holds the maps of all photos, so a smaller photo keeps a larger share.
+// side holds the maps of all photos, so a smaller photo keeps a larger share. The largest
+// photo is that of the whole project, also when only a part of its photos gets maps: Depth
+// Maps takes its working size from there.
 
 import { MESH_DEFAULTS, MESH_PRESETS } from '../defaults.user.js'
 
@@ -20,17 +22,18 @@ const SNAP = 0.1
 
 const area = (p) => (p?.width > 0 && p?.height > 0 ? p.width * p.height : 0)
 const longSide = (p) => (area(p) ? Math.max(p.width, p.height) : 0)
-const longestSide = (items) => items.reduce((m, p) => Math.max(m, longSide(p)), 0)
+/** The long side of the largest photo (or map), 0 with no size known. */
+export const longestSide = (items) => items.reduce((m, p) => Math.max(m, longSide(p)), 0)
 
 export const isAlignmentStep = (step) => ALIGNMENT_STEPS.has(step)
 
 /**
  * The pixels of the depth maps of all these photos at a detail's `scale`. A photo of unknown
- * size counts as the largest known one; null when no size is known.
+ * size counts as the largest known one; null when no size is known. `longest`: the long side
+ * of the project's largest photo, where these are a part of its photos.
  */
-export function mapPixels(photos, scale) {
-  const longest = longestSide(photos)
-  if (!longest) return null
+export function mapPixels(photos, scale, longest = longestSide(photos)) {
+  if (!longestSide(photos)) return null
   const side = Math.sqrt(scale) * longest
   const largest = photos.reduce((a, b) => (area(b) > area(a) ? b : a))
   return photos.reduce((sum, p) => {
@@ -68,9 +71,9 @@ export function askedDepthScale({ quality = 'medium', maxDim = null } = {}, phot
 const isTooFine = (scale, { maxDetail }) => !!maxDetail && scale > DETAIL_SCALE[maxDetail] * (1 + SNAP)
 
 /** The highest detail below `scale` whose depth maps stay within the limits, or null. */
-export function fittingDetail(photos, limits, scale) {
+export function fittingDetail(photos, limits, scale, longest = longestSide(photos)) {
   // Photos of no known size fit no detail that can be named.
-  const within = (s) => (mapPixels(photos, s) ?? Infinity) / 1e9 <= limits.maxGigapixels
+  const within = (s) => (mapPixels(photos, s, longest) ?? Infinity) / 1e9 <= limits.maxGigapixels
   const fits = (s) => s < scale && !isTooFine(s, limits) && within(s)
   return DETAILS.findLast((d) => fits(DETAIL_SCALE[d])) ?? null
 }
@@ -81,6 +84,7 @@ export function fittingDetail(photos, limits, scale) {
  * @param {object | null} p.limits { maxGigapixels, maxDetail?, … }
  * @param {{ width?: number, height?: number }[]} p.photos those the limits count: for the
  *   alignment the ones it takes, later the ones it placed
+ * @param {number} [p.longest] the long side of the largest photo of the whole project
  * @param {number | null} [p.scale] the depth maps' scale: the asked one for 'depth', that of
  *   the maps there are for the later steps; null when there is none to speak of
  * @returns null when the step fits, else
@@ -90,15 +94,15 @@ export function fittingDetail(photos, limits, scale) {
  *   { reason: 'detail', detail, maxDetail, suggestedDetail }: finer than was ever tried on
  *   such a computer, so refused also when the gigapixels fit
  */
-export function capacityCheck({ step, limits, photos, scale = null }) {
+export function capacityCheck({ step, limits, photos, longest = longestSide(photos), scale = null }) {
   if (!limits) return null
   const aligning = isAlignmentStep(step)
   const at = aligning ? DETAIL_SCALE.low : scale
-  const pixels = at == null ? null : mapPixels(photos, at)
+  const pixels = at == null ? null : mapPixels(photos, at, longest)
   if (pixels == null) return null
   const w = pixels / 1e9
   const detail = nearestDetail(at)
-  const suggestedDetail = aligning ? null : fittingDetail(photos, limits, at)
+  const suggestedDetail = aligning ? null : fittingDetail(photos, limits, at, longest)
   if (w > limits.maxGigapixels) {
     const reason = aligning ? 'size' : 'gigapixels'
     return { reason, gigapixels: w, maxGigapixels: limits.maxGigapixels, detail, suggestedDetail }

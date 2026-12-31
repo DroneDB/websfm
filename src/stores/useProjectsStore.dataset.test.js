@@ -179,6 +179,7 @@ describe('a project saved to a dataset', () => {
     expect(plan.summary).toEqual({
       photos: 3,
       megapixels: 36,
+      workingMegapixels: 2.25,
       detail: 'medium',
       photoBytes: 'first photo'.length + 'second photo!'.length + 'not in the dataset'.length,
     })
@@ -197,6 +198,18 @@ describe('a project saved to a dataset', () => {
     const maps = [{ uuid, width: 2000, height: 1500 }]
     await writeProjectSource(source.id, 'depthmaps/index.json', JSON.stringify({ version: 1, maps }))
     expect(await detail()).toBe('high')
+  })
+
+  it('states the depth maps of the photos of the main sparse model', async () => {
+    const source = await seed()
+    const [a, b] = source.images.images
+    const clouds = [
+      { id: 'c1', kind: 'sparse', cameras: [{ uuid: a.uuid }] },
+      { id: 'c2', kind: 'sparse', cameras: [{ uuid: a.uuid }, { uuid: b.uuid }] },
+    ]
+    const model = JSON.stringify({ mainSparseId: 'c2', clouds })
+    await writeProjectSource(source.id, 'reconstruction/reconstruction.json', model)
+    expect((await source.projects.planDatasetSave(source.id)).summary.workingMegapixels).toBe(1.5)
   })
 
   it('keeps a photo whose dataset entry changed inside the file', async () => {

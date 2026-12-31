@@ -1,6 +1,7 @@
 // The package of the Hub build (src/core/buildFlags.js), which DroneDB Registry pins:
 // `npm run pack:hub` builds for /websfm/, checks the result and writes
-// release-hub/websfm-hub-<version>-dronedb.<n>.tgz (package/: dist/, LICENSE, licenses/).
+// release-hub/websfm-hub-<version>-dronedb.<n>.tgz (package/: dist/,
+// launch-contract.mjs, LICENSE, licenses/).
 // The same commit gives the same bytes: npm pack orders the files and fixes their dates,
 // and the modes are set here.
 import { execFileSync } from 'node:child_process'
@@ -8,6 +9,7 @@ import { createHash } from 'node:crypto'
 import { chmod, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildLaunchContract } from './hub/launch-contract.mjs'
 import { hubReleaseVersion } from '../src/core/buildFlags.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -34,6 +36,7 @@ run(process.execPath, [join(root, 'scripts/check-release.mjs')])
 await rm(out, { recursive: true, force: true })
 await mkdir(stage, { recursive: true })
 for (const name of ['dist', 'LICENSE', 'licenses']) await cp(join(root, name), join(stage, name), { recursive: true })
+await buildLaunchContract(stage)
 const manifest = {
   name: 'websfm-hub',
   version: hubReleaseVersion(pkg.version),

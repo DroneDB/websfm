@@ -9,10 +9,15 @@ export default {
     maps: 'The depth maps are at {detail} detail, which does not fit this computer: {w, number, ::.000} gigapixels, the limit is {max, number, ::.000}.',
     detail: '{detail} detail is more than this computer takes. The highest is {max}.',
     memory: 'The dense cloud does not fit in the memory budget.',
+    features:
+      'These photos will have about {n, number, ::.0} million keypoints, and Sparse Model takes about {max, number, ::.0} million on this computer. This is an estimate.',
+    fewerFeatures: '{reason} With Max keypoints at {k, number} they fit.',
+    fewerPhotos: '{reason} Use fewer photos or a bigger computer.',
     offer: '{reason} {detail} detail fits.',
     noDetail: '{reason} No lower detail fits: use fewer photos or a bigger computer.',
   },
   useDetail: 'Use {detail} detail',
+  useKeypoints: 'Use {k, number} keypoints',
   remakeDepth: 'Make depth maps at {detail}',
   gcp: {
     title: 'GCP accuracy',

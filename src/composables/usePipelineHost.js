@@ -19,6 +19,8 @@ import { guardPixelRuns } from './dronedb/pixelRuns.js'
 import { useGcpsStore } from '../stores/useGcpsStore.js'
 import { useModalsStore } from '../stores/useModalsStore.js'
 import { useProjectsStore } from '../stores/useProjectsStore.js'
+import { stepSettings } from '../stores/memory.js'
+import { featureCheck } from '../core/sfm/featureForecast.js'
 import { projectLimits } from './useComputeSettings.js'
 import { confirmDialog } from './useConfirmations.js'
 import { showToast } from './useToasts.js'
@@ -38,6 +40,7 @@ import {
   depthMapScale,
   fittingDetail,
   isAlignmentStep,
+  longestSide,
 } from '../core/dronedb/capacityGate.js'
 
 // The steps as the log names them, with the console source of each.
@@ -56,6 +59,12 @@ const STEPS = {
 const detailName = (detail) => msg(`depthMaps.quality.${detail}.label`)
 
 function reasonOf(step, v) {
+  if (v.reason === 'features') {
+    const reason = msg('capacity.reason.features', { n: v.keypoints / 1e6, max: v.maxKeypoints / 1e6 })
+    return v.suggestedCap
+      ? msg('capacity.reason.fewerFeatures', { reason, k: v.suggestedCap })
+      : msg('capacity.reason.fewerPhotos', { reason })
+  }
   const why =
     v.reason === 'memory'
       ? msg('capacity.reason.memory')
@@ -124,9 +133,21 @@ function createRunGuards({ interactive }) {
       uuid: im.uuid,
       width: im.meta?.width,
       height: im.meta?.height,
+      keypoints: im.kpStatus === 'done' ? im.kpCount : null,
       enabled: isImageEnabled(im),
     }))
   const enabledPhotos = () => allPhotos().filter((p) => p.enabled)
+  // Sparse Model takes the features of every enabled photo: too many of them are told before
+  // they are detected, as its own plan can speak only after the matching.
+  function checkFeatures(settings) {
+    const photos = enabledPhotos().map((p) => (settings.overwrite ? { ...p, keypoints: null } : p))
+    const detect = { ...settings, sceneType: settings.sceneType ?? projects.currentSceneType ?? null }
+    return featureCheck(photos, detect, {
+      roomBytes: stepSettings().ramBudgetBytes,
+      heapLimitBytes: globalThis.performance?.memory?.jsHeapSizeLimit ?? null,
+    })
+  }
+
   // After the alignment only the photos it placed get depth maps.
   function placedPhotos() {
     const photos = enabledPhotos()
@@ -140,28 +161,28 @@ function createRunGuards({ interactive }) {
     const maps = recon.depthMapsMeta.length ? recon.depthMapsMeta : [...recon.depthMaps.values()]
     return depthMapScale(maps, allPhotos()) ?? DETAIL_SCALE[recon.depthSummary?.settings?.quality] ?? null
   }
-  const depthScale = (settings) => askedDepthScale(settings, enabledPhotos())
+  const depthScale = (settings) => askedDepthScale(settings, allPhotos())
 
   function stop(step, verdict, rerun) {
     const reason = reasonOf(step, verdict)
     const [name, source] = STEPS[step]
     useLog().log(`${name} not started: ${render(reason)}`, 'warn', source)
-    if (interactive()) offer(step, verdict.suggestedDetail, reason, rerun)
+    if (interactive()) offer(step, verdict, reason, rerun)
     return render(reason)
   }
 
-  function offer(step, detail, reason, rerun) {
-    if (!detail) return showToast(msg('capacity.title'), { detail: reason, kind: 'error', ms: 8000 })
+  function offer(step, { suggestedDetail: detail, suggestedCap: cap }, reason, rerun) {
+    if (!detail && !cap) return showToast(msg('capacity.title'), { detail: reason, kind: 'error', ms: 8000 })
     const projectId = projects.currentProjectId
     const label = step === 'depth' ? 'capacity.useDetail' : 'capacity.remakeDepth'
     confirmDialog({
       title: t('capacity.title'),
       message: tx(reason),
-      confirmLabel: t(label, { detail: tx(detailName(detail)) }),
+      confirmLabel: cap ? t('capacity.useKeypoints', { k: cap }) : t(label, { detail: tx(detailName(detail)) }),
       danger: false,
     }).then((ok) => {
       if (!ok || projects.currentProjectId !== projectId) return
-      if (step === 'depth') return rerun(detail)
+      if (cap || step === 'depth') return rerun(cap ?? detail)
       // The later steps take the detail of the depth maps: those are made again first.
       modals.depthMapsPrefill = { quality: detail, maxDim: null }
       modals.depthMapsOpen = true
@@ -177,7 +198,8 @@ function createRunGuards({ interactive }) {
       if (!limits) return null
       const scale = step === 'depth' ? depthScale(settings) : mapScale()
       const photos = isAlignmentStep(step) ? enabledPhotos() : placedPhotos()
-      return capacityCheck({ step, limits, photos, scale })
+      const verdict = capacityCheck({ step, limits, photos, longest: longestSide(allPhotos()), scale })
+      return verdict ?? (step === 'detect' ? checkFeatures(settings) : null)
     },
     stop,
     // A step that its own memory plan refused. → the reason, or null without limits.
@@ -185,7 +207,7 @@ function createRunGuards({ interactive }) {
       const limits = projectLimits()
       if (!limits) return null
       const scale = mapScale()
-      const suggestedDetail = scale ? fittingDetail(placedPhotos(), limits, scale) : null
+      const suggestedDetail = scale ? fittingDetail(placedPhotos(), limits, scale, longestSide(allPhotos())) : null
       return stop(step, { reason: 'memory', suggestedDetail })
     },
     confirmAdjust: () => confirmGcpAccuracy({ interactive: interactive() }),

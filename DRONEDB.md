@@ -54,8 +54,9 @@ npx playwright test tests/browser/dronedb- --project=chromium
 
 `npm run pack:hub` builds for `/websfm/`, checks `dist/`
 ([check-release.mjs](scripts/check-release.mjs)) and writes
-`release-hub/websfm-hub-<version>-dronedb.<n>.tgz`. It holds `dist/`, `LICENSE` and
-`licenses/`. It prints the size and the sha512 of the file. No Rust toolchain is needed:
+`release-hub/websfm-hub-<version>-dronedb.<n>.tgz`. It holds `dist/`, `LICENSE`, `licenses/`
+and `launch-contract.mjs`: how this version reads a launch record, and how many keypoints a
+project takes. The tests of the Hub read their launch records with it. It prints the size and the sha512 of the file. No Rust toolchain is needed:
 the WebAssembly files are committed.
 
 After a change in `crates/`, build that module again with the versions upstream uses: Rust 1.99.0
@@ -72,7 +73,9 @@ this fork: it raises the upstream version and tags it. Changes of the fork stay 
 2. Run `npm run pack:hub` on the commit to release. Keep the file.
 3. In the Hub, pin the address of the release asset in `package.json`, and the sha512 of
    that file in the lockfile. Until the release is published, `npm ci` there works only
-   after `npm cache add <file>`.
+   after `npm cache add <file>`. The Hub's `launchContract.spec.js` fails for a version that
+   refuses its launch records. To run it before the pin changes, unpack the file and set
+   `WEBSFM_PACKAGE` to its `package/` folder.
 4. Publish a GitHub release in `DroneDB/websfm` with the tag `v<version>-dronedb.<n>` and
    the same file as its asset.
 5. Release Registry with the Hub.

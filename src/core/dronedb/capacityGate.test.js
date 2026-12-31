@@ -54,6 +54,8 @@ describe('whether a step fits the computer', () => {
     const big = { uuid: 'big', width: 8000, height: 6000 }
     const small = { uuid: 'small', width: 4000, height: 3000 }
     expect(mapPixels([big, small], DETAIL_SCALE.medium)).toBe(2 * 3e6)
+    // Also where the large photo itself gets none.
+    expect(mapPixels([small], DETAIL_SCALE.medium, 8000)).toBe(3e6)
     const map = { width: 2000, height: 1500 }
     const maps = [{ uuid: 'small', ...map }]
     expect(depthMapScale(maps, [big, small])).toBe(DETAIL_SCALE.medium)

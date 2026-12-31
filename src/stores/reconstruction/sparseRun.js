@@ -18,7 +18,7 @@ import { SFM_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import {
   projectSparsePeakBreakdownBytes,
-  sparseMemoryDecision,
+  sparseIsolateDecisions,
   planSparseRun,
   sparseShortfall,
   WASM_SOLVER_LIMIT_BYTES,
@@ -529,28 +529,12 @@ export function createSparseRun({
           census,
         })
       const heap = globalThis.performance?.memory
-      const decideMemory = (peak) => ({
-        renderer: sparseMemoryDecision({
-          estimateBytes: peak.rendererHeapBytes,
-          bufferBytes: peak.rendererBufferBytes,
+      const decideMemory = (peak) =>
+        sparseIsolateDecisions(peak, {
+          roomBytes: step.ramBytes,
           usedHeapBytes: Number(globalThis.performance?.memory?.usedJSHeapSize),
           heapLimitBytes: Number(globalThis.performance?.memory?.jsHeapSizeLimit),
-          fallbackBudgetBytes: step.ramBytes,
-        }),
-        // A Web Worker is a separate V8 isolate with its own heap ceiling. Comparing
-        // renderer-used + worker-projected bytes to one isolate's limit rejected safe
-        // runs (the 127-image DJI set: 1.40 + 2.35 > 3.52 GB) even though neither heap
-        // approached its own ceiling.
-        worker: sparseMemoryDecision({
-          estimateBytes: peak.workerHeapBytes,
-          // The renderer's input buffers are transferred into the worker, so they are
-          // part of this, not held twice.
-          bufferBytes: peak.workerBufferBytes,
-          usedHeapBytes: 0,
-          heapLimitBytes: Number(globalThis.performance?.memory?.jsHeapSizeLimit),
-          fallbackBudgetBytes: step.ramBytes,
-        }),
-      })
+        })
       const ceiling = (d) => (d.limitBytes ? ` ≤ ${formatBytes(d.limitBytes)} ceiling` : '')
       const refuse = (peak, decisions) => {
         reconStatus.value = 'error'

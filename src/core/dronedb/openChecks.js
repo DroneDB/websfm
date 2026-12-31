@@ -6,11 +6,12 @@ import { DEPTH_QUALITY_ORDER, qualityToMaxDim } from '../dense/depthMap.js'
 // A side long enough that rounding the working size does not show.
 const PROBE_SIDE = 8000
 
-/** Pixels of the depth maps per pixel of the photos, at a detail (depth-map quality). */
+/** Pixels of the depth maps per pixel of the photos, at a detail (depth-map quality): for a
+ *  file that does not state its working megapixels. */
 const workingShare = (detail) => (qualityToMaxDim(detail ?? 'medium', PROBE_SIDE) / PROBE_SIDE) ** 2
 
 /**
- * @param {{ photos: number, megapixels: number, detail: string|null }} summary
+ * @param {{ photos: number, megapixels: number, workingMegapixels?: number, detail: string|null }} summary
  *   of data/dronedb.json
  * @param {{ maxGigapixels: number, maxDetail?: string }} limits of the launch record
  * @returns {{ limit: 'pixels'|'detail', value: number|string, max: number|string }[]}
@@ -19,7 +20,7 @@ const workingShare = (detail) => (qualityToMaxDim(detail ?? 'medium', PROBE_SIDE
  */
 export function exceededLimits(summary, limits) {
   const over = []
-  const value = summary.megapixels * workingShare(summary.detail)
+  const value = summary.workingMegapixels ?? summary.megapixels * workingShare(summary.detail)
   const max = limits.maxGigapixels * 1000
   if (value > max) over.push({ limit: 'pixels', value: Math.round(value), max: Math.round(max) })
   // A higher detail has a lower place in the order, which starts at the highest.

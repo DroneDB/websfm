@@ -10,6 +10,9 @@ describe('checks before a project is downloaded', () => {
     [{ photos: 70, megapixels: 1400, detail: 'medium' }, ['pixels']],
     // Many small photos are over no limit of their number.
     [{ photos: 500, megapixels: 1000, detail: 'medium' }, []],
+    // What the file states counts: maps of unequal photos, or of the aligned ones alone.
+    [{ photos: 69, megapixels: 1380, workingMegapixels: 88, detail: 'medium' }, ['pixels']],
+    [{ photos: 90, megapixels: 1800, workingMegapixels: 80, detail: 'medium' }, []],
     [{ photos: 10, megapixels: 200, detail: 'high' }, ['detail']],
     [{ photos: 10, megapixels: 200, detail: null }, []],
   ])('finds what %o is over', (summary, over) => {

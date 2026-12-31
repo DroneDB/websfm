@@ -40,6 +40,7 @@ function open(n, { limits = LIMITS, dispatch } = {}) {
   const runs = {
     depth: vi.spyOn(recon, 'computeDepthMaps').mockResolvedValue(),
     sparse: vi.spyOn(recon, 'reconstruct').mockResolvedValue(),
+    detect: vi.spyOn(useImagesStore(), 'detectAll').mockResolvedValue(),
     mesh: vi.spyOn(recon, 'generateMesh').mockResolvedValue(),
   }
   return { projects, runs, ...usePipelineHost({ dispatch }) }
@@ -77,6 +78,49 @@ describe('a step that does not fit', () => {
     useReconstructionStore().clouds = [{ id: 's', kind: 'sparse', cameras: placed, points: [] }]
     await pipeline.runComputeDepthMaps({ quality: 'medium' })
     expect(runs.depth).toHaveBeenCalledOnce()
+  })
+
+  // A small photo beside one of 20 MP gets a map of up to a quarter of the large one's side.
+  it.each([
+    [80, 'stopped'],
+    [69, 'started'],
+  ])('measures %i small photos at the size the whole project gives their maps: %s', async (n, outcome) => {
+    const { pipeline, runs } = open(n + 1)
+    const [, ...small] = useImagesStore().images
+    for (const im of small) im.meta = { width: 2736, height: 1824 }
+    const placed = new Map(small.map((im) => [im.uuid, {}]))
+    useReconstructionStore().clouds = [{ id: 's', kind: 'sparse', cameras: placed, points: [] }]
+    await pipeline.runComputeDepthMaps({ quality: 'medium' })
+    expect(runs.depth).toHaveBeenCalledTimes(outcome === 'started' ? 1 : 0)
+    // The same photos and size for a later step, from the maps there are.
+    useReconstructionStore().depthMapsMeta = small.map((im) => ({ uuid: im.uuid, width: 1368, height: 912 }))
+    const dem = await pipeline.runGenerateDem({})
+    expect(dem.reason?.includes('Medium detail') ?? false).toBe(outcome === 'stopped')
+  })
+
+  it('is stopped before the detection when Sparse Model could not take the features', async () => {
+    const { pipeline, workflow, runs } = open(700, { limits: { ...LIMITS, maxGigapixels: 1 } })
+    const settings = { maxKeypoints: 10_000, overwrite: true }
+    // Unattended, the reason names the number to set.
+    workflow.workflowRunner.running.value = true
+    const { reason } = await pipeline.runDetect(settings)
+    expect(reason).toContain('million keypoints')
+    expect(confirmDialog).not.toHaveBeenCalled()
+
+    workflow.workflowRunner.running.value = false
+    confirmDialog.mockResolvedValueOnce(true)
+    expect(await pipeline.runDetect(settings)).toMatchObject({ ok: false, reason })
+    await vi.waitFor(() => expect(runs.detect).toHaveBeenCalledOnce())
+    const cap = runs.detect.mock.calls[0][0].maxKeypoints
+    expect(cap).toBeLessThan(10_000)
+    expect(reason).toContain(cap.toLocaleString('en'))
+  })
+
+  it('counts the features that photos keep as they are', async () => {
+    const { pipeline, runs } = open(700, { limits: { ...LIMITS, maxGigapixels: 1 } })
+    useImagesStore().images[0].kpStatus = null
+    await pipeline.runDetect({ maxKeypoints: 10_000 })
+    expect(runs.detect).toHaveBeenCalledOnce()
   })
 
   it('is only told in its result when a workflow runs it', async () => {

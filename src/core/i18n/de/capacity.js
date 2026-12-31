@@ -8,10 +8,15 @@ export default {
     maps: 'Die Tiefenkarten haben Detail {detail}, das nicht auf diesen Rechner passt: {w, number, ::.000} Gigapixel, die Grenze ist {max, number, ::.000}.',
     detail: 'Detail {detail} ist zu viel für diesen Rechner. Das höchste ist {max}.',
     memory: 'Die dichte Punktwolke passt nicht in das Speicherbudget.',
+    features:
+      'Diese Fotos werden etwa {n, number, ::.0} Millionen Keypoints haben, und das Sparse-Modell verarbeitet auf diesem Rechner etwa {max, number, ::.0} Millionen. Das ist eine Schätzung.',
+    fewerFeatures: '{reason} Mit Max. Keypoints {k, number} passen sie.',
+    fewerPhotos: '{reason} Weniger Fotos oder einen größeren Rechner verwenden.',
     offer: '{reason} Detail {detail} passt.',
     noDetail: '{reason} Kein niedrigeres Detail passt: weniger Fotos oder einen größeren Rechner verwenden.',
   },
   useDetail: 'Detail {detail} verwenden',
+  useKeypoints: '{k, number} Keypoints verwenden',
   remakeDepth: 'Tiefenkarten mit Detail {detail} erstellen',
   gcp: {
     title: 'GCP-Genauigkeit',

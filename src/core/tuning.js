@@ -1846,12 +1846,31 @@ export const MESH_TUNING = {
   // fine solve; a surface solved coarse to the same triangle count is several times farther
   // from the true one.
   solveMaxTriangles: 4_000_000,
-  // Solved triangles a filled leaf makes, to hold that cap where a cloud fills far more
-  // leaves than its area says (a noisy object's).
+  // Solved triangles a node of the octree makes, to hold that cap once the octree of the
+  // cloud is counted: `trianglesPerNode` each, and `trianglesPerNoiseNode` more for those past
+  // `nodesPerSample` a filled leaf, which only a cloud thick with noise has.
   //
-  // products/mesh.js prepareMesh (leavesWithin): 2.0 to 2.4 on aerial blocks, 3.3 on an
-  // object in a noisy setting.
-  trianglesPerSample: 2.4,
+  // products/mesh.js solvedTriangles. Eighteen solves of five aerial blocks and an object in a
+  // noisy setting, before the floating pieces go: 0.43 to 0.50 a node at 4.4 to 5.3 nodes a
+  // filled leaf, 0.53 to 0.63 at 7 to 8. The count is within 11 % where it is near the cap.
+  // The filled leaves alone make 2.1 to 5.1 each and were no measure.
+  trianglesPerNode: 0.45,
+  trianglesPerNoiseNode: 0.34,
+  nodesPerSample: 5.2,
+  // The memory of what follows the solve is set aside for this many times the triangles
+  // counted so.
+  //
+  // products/mesh.js prepareMesh. A small noisy solve made 1.26 times as many.
+  solvedTrianglesMargin: 1.25,
+  // How fast the triangles grow fewer with a larger leaf, for the first step to leaves that
+  // hold the cap: with the square of the leaf where the cloud is a surface, more slowly where
+  // it is thick with noise. The next steps take what the last one showed.
+  //
+  // products/mesh.js octreeWithin.
+  leafPower: 1.8,
+  // Leaves that make this share fewer triangles than the cap allows are fine enough.
+  // Lower comes closer to the cap, with more passes over the cloud before the solve.
+  leafSlack: 0.04,
   // No solve takes a heap larger than this: it is tiled. A tab holds the cloud and the page
   // beside the heap, and one has crashed beside a solve of 15.5 GiB.
   largestSolveBytes: 12 * 2 ** 30,
@@ -1873,9 +1892,11 @@ export const MESH_TUNING = {
   //
   // products/mesh.js prepareMesh, crates/mesh lib.rs near_keep.
   trimKeepLeaves: 12,
-  // Triangles per covered leaf in predictMeshTriangles, fitted on six meshes (aerial
-  // blocks, subsets, a close-range object): the prediction is 0.9–1.4× the real count.
-  trianglesPerLeaf: 1.6,
+  // Triangles per covered leaf in predictMeshTriangles.
+  //
+  // The solves of seven clouds: 2.0 to 2.9 on five aerial blocks, 4 on a noisy one, 8 on an object
+  // in a noisy setting. It starts the search for Auto's leaf; the octree decides.
+  trianglesPerLeaf: 2.7,
   // A depth set by hand that predicts more triangles than this gets a warning: a mesh much
   // larger can outgrow the tab's memory after its solve.
   //
@@ -1917,6 +1938,14 @@ export const MESH_TUNING = {
   // bridged cap of a sphere while keeping an open rim (≈ ½ median); 0.3 also eats thinly
   // observed surface. A ratio, so it means the same at every scale.
   trimRatio: { off: 0, gentle: 0.1, strong: 0.3 },
+  // Floating pieces are judged by the share of points set in Build Mesh, but in a scene too
+  // large for the leaf size asked, of a surface of at most this many leaves: a tree or a shed
+  // that stands alone is under any share of the whole there. Lower keeps smaller pieces, and
+  // more noise with them.
+  //
+  // products/mesh.js prepareMesh. A crown of 5,750 leaves, 0.31 % of a synthetic zoo, went and
+  // took 7 cm of the mean distance from the truth to the mesh with it.
+  floaterLeaves: 250_000,
   // Hole refill: a region the trim removed that is closed all round and no larger than this
   // share of the surface around it is put back, as a hole the solve had bridged. Higher
   // closes larger holes; 0 leaves every trimmed hole open.

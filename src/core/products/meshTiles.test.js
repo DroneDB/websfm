@@ -156,7 +156,13 @@ describe('the plan of the tiles', () => {
   ])('%s', (_name, up, least, most) => {
     const sub = terrain(20000)
     const dense = { count: sub.pos.length / 3, pos: sub.pos, nrm: sub.nrm }
-    const settings = { planDepth: 7, up, trimKeepLeaves: 12, oneSolveBytes: 1, tileHeapBytes: 150e6 }
+    const settings = {
+      planOctree: { depth: 7, leafScale: 1 },
+      up,
+      trimKeepLeaves: 12,
+      oneSolveBytes: 1,
+      tileHeapBytes: 150e6,
+    }
     const { tiling } = prepareMesh(dense, { ...settings, tileMinCoreOverlaps: 1 })
     expect(tiling.overlap).toBeGreaterThanOrEqual(least)
     expect(tiling.overlap).toBeLessThanOrEqual(most)
@@ -403,7 +409,7 @@ describe('generateMesh in tiles', () => {
   // these holes: a tile sees the points that far past its core, so both tell the same.
   it.each([
     ['a depth set by hand', { depth: 7 }],
-    ['Auto with a vertical', { planDepth: 7, up: [0, 0, 1] }],
+    ['Auto with a vertical', { planOctree: { depth: 7, leafScale: 1 }, up: [0, 0, 1] }],
   ])(
     'matches the one-piece mesh where holes cross the seams, at %s',
     (_name, settings) => {

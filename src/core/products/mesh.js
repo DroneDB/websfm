@@ -529,28 +529,61 @@ export function predictMeshTriangles(depth, { count, spacing, extent }, perLeaf 
   return Math.round(perLeaf * Math.min(count, count * (spacing / leaf) ** 2))
 }
 
+// The triangles a solve makes of an octree that was counted (meshMemory.js octreeLoad), before
+// its floating pieces go. A surface has about the same nodes for each sample; a cloud thick
+// with noise has more, and those make more triangles each.
+export function solvedTriangles({ nodes, samples }, tuning = MESH_TUNING) {
+  const noise = Math.max(0, nodes - tuning.nodesPerSample * samples)
+  return Math.round(tuning.trianglesPerNode * nodes + tuning.trianglesPerNoiseNode * noise)
+}
+
+// Auto's octree is a `depth` and a `leafScale` (1 to 2): how many times larger than those of
+// its depth the leaves are, by a larger cube around the same cloud. So its leaves can have any
+// size, where a level less only doubles them. → `octree` with leaves `times` as large: twice the
+// leaves of a depth are those of the depth above, and none are larger than those of the
+// lowest depth of Auto.
+export function withLargerLeaves({ depth, leafScale = 1 }, times) {
+  const [lo] = MESH_TUNING.autoDepthRange
+  let scale = leafScale * times
+  for (; scale >= 2 && depth > lo; depth--) scale /= 2
+  for (; scale < 1; depth++) scale *= 2
+  return { depth, leafScale: depth > lo ? scale : 1 }
+}
+
 // Octree depth Auto (MESH_DEFAULTS.depth 0): the depth whose leaves are nearest
-// `leafSpacings` input spacings (in octaves), then lowered while the mesh it predicts
-// passes `maxTriangles`, within MESH_TUNING.autoDepthRange. So a small block keeps the
-// detail its cloud carries and a large one stops at a mesh the browser holds.
-// → { depth, leaf, triangles, limit: 'spacing' | 'triangles' | 'range' | 'unknown' }
+// `leafSpacings` input spacings (in octaves), within MESH_TUNING.autoDepthRange. Where the
+// mesh it predicts passes `maxTriangles`, the leaves are larger by as much as that takes
+// (withLargerLeaves). So a small block keeps the detail its cloud carries and a large one
+// stops at a mesh the browser holds.
+// → { depth, leafScale, leaf, triangles, limit: 'spacing' | 'triangles' | 'range' | 'unknown',
+// wanted: the depth without that limit }
 export function autoMeshDepth(
   { count, spacing, extent },
   { leafSpacings = MESH_DEFAULTS.leafSpacings, maxTriangles = MESH_DEFAULTS.maxTriangles } = {},
 ) {
   const [lo, hi] = MESH_TUNING.autoDepthRange
   if (!(count > 0) || !(spacing > 0) || !(extent > 0) || !(leafSpacings > 0)) {
-    return { depth: MESH_TUNING.autoDepthFallback, leaf: 0, triangles: 0, limit: 'unknown' }
+    return {
+      depth: MESH_TUNING.autoDepthFallback,
+      leafScale: 1,
+      leaf: 0,
+      triangles: 0,
+      limit: 'unknown',
+      wanted: MESH_TUNING.autoDepthFallback,
+    }
   }
-  const at = (d) => predictMeshTriangles(d, { count, spacing, extent })
+  const at = ({ depth, leafScale }) => predictMeshTriangles(depth, { count, spacing, extent: extent * leafScale })
   const want = Math.round(Math.log2(extent / (leafSpacings * spacing)))
-  let depth = Math.min(hi, Math.max(lo, want))
-  let limit = depth === want ? 'spacing' : 'range'
-  while (depth > lo && maxTriangles > 0 && at(depth) > maxTriangles) {
-    depth--
+  let octree = { depth: Math.min(hi, Math.max(lo, want)), leafScale: 1 }
+  const wanted = octree.depth
+  let limit = wanted === want ? 'spacing' : 'range'
+  if (octree.depth > lo && maxTriangles > 0 && at(octree) > maxTriangles) {
+    // The leaf that makes just as many: the prediction falls with its square.
+    const leaf = spacing * Math.sqrt((MESH_TUNING.trianglesPerLeaf * count) / maxTriangles)
+    octree = withLargerLeaves(octree, (leaf * 2 ** octree.depth) / extent)
     limit = 'triangles'
   }
-  return { depth, leaf: extent / 2 ** depth, triangles: at(depth), limit }
+  return { ...octree, wanted, leaf: (extent / 2 ** octree.depth) * octree.leafScale, triangles: at(octree), limit }
 }
 
 // Auto's solve for a mesh of at most `maxTriangles`: the depth of `leafSpacings`, held to
@@ -854,20 +887,20 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
       )
     }
   }
-  let kept = boxOf(srcPos, keep)
-  const extent = extentOf(kept)
+  const solid = { keep, box: boxOf(srcPos, keep), count: srcCount }
+  const extent = extentOf(solid.box)
 
-  // 3. Depth: Auto from the cloud (autoSolveDepth), or the one set; `planDepth` is the
-  // lower one a memory plan tries in its place, and `planLeafScale` how many times larger
-  // than those of its depth the leaves are (leavesWithin). Auto's surface is then simplified
-  // to the triangle limit, while a depth set by hand is the mesh asked for.
+  // 3. Depth: Auto from the cloud (autoSolveDepth), or the one set; `planOctree` is the
+  // coarser one a memory plan tries in its place ({ depth, leafScale }: withLargerLeaves).
+  // Auto's surface is then simplified to the triangle limit, while a depth set by hand is
+  // the mesh asked for.
   const fixed = cfg.depth > 0 ? cfg.depth >>> 0 : 0
   const auto = fixed ? null : autoSolveDepth({ count: srcCount, spacing, extent }, cfg)
   const simplifyTo = fixed ? 0 : cfg.maxTriangles
-  const requested = cfg.planDepth || fixed || auto.depth
-  const { depth, needed } = resolveMeshDepth(requested, extent, spacing, cfg)
-  // A planDepth was chosen after this line, and said why.
-  if (auto && !cfg.planDepth) {
+  const { depth: requested, leafScale = 1 } = cfg.planOctree ?? auto ?? { depth: fixed }
+  const { depth: supported, needed } = resolveMeshDepth(requested, extent * leafScale, spacing, cfg)
+  // A planOctree was chosen after this line, and said why.
+  if (auto && !cfg.planOctree) {
     const why =
       auto.limit === 'triangles'
         ? `the solve held to ≤ ${Math.max(MESH_TUNING.solveMaxTriangles, cfg.maxTriangles).toLocaleString('en')} triangles`
@@ -885,64 +918,61 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
       'Products',
     )
   }
-  if (depth < requested) {
+  if (supported < requested) {
     onLog(
-      `Mesh: octree depth ${requested} → ${depth} — leaves at depth ${requested} would be finer than the ` +
+      `Mesh: octree depth ${requested} → ${supported} — leaves at depth ${requested} would be finer than the ` +
         `input spacing (${fmt(extent)} extent / ${fmt(spacing)} spacing supports depth ${needed})`,
       'info',
       'Products',
     )
   }
-  const predicted = predictMeshTriangles(depth, { count: srcCount, spacing, extent })
+  const predicted = predictMeshTriangles(supported, { count: srcCount, spacing, extent })
   if (fixed && predicted > MESH_TUNING.warnTriangles) {
     onLog(
-      `Mesh: depth ${depth} makes ≈ ${predicted.toLocaleString('en')} triangles from this cloud — more than a ` +
+      `Mesh: depth ${supported} makes ≈ ${predicted.toLocaleString('en')} triangles from this cloud — more than a ` +
         `browser tab holds comfortably; the run may stop out of memory`,
       'warn',
       'Products',
     )
   }
-  const leafScale = cfg.planLeafScale ?? 1
-  const leaf = extent > 0 ? (extent / Math.pow(2, depth)) * leafScale : 0
 
-  // 4. Stray-point pre-filter.
-  if (cfg.isolatedCellLeaves > 0 && leaf > 0 && srcCount > 0) {
-    const lone = maskIsolated(srcPos, keep, leaf * cfg.isolatedCellLeaves, kept)
-    srcCount -= lone
-    if (lone) {
-      kept = boxOf(srcPos, keep)
-      onLog(
-        `Mesh: removed ${lone.toLocaleString('en')} isolated points before the solve ` +
-          `(cells of ${cfg.isolatedCellLeaves} leaves, ${fmt(leaf * cfg.isolatedCellLeaves)})`,
-        'info',
-        'Products',
-      )
-    }
-  }
-
-  // 5. Subsample with support weights, relative to a local origin.
-  const origin = kept.min.map((v, d) => (v + kept.max[d]) / 2)
-  const inCell = meshInputCell(extentOf(kept), depth, cfg.inputLeafCellsPerPoint) * leafScale
-  const thin = inCell > spacing * 1.01
-  const sub = subsampleForMesh(srcPos, srcNrm, thin ? inCell : 0, origin, keep, kept)
-  const inCount = sub.pos.length / 3
-  // The solve makes triangles in the leaves the samples fill. Where those are far more than
-  // the area predicts (a noisy object's cloud), Auto's solve is held to the same cap, by
-  // leaves larger by as much as that takes.
+  // 4 and 5. The input thinned to the leaves, and the octree its samples fill. That says what
+  // the solve makes better than the area does (a thick cloud, a noisy object's, fills far
+  // more), so Auto's leaves are those with which it holds the same cap.
   const solveCap = Math.max(MESH_TUNING.solveMaxTriangles, cfg.maxTriangles || 0)
-  const filled = inCount * cfg.trianglesPerSample
-  if (!fixed && depth > MESH_TUNING.autoDepthRange[0] && filled > solveCap) {
-    const larger = leavesWithin(depth, leafScale, filled / solveCap)
-    const times = (2 ** (depth - larger.planDepth) * larger.planLeafScale) / leafScale
+  const start = { depth: supported, leafScale }
+  const finest =
+    auto?.limit === 'triangles' && !cfg.planOctree
+      ? { depth: resolveMeshDepth(auto.wanted, extent, spacing, cfg).depth, leafScale: 1 }
+      : start
+  const { octree, made } = octreeWithin(
+    start,
+    finest,
+    (tried) => octreeOfCloud(dense, solid, tried, { extent, spacing, cfg }),
+    fixed ? Infinity : solveCap,
+  )
+  const { depth } = octree
+  const { leaf, lone, origin, sub, inCell, thin, grid, triangles } = made
+  if (octree !== start) {
     onLog(
-      `Mesh: at depth ${depth} the cloud fills ${inCount.toLocaleString('en')} leaves of ${fmt(leaf)}, about ` +
-        `${Math.round(filled).toLocaleString('en')} triangles to solve, more than ` +
-        `${solveCap.toLocaleString('en')}: leaves ${times.toFixed(3)} times as large, at depth ${larger.planDepth}`,
+      `Mesh: leaves of ${fmt(leaf)} (${(leaf / spacing).toFixed(1)} point spacings), octree depth ${depth}: ` +
+        `${made.load.nodes.toLocaleString('en')} octree nodes, about ` +
+        `${triangles.toLocaleString('en')} triangles to solve ` +
+        `(at most ${solveCap.toLocaleString('en')})`,
       'info',
       'Products',
     )
-    return prepareMesh(dense, { ...settings, ...larger }, onLog)
   }
+  srcCount -= lone
+  if (lone) {
+    onLog(
+      `Mesh: removed ${lone.toLocaleString('en')} isolated points before the solve ` +
+        `(cells of ${cfg.isolatedCellLeaves} leaves, ${fmt(leaf * cfg.isolatedCellLeaves)})`,
+      'info',
+      'Products',
+    )
+  }
+  const inCount = sub.pos.length / 3
   if (thin && inCount < srcCount) {
     onLog(
       `Mesh: subsampled input ${srcCount.toLocaleString('en')} → ${inCount.toLocaleString('en')} points ` +
@@ -958,7 +988,13 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const sampleCell = thin ? Math.max(spacing, inCell) : spacing
   const densityRatio = cfg.trimRatio?.[cfg.trim] ?? 0
   const holeAreaRatio = cfg.fillHoles && densityRatio > 0 ? cfg.holeAreaRatio : 0
-  const minComponentShare = cfg.removeFloaters ? Math.max(0, cfg.minPiecePct) / 100 : 0
+  // In a large scene, one whose leaves the cap sets, the share is of at most `floaterLeaves`
+  // samples: finer leaves cut a tree crown off the ground around it, and that is less there
+  // than any share of the whole.
+  const held = auto?.limit === 'triangles' || octree !== start
+  const minComponentShare = cfg.removeFloaters
+    ? (Math.max(0, cfg.minPiecePct) / 100) * (held ? Math.min(1, cfg.floaterLeaves / inCount) : 1)
+    : 0
   const trimDist = cfg.distanceTrim > 0 ? cfg.distanceTrim * sampleCell : 0
   // Ground that few photos see, as at the edges of a flight, has too little support for the
   // trim, whose cell shrinks with the leaf. Where the scene states its vertical (cfg.up),
@@ -970,7 +1006,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     `Mesh: Poisson over ${inCount.toLocaleString('en')} points — depth ${depth} (leaf ${fmt(leaf)}), ` +
       `screening ${cfg.screening}; trim ${cfg.trim}${densityRatio ? ` (support < ${densityRatio} × median)` : ''}, ` +
       `fill holes ${holeAreaRatio ? `≤ ${holeAreaRatio * 100} % of the surrounding piece` : 'off'}, ` +
-      `floaters ${minComponentShare ? `< ${cfg.minPiecePct} % of the main support` : 'kept'}` +
+      `floaters ${minComponentShare ? `< ${Number((100 * minComponentShare).toPrecision(2))} % of the main support` : 'kept'}` +
       (nearKeep ? `, thinly covered ground kept within ${fmt(nearKeep)} of its points` : '') +
       (trimDist ? `, distance trim ${fmt(trimDist)}` : ''),
     'info',
@@ -987,16 +1023,14 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     nearKeep,
     up: nearKeep ? cfg.up : null,
   }
-  const grid = poissonGrid(sub.pos, depth, leafScale)
   // What the step holds beside the solves: the input it was handed, and the samples here
   // and on their way to the solver. Of the rest, the solves leave room for the join, the
   // simplification and the colouring that follow them (`finish`).
-  const octree = octreeLoad(sub.pos, grid, depth)
-  const { axes, loadIn, ...load } = octree // plain numbers, for the solver
+  const { axes, loadIn, ...load } = made.load // plain numbers, for the solver
   const heldBytes = (cfg.inputBytes ?? 0) + 2 * (sub.pos.byteLength + sub.nrm.byteLength + sub.wgt.byteLength)
   // Over a pool the solver's heaps are given up before that, with one worker they are not:
   // the plan takes both at once, as the tiles it cuts must not depend on the workers.
-  const finish = finishBytes(inCount * cfg.trianglesPerSample, simplifyTo)
+  const finish = finishBytes(triangles * cfg.solvedTrianglesMargin, simplifyTo)
   const stepRoom = (cfg.stepBytes ?? Infinity) - heldBytes
   const roomBytes = Math.max(1, stepRoom - finish)
   const trims = { open: isOpen(solveArgs) }
@@ -1017,7 +1051,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     const tiling =
       cfg.tiles === 'off'
         ? null
-        : planMeshTiles(sub.pos, grid, octree, {
+        : planMeshTiles(sub.pos, grid, made.load, {
             bytesFor,
             oneSolveBytes,
             heapTarget: Math.min(cfg.tileHeapBytes, room),
@@ -1050,7 +1084,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     simplifyTo,
     depth,
     leaf,
-    leafScale,
+    leafScale: octree.leafScale,
     origin,
     sub,
     inCount,
@@ -1080,16 +1114,55 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   }
 }
 
-// The leaves of a solve that would make `over` (> 1) times the triangles it is held to, with
-// leaves `leafScale` times those of `depth`: larger by what the excess asks, on an octree of
-// the same depth over a larger cube, so that a cloud a little larger than the limit is solved
-// a little coarser. Twice the leaves of a depth are those of the depth above. The leaves that
-// a cloud fills fall with the leaf to a power of 1.7 (a noisy one) to 2 (a plane): the power
-// here is lower, so that one step is enough, and a step is at least 1 %, so that it ends.
-const FILL_POWER = 1.5
-function leavesWithin(depth, leafScale, over) {
-  const scale = leafScale * Math.max(1.01, over ** (1 / FILL_POWER))
-  return scale < 2 ? { planDepth: depth, planLeafScale: scale } : { planDepth: depth - 1, planLeafScale: 1 }
+// The points `solid` marks ({ keep, box, count }) without the strays among the leaves of
+// `octree`, thinned to about one sample a leaf with its number of points as its support,
+// relative to a local origin, and the octree they fill. → { leaf, lone (the strays left out),
+// origin, inCell (the cell of a sample), thin (whether that is wider than the spacing),
+// sub: { pos, nrm, wgt }, grid (poissonGrid), load (octreeLoad), triangles (solvedTriangles) }
+function octreeOfCloud({ pos, nrm }, solid, { depth, leafScale }, { extent, spacing, cfg }) {
+  const leaf = extent > 0 ? (extent / Math.pow(2, depth)) * leafScale : 0
+  let { keep, box } = solid
+  let lone = 0
+  if (cfg.isolatedCellLeaves > 0 && leaf > 0 && solid.count > 0) {
+    keep = keep.slice()
+    lone = maskIsolated(pos, keep, leaf * cfg.isolatedCellLeaves, box)
+    if (lone) box = boxOf(pos, keep)
+  }
+  const origin = box.min.map((v, d) => (v + box.max[d]) / 2)
+  const inCell = meshInputCell(extentOf(box), depth, cfg.inputLeafCellsPerPoint) * leafScale
+  const thin = inCell > spacing * 1.01
+  const sub = subsampleForMesh(pos, nrm, thin ? inCell : 0, origin, keep, box)
+  const grid = poissonGrid(sub.pos, depth, leafScale)
+  const load = octreeLoad(sub.pos, grid, depth)
+  return { leaf, lone, origin, inCell, thin, sub, grid, load, triangles: solvedTriangles(load, cfg) }
+}
+
+// → { octree, made: madeOf(octree) } with the smallest leaves whose octree makes at most `most`
+// triangles, to within leafSlack of it: `finest` where that does, as no leaves are smaller
+// than those. `start` is the first trial. The triangles fall with the leaf to a power that is
+// lower the thicker the cloud: leafPower for the first step, that of the last two trials then.
+export function octreeWithin(start, finest, madeOf, most) {
+  const { leafPower, leafSlack, autoDepthRange } = MESH_TUNING
+  const TRIALS = 3 // then any that holds the limit will do: the count is not even in the leaf
+  const least = (1 - leafSlack) * most
+  const sizeOf = ({ depth, leafScale }) => leafScale / 2 ** depth
+  let octree = start
+  let made = madeOf(octree)
+  let power = leafPower
+  for (let trial = 1; ; trial++) {
+    const { triangles } = made
+    const over = triangles > most
+    if (over ? octree.depth <= autoDepthRange[0] : triangles >= least || trial > TRIALS || octree === finest) break
+    // To the middle of what will do; past the limit by 1 % at least, so that it ends.
+    const times = (triangles / ((least + most) / 2)) ** (1 / power)
+    const size = sizeOf(octree)
+    const next = withLargerLeaves(octree, over ? Math.max(1.01, times) : times)
+    octree = sizeOf(next) > sizeOf(finest) ? next : finest
+    made = madeOf(octree)
+    const fall = Math.log(triangles / made.triangles) / Math.log(sizeOf(octree) / size)
+    if (fall > 1 && fall < 3) power = fall
+  }
+  return { octree, made }
 }
 
 // How many whole cells a sample can lie beside the place under it seen along `up`, over the

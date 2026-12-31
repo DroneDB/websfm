@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeMeshOps } from './mesh.js'
-import { finishBytes, HEAP32_BYTES } from '../../core/products/meshMemory.js'
+import { HEAP32_BYTES } from '../../core/products/meshMemory.js'
 import { render } from '../../core/i18n/index.js'
 
 // What is planned before any solve: the solver never runs.
@@ -28,8 +28,12 @@ const ground = (() => {
 })()
 
 const prepare = async (settings, more = {}, ops = makeMeshOps()) => {
-  const notices = []
-  const emit = (ev, [a]) => ev === 'notice' && notices.push(a)
+  const notices = [],
+    tried = [] // the leaf of each plan made
+  const emit = (ev, [a]) => {
+    if (ev === 'notice') notices.push(a)
+    if (ev === 'log' && a.includes('Poisson over')) tried.push(Number(/\(leaf ([^)]+)\)/.exec(a)[1]))
+  }
   const input = {
     dense: ground,
     settings: { depth: DEPTH, mergeCell: 1, inputBytes: 0.25 * GiB, ...settings },
@@ -37,7 +41,8 @@ const prepare = async (settings, more = {}, ops = makeMeshOps()) => {
     ...more,
   }
   const { result: plan, error } = await ops.meshPrepare([input], { emit }).catch((e) => ({ error: e }))
-  return { plan, error, notices, changes: notices.map((n) => n.change) }
+  const leaf = plan && (plan.share?.grid.leaf ?? plan.task.grid?.leaf ?? (SIDE - 1) / 2 ** plan.depth)
+  return { plan, leaf, tried, error, notices, changes: notices.map((n) => n.change) }
 }
 
 describe('the memory plan of a mesh', () => {
@@ -70,33 +75,31 @@ describe('the memory plan of a mesh', () => {
     expect(tight.changes).toEqual([])
   })
 
-  // Auto at one spacing a leaf is depth 9 here; twice the leaf is depth 8.
+  // Auto at one spacing a leaf is depth 9 here.
   it.each([
-    ['fine where its tiles follow one another a few times', 8, {}, DEPTH],
-    ['at twice the leaf where they follow one another more often than that', 1, {}, DEPTH - 1],
-    ['fine for a depth set by hand, whatever its tiles', 1, { depth: DEPTH }, DEPTH],
-  ])('is solved %s', async (_name, maxSolveTurns, more, depth) => {
+    ['fine where its tiles follow one another a few times', 8, {}, 'memory.change.meshTiles'],
+    ['with larger leaves where they follow one another more often than that', 1, {}, 'memory.change.meshLeaf'],
+    ['fine for a depth set by hand, whatever its tiles', 1, { depth: DEPTH }, 'memory.change.meshTiles'],
+  ])('is solved %s', async (_name, maxSolveTurns, more, said) => {
     const auto = { depth: 0, leafSpacings: 1, maxTriangles: 100_000, maxSolveTurns }
-    const { plan, changes } = await prepare({ stepBytes: 2 * GiB, ...auto, ...more })
-    expect(plan.depth).toBe(depth)
-    expect(changes).toMatchObject([
-      depth < DEPTH
-        ? { key: 'memory.change.meshDepth', params: { depth, asked: DEPTH } }
-        : { key: 'memory.change.meshTiles' },
-    ])
+    const { leaf, tried, changes } = await prepare({ stepBytes: 2 * GiB, ...auto, ...more })
+    expect(changes).toMatchObject([{ key: said }])
+    expect(leaf > 1.1 * tried[0]).toBe(said === 'memory.change.meshLeaf')
   })
 
-  // The cap on the filled leaves takes one level off here, and twice the point spacings a
-  // leaf ask for the depth it left; or it makes the leaves larger at the same depth. The level
-  // below is that of the depth that was taken.
+  // A level less gave the leaves twice the size where the memory was a little short.
   it.each([
-    ['took a level off', 60, DEPTH - 1],
-    ['made the leaves larger', 30, DEPTH],
-  ])('is solved a level lower where a cap on the triangles %s', async (_name, trianglesPerSample, asked) => {
-    const auto = { depth: 0, leafSpacings: 1, maxTriangles: 100_000, maxSolveTurns: 1, trianglesPerSample }
-    const { plan, changes } = await prepare({ stepBytes: 1.5 * GiB, workingBytes: 1 * GiB, ...auto })
-    expect(plan.depth).toBe(asked - 1)
-    expect(changes).toMatchObject([{ key: 'memory.change.meshDepth', params: { depth: asked - 1, asked } }])
+    [1.9, 1],
+    [1.5, 1],
+    [1.1, 1],
+    [2, 0.05],
+  ])('has leaves as small as a step of %d GiB holds, to a quarter of an octave', async (gib, trianglesPerNode) => {
+    const auto = { depth: 0, leafSpacings: 1, maxTriangles: 100_000, maxSolveTurns: 1, trianglesPerNode }
+    const { leaf, tried, changes } = await prepare({ stepBytes: gib * GiB, ...auto })
+    expect(changes).toMatchObject([{ key: 'memory.change.meshLeaf' }])
+    expect(changes[0].params.times).toBeCloseTo(leaf / tried[0], 1)
+    // One that is smaller by a quarter of an octave was tried, and does not do.
+    expect(tried.some((one) => Math.abs(Math.log2(leaf / one) - 0.25) < 0.03)).toBe(true)
   })
 
   it('is tiles above 12 GiB of heap, however much memory is free', async () => {
@@ -109,8 +112,8 @@ describe('the memory plan of a mesh', () => {
   it('counts the turns by the working memory, whose tiles alone run side by side', async () => {
     const auto = { depth: 0, leafSpacings: 1, maxTriangles: 100_000, maxSolveTurns: 8 }
     const free = { stepBytes: 2 * GiB, ...auto }
-    expect((await prepare({ ...free, workingBytes: 2 * GiB })).plan.depth).toBe(DEPTH)
-    expect((await prepare({ ...free, workingBytes: 0.5 * GiB, maxSolveTurns: 2 })).plan.depth).toBe(DEPTH - 1)
+    const { leaf } = await prepare({ ...free, workingBytes: 2 * GiB })
+    expect((await prepare({ ...free, workingBytes: 0.5 * GiB, maxSolveTurns: 2 })).leaf).toBeGreaterThan(1.1 * leaf)
   })
 
   it('is tiles of the size asked after a larger solve ran out of memory, said before them', async () => {
@@ -142,17 +145,17 @@ describe('the memory plan of a mesh', () => {
   })
 
   // The join, the simplification and the colouring follow the solves, however small those
-  // are: here 4.4 GiB for the 262,144 samples of the ground.
-  const many = { depth: 0, leafSpacings: 1, maxTriangles: 20e6, trianglesPerSample: 30 }
+  // are: here about 4 GiB for the 262,144 samples of the ground.
+  const many = { depth: 0, leafSpacings: 1, maxTriangles: 20e6, solvedTrianglesMargin: 9 }
 
   it.each([
-    ['a lower depth, said before the start, where the step does not hold them', 4, 1, ['memory.change.meshFinish']],
-    ['the depth asked, with nothing to say, where it does', 16, 0, []],
-  ])('plans for what follows the solves: %s', async (_name, gib, lower, said) => {
-    const { plan, changes } = await prepare({ stepBytes: gib * GiB, ...many })
-    expect(plan.depth).toBe(DEPTH - lower)
+    ['larger leaves, said before the start, where the step does not hold them', 4, [{ finish: 'yes' }]],
+    ['the leaves asked, with nothing to say, where it does', 16, []],
+  ])('plans for what follows the solves: %s', async (_name, gib, said) => {
+    const { plan, leaf, tried, changes } = await prepare({ stepBytes: gib * GiB, ...many })
+    expect(leaf > 1.1 * tried[0]).toBe(said.length > 0)
     expect(plan.heldBytes + plan.solveBytes + plan.finishBytes).toBeLessThanOrEqual(gib * GiB)
-    expect(changes.map((c) => c.key)).toEqual(said)
+    expect(changes.map((c) => c.params)).toMatchObject(said)
   })
 
   it('gives, where the finish does not fit, the memory of tiles and finish as what is needed', async () => {
@@ -160,7 +163,8 @@ describe('the memory plan of a mesh', () => {
     const fine = { ...many, depth: DEPTH + 1, minLeafSpacings: 0.1 }
     const { notices } = await prepare({ stepBytes: 4 * GiB, ...fine })
     // The input, one tile of at most 3 GiB and the finish; not the whole solve.
-    const tiled = (0.25 * GiB + 3 * GiB + finishBytes(SIDE * SIDE * 30, 0)) / GiB
+    const { finishBytes } = (await prepare({ stepBytes: 64 * GiB, ...fine })).plan
+    const tiled = (0.25 * GiB + 3 * GiB + finishBytes) / GiB
     expect(Number.parseFloat(notices[0].need)).toBeLessThanOrEqual(tiled + 0.1)
     expect(Number.parseFloat(notices[0].need)).toBeGreaterThan(Number.parseFloat(notices[0].available))
   })

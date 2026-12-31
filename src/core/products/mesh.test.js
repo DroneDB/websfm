@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   maskIsolated,
   parseMeshBuffer,
@@ -11,6 +11,8 @@ import {
   autoMeshDepth,
   autoSolveDepth,
   meshDepthBasis,
+  octreeWithin,
+  solvedTriangles,
   resolveMeshDepth,
   wholeArgs,
   wholeTask,
@@ -465,48 +467,71 @@ describe('the size of a mesh', () => {
     ])
   })
 
-  // A noisy object's cloud fills far more leaves than its area says: the cap holds by the
-  // leaves filled. A depth set by hand is not touched.
+  // A noisy object's cloud fills a far larger octree than its area says: the cap holds by the
+  // octree. A depth set by hand is not touched.
   it.each([
-    ['a level coarser at a time while the filled leaves pass the cap', {}, 6],
+    ["at Auto's lowest depth where no smaller leaf holds the cap", {}, 6],
     ['as asked where the depth is set by hand', { depth: 7 }, 7],
   ])('solves %s', (_name, more, depth) => {
     const side = 512
     const pos = new Float32Array(3 * side * side)
     for (let i = 0; i < side * side; i++) pos.set([i % side, Math.floor(i / side), 0], 3 * i)
     const cloud = { count: side * side, pos, nrm: new Float32Array(3 * side * side).fill(1) }
-    const ctx = prepareMesh(cloud, { mergeCell: 1, trianglesPerSample: 1e9, ...more })
-    expect(ctx.depth).toBe(depth)
+    const ctx = prepareMesh(cloud, { mergeCell: 1, trianglesPerNode: 1e9, ...more })
+    expect([ctx.depth, ctx.leafScale]).toEqual([depth, 1])
   })
 
   // Leaves twice as large at the first triangle too many made the mesh twice as coarse.
   it('solves a cloud past the cap with leaves only as much larger as that takes', () => {
     const n = 50_000
-    const pos = scatter(n, [256, 256, 0])
-    const cloud = { count: n, pos, nrm: new Float32Array(3 * n).fill(1) }
-    const planOf = (trianglesPerSample) => prepareMesh(cloud, { mergeCell: 1, trianglesPerSample })
+    const cloud = { count: n, pos: scatter(n, [256, 256, 0]), nrm: new Float32Array(3 * n).fill(1) }
+    const planOf = (trianglesPerNode) =>
+      prepareMesh(cloud, { mergeCell: 1, trianglesPerNode, trianglesPerNoiseNode: 0, floaterLeaves: 1000 })
     const within = planOf(1)
     expect([within.depth, wholeArgs(wholeTask(within)).grid]).toEqual([7, undefined])
+    const share = MESH_DEFAULTS.minPiecePct / 100
+    expect(within.minComponentShare).toBe(share)
     const cap = MESH_TUNING.solveMaxTriangles
-    // A surface of `over` times the cap at the leaves of the depth asked.
-    const at = (over) => {
-      const per = (over * cap) / within.inCount
+    // An octree of `over` times the cap at the leaves of the depth asked.
+    for (const over of [0.995, 1.01, 1.4, 2.8, 3.5]) {
+      const per = (over * cap) / within.load.nodes
       const ctx = planOf(per)
-      expect(ctx.inCount * per).toBeLessThanOrEqual(cap)
+      const filled = (ctx.load.nodes * per) / cap
+      expect(filled).toBeLessThanOrEqual(1)
+      expect(filled).toBeGreaterThan(0.95)
+      // On a plane the nodes fall with nearly the square of the leaf.
+      const larger = ctx.leaf / within.leaf / Math.max(1, Math.sqrt(over))
+      expect(larger).toBeGreaterThan(0.99)
+      expect(larger).toBeLessThan(1.1)
       // The solver gets the leaves that the plan counted, on an octree of the depth it says.
       const { grid, depth } = wholeArgs(wholeTask(ctx))
       expect(depth).toBe(ctx.depth)
       if (ctx.leafScale > 1) expect(grid).toEqual([...ctx.grid.origin, ctx.grid.leaf])
-      expect(ctx.grid.leaf / ctx.leaf).toBeCloseTo(1, 2)
-      return ctx.leaf / within.leaf
+      // Its finer leaves cut single objects off, which are small beside so large a surface.
+      if (over > 1) expect(ctx.minComponentShare).toBeCloseTo((share * 1000) / ctx.inCount, 9)
+      expect(Math.abs(ctx.grid.leaf / ctx.leaf - 1)).toBeLessThan(0.01)
     }
-    // Each with a cloud 1 % larger: at the cap, between two depths, and where the depth changes.
-    for (const over of [0.995, 1.4, 2, 2.82, 3.5]) {
-      const [leaf, next] = [at(over), at(1.01 * over)]
-      expect(Math.abs(next / leaf - 1)).toBeLessThan(0.02)
-      expect(leaf / Math.max(1, Math.sqrt(over))).toBeGreaterThanOrEqual(1)
-      expect(leaf / Math.max(1, Math.sqrt(over))).toBeLessThan(1.2)
-    }
+  })
+
+  // The area starts the search, the octree decides, both ways: a thick cloud fills more than
+  // its area says and grows with a lower power, a sparse one less.
+  it.each([
+    ['larger where a surface fills more', 2, 3, false],
+    ['larger where a cloud thick with noise fills more', 1.5, 3, false],
+    ['smaller where it fills less', 2, 0.5, false],
+    ['no smaller than those asked', 2, 0.1, true],
+  ])('takes leaves %s than the area says', (_name, power, over, asked) => {
+    const [finest, start] = [
+      { depth: 11, leafScale: 1 },
+      { depth: 10, leafScale: 1.2 },
+    ]
+    const size = ({ depth, leafScale }) => leafScale / 2 ** depth
+    const made = vi.fn((octree) => ({ triangles: 1e6 * over * (size(start) / size(octree)) ** power }))
+    const { octree, made: found } = octreeWithin(start, finest, made, 1e6)
+    expect(octree === finest).toBe(asked)
+    expect(found.triangles).toBeLessThanOrEqual(1e6)
+    if (!asked) expect(found.triangles).toBeGreaterThan(0.95e6)
+    expect(made.mock.calls.length).toBeLessThanOrEqual(3)
   })
 
   // Ground that few photos see is kept near its points: for Auto, and with a vertical to
@@ -526,10 +551,10 @@ describe('the size of a mesh', () => {
   it("solves at Auto's leaf up to 4 M triangles, or up to a larger limit, not to the limit itself", () => {
     // 2^13 points a side at spacing 1: two spacings a leaf is depth 12, capped by the solve.
     const basis = { count: 2 ** 26, spacing: 1, extent: 2 ** 13 }
-    const depthOf = (maxTriangles) => autoSolveDepth(basis, { leafSpacings: 2, maxTriangles }).depth
-    expect(depthOf(350_000)).toBe(depthOf(4_000_000))
-    expect(depthOf(350_000)).toBe(autoMeshDepth(basis, { leafSpacings: 2, maxTriangles: 4_000_000 }).depth)
-    expect(depthOf(20_000_000)).toBe(depthOf(350_000) + 1)
+    const leafOf = (maxTriangles) => autoSolveDepth(basis, { leafSpacings: 2, maxTriangles }).leaf
+    expect(leafOf(350_000)).toBe(leafOf(4_000_000))
+    expect(leafOf(350_000)).toBe(autoMeshDepth(basis, { leafSpacings: 2, maxTriangles: 4_000_000 }).leaf)
+    expect(leafOf(350_000) / leafOf(8_000_000)).toBeCloseTo(Math.SQRT2, 6)
   })
 })
 
@@ -700,6 +725,21 @@ describe('predictMeshTriangles', () => {
   })
 })
 
+describe('solvedTriangles', () => {
+  // Octrees counted at a leaf, and the triangles their solves made (millions).
+  it.each([
+    ['a synthetic zoo', 8.721, 1.654, 3.955],
+    ['a quarry', 6.623, 1.325, 2.827],
+    ['a flat survey with trees', 5.942, 1.141, 2.961],
+    ['a noisy beach', 11.479, 1.636, 6.488],
+    ['an object in a noisy setting', 13.13, 1.629, 8.296],
+  ])('is within 11 %% of what %s makes, and its margin covers it', (_name, nodes, samples, made) => {
+    const counted = solvedTriangles({ nodes: 1e6 * nodes, samples: 1e6 * samples }) / 1e6
+    expect(Math.abs(counted / made - 1)).toBeLessThan(0.11)
+    expect(counted * MESH_TUNING.solvedTrianglesMargin).toBeGreaterThan(made)
+  })
+})
+
 describe('autoMeshDepth', () => {
   const sq = square(1024, 1)
   it('aims at leaves of `leafSpacings` point spacings', () => {
@@ -714,13 +754,22 @@ describe('autoMeshDepth', () => {
     // Rounds in octaves: 1024 / 11 = 93 is nearer 2^7 than 2^6.
     expect(autoMeshDepth(sq, { leafSpacings: 11, maxTriangles: 1e9 }).depth).toBe(7)
   })
-  it('lowers the depth until the predicted mesh is within the triangle limit', () => {
-    const big = square(16384, 1) // wants depth 11 at leafSpacings 8
-    const a = autoMeshDepth(big, { leafSpacings: 8, maxTriangles: 1e6 })
-    expect(a.limit).toBe('triangles')
-    expect(a.triangles).toBeLessThanOrEqual(1e6)
-    expect(predictMeshTriangles(a.depth + 1, big)).toBeGreaterThan(1e6)
-  })
+  // A level less at the first triangle too many made the leaves twice as large.
+  it.each([0.99, 1.01, 1.17, 1.99, 3.9, 4.1, 17])(
+    'makes the leaves only as much larger as a mesh of %d times the triangle limit takes',
+    (over) => {
+      const { count, spacing, extent } = square(16384, 1) // wants depth 11 at leafSpacings 8
+      const limit = predictMeshTriangles(11, { count, spacing, extent }) / over
+      const a = autoMeshDepth({ count, spacing, extent }, { leafSpacings: 8, maxTriangles: limit })
+      expect(a.leaf).toBeCloseTo(8 * Math.sqrt(Math.max(1, over)), 3)
+      expect(a.leaf).toBeCloseTo((extent / 2 ** a.depth) * a.leafScale, 9)
+      expect([1 <= a.leafScale && a.leafScale < 2, a.limit, a.wanted]).toEqual([
+        true,
+        over > 1 ? 'triangles' : 'spacing',
+        11,
+      ])
+    },
+  )
   it('stays within its depth range, and falls back when it cannot see the cloud', () => {
     const [lo, hi] = MESH_TUNING.autoDepthRange
     expect(autoMeshDepth(square(64, 1), { leafSpacings: 8, maxTriangles: 1e9 })).toMatchObject({

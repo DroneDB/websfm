@@ -30,10 +30,11 @@ inspection. A depth set by hand is the mesh as solved, not simplified; it is low
 when the cloud is too sparse for it.
 
 A solve may use all that the memory budget has free. One that doesn't fit is made in tiles,
-else at the highest depth below that fits, with a notice before it starts; when neither
-helps, the mesh does not start. With a small memory budget the tiles are solved one after
-another, which takes longer; where that would be more than 16 solves in a row, Auto solves one
-octree level lower, with the same notice: the mesh has the same size and is less accurate.
+else at a coarser octree, with a notice before it starts: Auto makes the leaves only as much
+larger as the memory asks, a depth set by hand goes down to the highest level that fits. When
+neither helps, the mesh does not start. With a small memory budget the tiles are solved one
+after another, which takes longer; where that would be more than 16 solves in a row, Auto
+takes larger leaves too. The mesh has the same size then and is less accurate.
 
 The surface is closed where the cameras saw nothing: walls under a straight-down flight and
 the space under overhangs are bridged, not measured. Add oblique photos where those
@@ -96,7 +97,8 @@ that stays is well supported, so remove it from the cloud.
 ## Floating piece size
 <!-- param: minPiecePct default: 1 % -->
 A piece is dropped when fewer points lie on it than this share of the best-supported
-piece. Raise it for larger clutter; lower it when a thin real object disappears.
+piece. In a large scene it is a share of a part of that piece, so that a tree or a shed
+standing alone stays. Raise it for larger clutter; lower it when a thin real object disappears.
 
 ## Transfer colour from the dense cloud
 <!-- param: colorize default: on -->

@@ -2797,7 +2797,10 @@ cleanup below is part of the method.
 - **Floating pieces** (`removeFloaters`, `minPiecePct`): a component is dropped when it
   explains < 1 % of the support of the best-supported one, support being the summed weight
   of the samples whose nearest kept vertex lies on it. Evidence, not area: Poisson inflates
-  a 20-point speck into a ball of comparable area to real surface.
+  a 20-point speck into a ball of comparable area to real surface. In a scene whose leaves the
+  cap on the triangles sets (*Depth Auto* below), the share is of at most `floaterLeaves`
+  (250 k) samples: finer leaves cut a tree crown off the ground around it, and such an object
+  is under 1 % of a large scene.
 - **Distance trim** (`distanceTrim`, off): culls triangles farther than `distanceTrim ×`
   the sample spacing from the input: extrapolated sheets, not a speck's shell.
 - **Colour**: from the nearest dense-cloud voxel, then a grid of one leaf, at least 16
@@ -2817,9 +2820,10 @@ cleanup below is part of the method.
 - **Memory of what follows the solves** (`finishBytes`, `meshMemory.js`): joining the tiles,
   closing their seams, simplifying and colouring take about 180 B per solved triangle and 480 B
   per triangle of the mesh (measured: 1.4 GiB for 2.9 M solved triangles kept as 2.9 M, 5.4 GiB
-  for 9.0 M kept as 8.8 M). The plan holds that beside a solve: over a pool the solver workers are ended first, a single
+  for 9.0 M kept as 8.8 M). The solved triangles are planned from the octree
+  (`solvedTriangles`, below), and a quarter more. The plan holds that beside a solve: over a pool the solver workers are ended first, a single
   worker keeps its heap, and the tiles cut must not depend on the number of workers. Where the
-  step does not hold both at the depth asked, the surface is solved at a lower depth, said
+  step does not hold both at the leaves asked, the surface is solved with larger ones, said
   before the start.
 - **Tiles** (`tiles: auto`, `core/products/meshTiles.js`): a scene whose solve takes more than
   12 GiB (4 GiB without Memory64), or more than the memory budget has free beside the open
@@ -2827,7 +2831,7 @@ cleanup below is part of the method.
   3 GiB with at least 12 leaves of overlap (the trim's support cell is 4 leaves and reaches 2
   cells, plus a cell of rounding). The nodes and entries of each tile are counted too. A tile
   is at least four overlaps wide without its own: where the memory asks for narrower ones, the
-  octree is a level lower instead. Every
+  leaves are larger instead. Every
   tile is solved on the scene's own leaf grid (`build_on_grid`), so neighbouring tiles put
   vertices on the same lattice edges; a tile keeps the triangles whose centroid's cell is in
   its core, and seam vertices are welded by lattice edge, across tiles only (marching cubes
@@ -2842,8 +2846,8 @@ cleanup below is part of the method.
   triangulation of Liepa 2003, smallest largest dihedral angle first, then smallest area. It
   adds no vertex and no edge the mesh already has, and leaves a loop open rather than fold
   it. The tiles run on as many pool
-  workers as a step's working memory holds solves of the largest tile beside the input, at
-  least one; a tile that runs alone is solved on the threaded build, with the same mesh.
+  workers as a step's working memory holds beside the input, each tile with the memory
+  planned for its own octree, the largest that fits first, at least one; a tile that runs alone is solved on the threaded build, with the same mesh.
   Each gets only its tile's samples (`tileTask`) and a fresh worker per tile (a
   reused wasm heap grows past the next solve's estimate), and the tile workers are released
   before worker 0 joins the tiles. A solve that runs out of its 32-bit heap all the same goes
@@ -2852,18 +2856,21 @@ cleanup below is part of the method.
   solves of half the size.
 - **Depth Auto** (`depth: 0`, `autoSolveDepth`): the surface is solved fine and then
   simplified to the triangle limit. The depth is the one whose leaf `E / 2^d` (E the
-  longest extent) is nearest `leafSpacings` sample spacings in octaves (2 on every card),
-  then lowered while the predicted mesh passes `solveMaxTriangles` (4 M, or the triangle
-  limit where that is larger). The prediction counts the leaves the surface covers: a fused
-  cloud holds about one point per merge cell, so N points at spacing s cover ≈ N·s², or
-  N·(s·2^d / E)² leaves, and a leaf yields ≈ 1.6 triangles (fitted on six meshes,
-  0.9–1.4× the real count; never more leaves than points). So the solve of a small block is
-  set by its spacing and that of a large one by the cap. A thick, noisy cloud fills far more
-  leaves than its area says, so the cap is checked again on the samples, at 2.4 solved
-  triangles a filled leaf. Where they pass it by a factor r, the leaves are made r^(2/3) times
-  as large on an octree of the same depth over a larger cube (`leavesWithin`), so that a cloud
-  a little past the cap is solved a little coarser; leaves twice as large are those of the
-  next lower depth.
+  longest extent) is nearest `leafSpacings` sample spacings in octaves (2 on every card).
+  Where that makes more than `solveMaxTriangles` (4 M, or the triangle limit where that is
+  larger), the leaves are larger by just as much as it takes, on an octree of the same depth
+  over a larger cube (`withLargerLeaves`; leaves twice as large are those of the next lower
+  depth), so the leaf grows without a step as the scene does. The area gives the first leaf: a
+  fused cloud holds about one point per merge cell, so N points at spacing s cover ≈ N·s²,
+  or N·(s·2^d / E)² leaves (never more than points), and a leaf yields ≈ 2.7 triangles. The
+  octree of the cloud thinned to those leaves decides (`octreeWithin`): a thick, noisy cloud
+  fills far more leaves than its area says, and its octree tells. A surface has about 5 nodes
+  a filled leaf and a cloud thick with noise 7 to 8, whose triangles are smaller shells: a node
+  makes 0.45 solved triangles, and 0.34 more past 5.2 nodes a leaf (`solvedTriangles`, within
+  11 % on eighteen solves near the cap). The triangles fall with the leaf to a power between
+  1.5 (thick with noise) and 2 (a plane), so a trial or two find the leaf that makes 96–100 %
+  of the cap. So the solve of a
+  small block is set by its spacing and that of a large one by the cap.
 - **Simplification** (`completeMesh`, `meshDecimate.js`; Garland & Heckbert 1997): where
   the solved surface has more triangles than `maxTriangles` (the cards: 350 k / 1 M / 4 M),
   quadric edge collapse brings it to that size before it is coloured and textured; open
@@ -2873,9 +2880,10 @@ cleanup below is part of the method.
   simplified lies much closer to the true one than a surface solved coarse to the same
   count.
 - **Where the memory is short** (`solveTurns`): tiles run side by side as far as the step's
-  working memory (the memory budget) holds them. Where the fine solve's tiles would follow one another more than
-  `maxSolveTurns` times (16), Auto solves one octree level lower and simplifies to the same
-  size, with a notice. The rule reads the memory alone, so the number of workers never
+  working memory (the memory budget) holds them, each planned for its own size. Where the fine
+  solve's tiles would follow one another more than `maxSolveTurns` times (16), or do not fit,
+  Auto takes the smallest leaves with which they do, to a quarter of an octave, and simplifies
+  to the same size, with a notice. The rule reads the memory alone, so the number of workers never
   changes the mesh.
 - **What the cameras did not see** is closed by the solve and the hole refill (walls under
   a nadir flight, the space under overhangs): surface with no point near it. It makes most

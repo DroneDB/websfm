@@ -18,7 +18,7 @@ describe('dialogChoices', () => {
   })
 
   it('takes the options of a dialog with a workflow block from it, and lists the others', () => {
-    expect(dialogChoices('depth-maps').quality).toEqual(['low', 'medium', 'high', 'ultra'])
+    expect(dialogChoices('depth-maps').quality).toEqual(['auto', 'low', 'medium', 'high', 'ultra'])
     expect(dialogChoices('reflectance-map').calibration).toContain('panel+dls')
     expect(dialogChoices('film-fiducials').family).toContain('right-angle')
     expect(dialogChoices('no-such-dialog')).toEqual({})

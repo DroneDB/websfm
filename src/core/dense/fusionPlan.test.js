@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { fuseDepthMaps } from './mvs.js'
 import {
   boxedStreamedInput,
+  fusionFitsAsAsked,
   guessedBoxedInput,
   planReadBytes,
   fusionPrepassSteps,
@@ -278,5 +279,19 @@ describe('balancedFusionSlabs', () => {
     expect(balancedFusionSlabs(even, 300, 0, 4).map((s) => s.cells)).toEqual([250, 250, 250, 250])
     // One worker: the fewest slabs, as before.
     expect(balancedFusionSlabs(even, 300, 0, 1).map((s) => s.cells)).toEqual([250, 250, 250, 250])
+  })
+})
+
+describe('fusionFitsAsAsked', () => {
+  const MiB = 2 ** 20
+  const maps = [{ width: 1000, height: 1000, hasNormals: true }]
+  it.each([
+    // A cloud is held twice while its slabs are joined, 54 bytes a cell, beside one map of
+    // 15 bytes a pixel.
+    ['a cloud that fits', 1e6, 200 * MiB, true],
+    ['one that fits only in slabs', 2e6, 160 * MiB, true],
+    ['one that cannot be held twice', 4e6, 160 * MiB, false],
+  ])('%s', (_, cells, memBudgetBytes, fits) => {
+    expect(fusionFitsAsAsked(maps, cells, { memBudgetBytes })).toBe(fits)
   })
 })

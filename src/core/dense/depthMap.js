@@ -1228,7 +1228,8 @@ export function autoBestK(nSources) {
 // 800 px when absent. The cross-view filter's four come from filterSettings.
 export function depthMapSettings(settings = {}) {
   return {
-    quality: Object.hasOwn(QUALITY_FRACTION, settings.quality) ? settings.quality : DEPTHMAP_DEFAULTS.quality,
+    // 'auto' is resolved by the run before the worker hears of it (depthDetail.js).
+    quality: Object.hasOwn(QUALITY_FRACTION, settings.quality) ? settings.quality : 'medium',
     maxDim: numOpt(settings.maxDim, 800, { int: true, min: 1 }),
     maxSources: numOpt(settings.maxSources, DEPTHMAP_DEFAULTS.maxSources, { int: true, min: 1 }),
     minAngleDeg: numOpt(settings.minAngleDeg, DENSE_TUNING.minAngleDeg, DENSE_KNOB_RANGES.minAngleDeg),

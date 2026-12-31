@@ -1732,7 +1732,7 @@ describe('user-facing numeric options (engine-boundary sanitizing)', () => {
   it('depthMapSettings falls back to the defaults for the Stage A knobs', () => {
     const d = depthMapSettings({})
     expect(d).toMatchObject({
-      quality: DEPTHMAP_DEFAULTS.quality,
+      quality: 'medium', // the run resolves the automatic one before the worker
       maxSources: DEPTHMAP_DEFAULTS.maxSources,
       window: DEPTHMAP_DEFAULTS.window,
       iterations: DEPTHMAP_DEFAULTS.iterations,

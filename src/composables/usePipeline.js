@@ -502,7 +502,13 @@ export function usePipeline({
         () => cancelWorkers('depth maps cancelled'),
         { unit: 'images', source: 'Dense', timed: { step: 'depth', scale: guards?.depthScale(settings) } },
         async () => {
-          const result = await computeDepthMaps(settings, report, opts)
+          // The estimate of the steps to come goes by the detail the run chose.
+          const onDetail = (quality) => {
+            if (!estimating) return
+            const scale = guards.depthScale({ ...settings, quality })
+            estimate.start('depth', { key: guards.projectId(), scale, now: Date.now() })
+          }
+          const result = await computeDepthMaps(settings, report, { ...opts, onDetail })
           if (result?.declined) {
             await finishRun(false)
             return refused('Cancelled', true)

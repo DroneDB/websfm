@@ -17,6 +17,7 @@ import { imageFileSize } from '../core/io/imageDuplicates.js'
 import { DATASET_DOCUMENT_PATH, isSafeDatasetPath, isSafeId, projectDetail } from '../core/dronedb/projectSummary.js'
 import { noteRevision, projectState, withoutLocalFields } from '../core/dronedb/projectState.js'
 import { DIALOGS_PATH } from '../core/projectLayout.js'
+import { readLastSettings } from '../core/earlierDefaults.js'
 import { msg, userError } from '../core/i18n/msg.js'
 import { version as appVersion } from '../../package.json'
 
@@ -137,7 +138,9 @@ export function createDatasetProjects({
       opfs.loadDepthIndex(id),
       jsonOf(id, DIALOGS_PATH),
     ])
-    return projectDetail(data?.images, { maps: index?.maps, settings: dialogs?.['depth-maps'] }, placed)
+    const settings = readLastSettings(dialogs)['depth-maps']
+    // A run that left the detail to WebSfM: the one it kept.
+    return projectDetail(data?.images, { maps: index?.maps, settings }, placed) ?? data?.depthDetail?.detail
   }
 
   // The photos of the saved main sparse model, null without one.

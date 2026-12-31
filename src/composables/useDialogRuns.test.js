@@ -92,3 +92,19 @@ it('an orthophoto asks for room for its grid and for the photos the model places
   expect(roomForRun).toHaveBeenCalledWith('ortho', { ...grid, photos: [{ width: 4000, height: 3000 }] })
   expect(run).not.toHaveBeenCalled()
 })
+
+it.each([
+  ['the automatic one the dialog showed', { quality: 'auto' }, 'high', null, 2000],
+  ['the automatic one the project keeps', { quality: 'auto' }, null, 'high', 2000],
+  ['the least an automatic one takes', { quality: 'auto' }, null, null, 1000],
+  ['the one picked', { quality: 'low' }, null, 'high', 500],
+])('depth maps ask for room at their detail: %s', async (_, settings, shown, kept, maxDim) => {
+  const recon = useReconstructionStore()
+  const photo = { uuid: 'a', name: 'a', meta: { width: 4000, height: 3000 } }
+  useImagesStore().images = [photo]
+  recon.clouds = [{ id: 's', kind: 'sparse', cameras: new Map([['a', {}]]), points: [] }]
+  vi.spyOn(recon, 'keptDepthDetail').mockReturnValue(kept)
+  const { onDepthMapsRun } = useDialogRuns({ pipeline: usePipelineHost().pipeline })
+  await onDepthMapsRun(settings, shown)
+  expect(roomForRun).toHaveBeenLastCalledWith('depth', { sizes: [{ width: 4000, height: 3000 }], maxDim })
+})

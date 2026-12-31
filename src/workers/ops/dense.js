@@ -46,7 +46,7 @@ import {
   peakLiveRasterBytes,
 } from '../../core/dense/memBudget.js'
 import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
-import { depthPreflight, depthTiling } from '../../core/dense/depthPreflight.js'
+import { depthPreflight, depthTiling, planDepthViews } from '../../core/dense/depthPreflight.js'
 import { pluralize } from '../../core/textFormat.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { joinCloudParts } from '../../core/dense/cloudParts.js'
@@ -1258,6 +1258,7 @@ export function makeDenseOps({ rasterize }) {
   return {
     depthBackend,
     ...makeDepthMeasureOps({ rasterize }),
+    planDepthViews: ([input]) => ({ result: planDepthViews(input) }),
     computeDepthMaps,
     depthAck,
     depthStop,

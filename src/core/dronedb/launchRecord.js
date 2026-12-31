@@ -4,6 +4,7 @@
 
 import { LAUNCH_FUTURE_TOLERANCE_MS, LAUNCH_MAX_AGE_MS } from './protocol.js'
 import { isSafeDatasetPath, isSafeFolder, isSafeSegment } from './paths.js'
+import { AUTO_DETAIL } from '../dense/depthDetail.js'
 
 export const LAUNCH_RECORD_VERSION = 1
 
@@ -37,7 +38,7 @@ function photoOf(p) {
 function limitsOf(l, isProject) {
   if (!isObject(l) || !isAmount(l.memBudgetGb) || !isLimit(l.maxGigapixels)) return null
   // A project carries its own detail, so the record of one has none.
-  if (isProject ? l.detail !== null : !DETAILS.includes(l.detail)) return null
+  if (isProject ? l.detail !== null : ![AUTO_DETAIL, ...DETAILS].includes(l.detail)) return null
   if (!MESH_QUALITIES.includes(l.meshQuality)) return null
   if (!isAbsent(l.maxDetail) && !DETAILS.includes(l.maxDetail)) return null
   const { memBudgetGb, maxGigapixels, detail, meshQuality, maxDetail = null } = l

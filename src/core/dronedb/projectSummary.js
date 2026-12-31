@@ -5,13 +5,19 @@
 // utils/projectFile.js.
 import { imageFileSize } from '../io/imageDuplicates.js'
 import { DATASET_DOCUMENT_PATH, isSafeArchiveEntry } from '../io/projectArchive.js'
+import { AUTO_DETAIL } from '../dense/depthDetail.js'
 import { DEPTHMAP_DEFAULTS, DEPTHMAP_QUALITY_META } from '../defaults.user.js'
 import { DETAIL_SCALE, askedDepthScale, depthMapScale, mapPixels, nearestDetail } from './capacityGate.js'
 import { HUB_BUILD_NUMBER } from './hubBuild.js'
 
 export { DATASET_DOCUMENT_PATH }
 export const DATASET_SCHEMA = 1
-const DETAIL_LEVELS = DEPTHMAP_QUALITY_META.map((q) => q.id)
+// The details a project can be at: never the automatic one.
+const DETAIL_LEVELS = DEPTHMAP_QUALITY_META.map((q) => q.id).filter((id) => id !== AUTO_DETAIL)
+
+// Whether a run with these settings of the dialog had a detail or a size of its own.
+const namesDetail = (settings) =>
+  !!settings && ((settings.quality ?? DEPTHMAP_DEFAULTS.quality) !== AUTO_DETAIL || settings.maxDim > 0)
 
 /** A project or photo ID that is safe as the name of a file or folder. */
 export const isSafeId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)
@@ -51,7 +57,7 @@ function mappedSizes(records, placed) {
 
 /**
  * The detail a project is worked on at: that of its depth maps, else of its last Depth
- * Maps run or, for a project that has neither, null.
+ * Maps run or, for a project that has neither or whose run left the detail to WebSfM, null.
  *
  * @param {object[]} records photo records of project.json
  * @param {{ maps?: object[]|null, settings?: object|null }} made `maps` the entries of the
@@ -64,7 +70,7 @@ export function projectDetail(records, { maps, settings }, placed = null) {
   const photos = mappedSizes(records, placed)
   const scale =
     depthMapScale(maps ?? [], photos) ??
-    (settings ? askedDepthScale({ ...DEPTHMAP_DEFAULTS, ...settings }, photos) : null)
+    (namesDetail(settings) ? askedDepthScale({ ...DEPTHMAP_DEFAULTS, ...settings }, photos) : null)
   return scale ? nearestDetail(scale) : null
 }
 

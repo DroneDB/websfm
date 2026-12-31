@@ -62,11 +62,13 @@ stage and points out weak spots, such as images with few matches. See
 [Quality Report](guide:quality-report).
 
 ## 5 · Compute depth maps
-**Reconstruct ▸ Depth Maps**, keep **Medium**, **Run**. For every photo, WebSfM now
-estimates the distance to every pixel, using its neighbours ([depth map](help:depth-map)).
-This is the slowest step. With a graphics card (WebGPU, available in current Chrome
-and Edge) it takes under a minute. Without one it runs on the processor's cores, and the
-log says *using WASM (CPU)*: then choose **Low**, which takes about a minute on an
+**Reconstruct ▸ Depth Maps**, choose **Medium**, **Run**. For your own projects keep
+**Automatic**, which takes High where your computer makes it in good time; the times
+and sizes below are those of Medium. For every photo, WebSfM now estimates the
+distance to every pixel, using its neighbours ([depth map](help:depth-map)). This is
+the slowest step. With a graphics card (WebGPU, available in current Chrome and Edge)
+it takes under a minute. Without one it runs on the processor's cores, and the log
+says *using WASM (CPU)*: then choose **Low**, which takes about a minute on an
 eight-core machine instead of several at Medium. Low still makes a usable cloud, DEM
 and orthophoto, at about 40 cm per pixel instead of 18 cm.
 

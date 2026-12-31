@@ -59,6 +59,7 @@ import { encodeSfmInputParts } from './sfmInputDump.js'
 import { truthInputs } from './truthInputs.js'
 import { demToGeoTiff } from '/src/core/products/exporters.js'
 import { crsTagInfo } from '/src/core/products/geotiff.js'
+import { AUTO_DETAIL, BENCH_DETAIL } from '/src/core/dense/depthDetail.js'
 import { emptyFiducialCalibration, calibratedFiducialPairs } from '/src/core/sfm/fiducialModel.js'
 import {
   fitFiducialTransform,
@@ -1540,7 +1541,9 @@ window.bench = {
   // `useGpu` are Settings ▸ Compute for this stage (setCompute, e.g. to exercise the quality
   // step-down); other keys that are no setting are `depth.…` flags (setFlags).
   async depth(opts = {}) {
-    const run = await runStage('run_depth', 'compute-depth', 'depth', opts)
+    // A measurement names its detail: unset is Medium here, never the app's automatic choice.
+    if (opts.quality === AUTO_DETAIL) throw new Error('depth: a bench run names its detail, not "auto"')
+    const run = await runStage('run_depth', 'compute-depth', 'depth', { quality: BENCH_DETAIL, ...opts })
     return { ...run, depthMaps: recon.depthMapCount }
   },
 

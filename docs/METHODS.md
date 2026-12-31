@@ -2102,6 +2102,24 @@ processor that made both, where that share can be one (`geomShareRange`). The lo
 now and then, and a notice once where a
 Full run on the GPU turns out to take long.
 
+**Automatic detail.** Quality left to WebSfM (`core/dense/depthDetail.js`,
+`stores/reconstruction/depthDetail.js`) is High where the limits of the computer, the memory
+and the free storage take High and its depth maps are estimated at no more than
+`depthHighMaxS`, else Medium, also where there is no estimate. The memory must take the maps
+at their full size at High, and fusion their cloud in as many slabs as it takes, with no
+coarser merge cell; before there are maps the cloud is taken as one cell for `depthHighViews`
+pixels of them. The time is the speed measured as above, on a photo at Medium's size, by the
+units of High. A whole photo is timed there wherever the time limit takes it, also where it
+takes longer than 2 s, as many computers time none at the size of High. The project keeps the
+choice (`depthDetail`), and a continued run and a later automatic one on the same photos and
+Region take it again; with other photos or another Region it is made anew. A detail picked by
+hand counts for its run alone. A kept choice past the limits of the computer counts as none.
+After a run made by one processor its own speed, that of the first pass, takes the place of
+the timed one (`depthChoice.js` `keepDepthPace`), as another program can hold up a timing:
+from `depthPaceMaps` maps timed, at Medium's size or a larger one. A small map takes longer
+for each pixel, so a speed tells no time of maps with more than `sizeReach` times the pixels,
+and a photo is timed again.
+
 **Fast** is best-K view selection in one pass. **Full** is ACMH view selection, then a
 planar-prior pass, then a geometric-consistency pass; each step raises the dense cloud's
 accuracy and completeness, for ~2–3× Fast's depth time on the GPU. ACMH on the CPU is two orders of

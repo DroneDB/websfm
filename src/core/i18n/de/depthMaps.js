@@ -11,6 +11,7 @@ export default {
   },
   quality: {
     label: 'Qualität',
+    auto: { label: 'Automatisch', blurb: 'Hoch, wenn es schnell geht und passt, sonst Mittel' },
     low: { label: 'Niedrig', blurb: '⅛ Original · am schnellsten' },
     medium: { label: 'Mittel', blurb: '¼ Original · ausgewogen' },
     high: { label: 'Hoch', blurb: '½ Original · dichter, langsamer' },
@@ -92,6 +93,26 @@ export default {
     minNcc: {
       label: 'Minimale NCC',
       hint: 'Absolute photometrische Untergrenze je Pixel (0–1). Der Kostenfilter der dichten Punktwolke ist darüber nur eine lockere Absicherung.',
+    },
+  },
+  auto: {
+    title: 'Detailstufe der Tiefenkarten',
+    line: 'Automatische Detailstufe {detail}: {why}.',
+    pending:
+      'Automatisch: Hoch oder Mittel, gewählt durch eine kurze Zeitmessung nach dem Start und angezeigt, bevor die Karten entstehen.',
+    withNotice: '{line} {notice}',
+    replaces:
+      '{n, plural, one {Die gespeicherte Tiefenkarte hat} other {Die # gespeicherten Tiefenkarten haben}} eine andere Detailstufe oder Größe und {n, plural, one {wird} other {werden}} neu berechnet.',
+    start: 'Mit {detail} starten',
+    use: '{detail} verwenden',
+    reason: {
+      kept: 'sie wurde für diese Fotos schon gewählt',
+      estimate: 'die Tiefenkarten in Hoch werden auf {time} geschätzt',
+      slow: 'die Tiefenkarten in Hoch werden auf {time} geschätzt, mehr als {limit}',
+      noEstimate: 'die Dauer in Hoch lässt sich auf diesem Computer nicht schätzen',
+      limits: 'Hoch überschreitet die Grenzen dieses Computers',
+      memory: 'mit dem Speicherbudget liefe Hoch nicht ohne eine gröbere Punktwolke',
+      storage: 'der freie Speicherplatz reicht nicht für Hoch',
     },
   },
   notice: {

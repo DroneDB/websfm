@@ -13,6 +13,7 @@ import { createWorkflow, createWorkflowBlock } from '../core/workflow.js'
 import { DEPTHMAP_DEFAULTS, MESH_DEFAULTS, MESH_PRESETS } from '../core/defaults.user.js'
 import { fitDepthQuality } from '../core/dense/depthMap.js'
 import { workingPixels } from '../core/dense/memBudget.js'
+import { journalKey } from '../core/runJournal.js'
 import { confirmDialog } from './useConfirmations.js'
 import { useComputeSettings } from './useComputeSettings.js'
 import { useDialogSettings } from './useDialogSettings.js'
@@ -79,6 +80,24 @@ describe('a step that does not fit', () => {
     const placed = new Map(Array.from({ length: 60 }, (_, i) => [`u${i}`, {}]))
     useReconstructionStore().clouds = [{ id: 's', kind: 'sparse', cameras: placed, points: [] }]
     await pipeline.runComputeDepthMaps({ quality: 'medium' })
+    expect(runs.depth).toHaveBeenCalledOnce()
+  })
+
+  // High was kept for these photos, by a computer that takes it.
+  it.each([
+    ['kept as it is within the limits', { ...LIMITS, maxGigapixels: 1 }, 'high'],
+    ['chosen again past them', LIMITS, null],
+  ])('is no kept detail of an automatic run: %s', async (_, limits, kept) => {
+    const { pipeline, runs, projects } = open(60, { limits })
+    const recon = useReconstructionStore()
+    const uuids = useImagesStore().images.map((im) => im.uuid)
+    const R = [[1, 0, 0], [0, 1, 0], [0, 0, 1]] // prettier-ignore
+    const camera = { R, t: [0, 0, 0], K: { fx: 4000, fy: 4000, cx: 2736, cy: 1824 } }
+    recon.clouds = [{ id: 's', kind: 'sparse', cameras: new Map(uuids.map((uuid) => [uuid, camera])), points: [] }]
+    const work = journalKey({ photos: [...uuids].sort(), region: null })
+    projects.projects[0].depthDetail = { detail: 'high', work }
+    expect(recon.keptDepthDetail()).toBe(kept)
+    await pipeline.runComputeDepthMaps({ quality: 'auto' })
     expect(runs.depth).toHaveBeenCalledOnce()
   })
 

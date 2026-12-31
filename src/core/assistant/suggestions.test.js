@@ -37,7 +37,7 @@ describe('checkSuggestion', () => {
 
   it("holds a select to its options and a number to its range, from the dialog's run stage", () => {
     const bad = checkSuggestion([{ key: 'quality', value: 'extreme', reason: '' }], dialog('depth-maps'))
-    expect(bad.error).toMatch(/quality: is one of low, medium, high, ultra/)
+    expect(bad.error).toMatch(/quality: is one of auto, low, medium, high, ultra/)
     expect(checkSuggestion([{ key: 'maxSources', value: '0' }], dialog('depth-maps')).error).toMatch(/at least 1/)
     const ok = checkSuggestion([{ key: 'quality', value: 'HIGH' }], dialog('depth-maps'))
     expect(ok.rows[0]).toMatchObject({ from: DEPTHMAP_DEFAULTS.quality, to: 'high' })

@@ -207,7 +207,7 @@ describe('recipe text parsing', () => {
     expect(byLine[2]).toMatch(/unknown block “reconstrct”/)
     expect(byLine[3]).toMatch(/has no setting “presett”/)
     expect(byLine[4]).toMatch(/expected a number/)
-    expect(byLine[5]).toMatch(/expected one of low, medium, high, ultra/)
+    expect(byLine[5]).toMatch(/expected one of auto, low, medium, high, ultra/)
     expect(byLine[6]).toMatch(/no block is named “nowhere”/)
     expect(byLine[7]).toMatch(/given twice/)
     expect(byLine[8]).toMatch(/not a setting/)

@@ -10,6 +10,7 @@ import { timeFor, timeText } from '../runTimes.js'
 import { project } from './denseGeometry.js'
 import { cropK, cropPlane } from './depthTiles.js'
 import { depthRangeOf } from './depthMap.js'
+import { workingPixels } from './memBudget.js'
 
 const D = scoped('depthMaps')
 
@@ -19,6 +20,15 @@ export const depthStep = (method) => `depth-${method}`
 // A unit of depth-map work is one working pixel matched against one source view in the
 // first pass. `maps` = [{ uuid, pixels, sources }].
 const passUnits = (maps) => maps.reduce((a, m) => a + m.pixels * m.sources, 0)
+
+/** The work of each of `images`' maps at a working size, as `maps` below takes it: those of
+ *  `indices` that have a source view (`views`: depthMap.js depthRunViews). */
+export const depthMapWork = (images, views, indices, maxDim) =>
+  indices.flatMap((i) => {
+    const im = images[i]
+    const sources = views.get(i).length
+    return sources ? [{ uuid: im.uuid, pixels: workingPixels(im.width, im.height, maxDim), sources }] : []
+  })
 
 /**
  * The units a run in `phase` (its journal's) has left: `now` in the pass under way, `later` in
@@ -39,6 +49,9 @@ export function depthUnitsLeft(
   return { now: phase === 'pass2' ? share * without(saved, kept) : 0, later: 0 }
 }
 
+/** The pixels of the largest of `maps`, 0 for none. */
+export const largestMap = (maps) => maps.reduce((most, m) => Math.max(most, m.pixels), 0)
+
 /**
  * The `work` of decide() for one method over `maps`: `settings` as the run resolved them
  * for it ({ window, windowStep, iterations }), `processors` those that can run here,
@@ -54,6 +67,7 @@ export function depthWork(method, { maps, settings, processors, workers = 1, gpu
     processors,
     workers,
     unitCost: { gpu: cost, cpu: cost },
+    size: largestMap(maps),
     gpuTooSmall,
     equalResults: false,
   }

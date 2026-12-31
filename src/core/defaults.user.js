@@ -315,7 +315,9 @@ export const RECONSTRUCT_PRESET_META = ['low', 'medium', 'high'].map((id) => ({
 // NOTE: values here are UI units; the modal's run() transforms some before dispatch
 // (filterRelTol is a %, ÷100 on run; maxDim/bestK null ⇒ store/worker auto-derive).
 export const DEPTHMAP_DEFAULTS = {
-  quality: 'medium', // low = ⅛, medium = ¼, high = ½, ultra = full native
+  // auto = High or Medium, as the computer takes it (core/dense/depthDetail.js);
+  // low = ⅛, medium = ¼, high = ½, ultra = full native
+  quality: 'auto',
   maxDim: null, // advanced override; null ⇒ derive from quality
   // Source views per image and PatchMatch sweeps: 6 → 10 and 3 → 5 on 2026-10-25. ETH3D
   // (six scenes, from the ground-truth cameras, ETH3D's own evaluator) mean F1 @2 cm
@@ -373,8 +375,8 @@ export const DEPTHMAP_MIN_CONSISTENT_AUTO = { object: 1, aerial: 2 }
 
 // Depth-map quality cards. Unlike the other presets these are NOT deltas — `quality` is
 // itself a first-class setting the store resolves to a working resolution; the cards are
-// a nicer picker over its four values (there is no "custom" quality).
-export const DEPTHMAP_QUALITY_META = ['low', 'medium', 'high', 'ultra'].map((id) => ({
+// a nicer picker over its values (there is no "custom" quality).
+export const DEPTHMAP_QUALITY_META = ['auto', 'low', 'medium', 'high', 'ultra'].map((id) => ({
   id,
   label: msg(`depthMaps.quality.${id}.label`),
   blurb: msg(`depthMaps.quality.${id}.blurb`),

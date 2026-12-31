@@ -9,7 +9,6 @@ import { holdToTextureLimit, nativeLongSide, qualityToMaxDim } from '../../core/
 import { depthMapWork, depthUnitsLeft, plausibleGeomShare } from '../../core/dense/depthDecision.js'
 import { depthBudgets, planRunSize } from '../../core/dense/depthPreflight.js'
 import { depthRunShape } from '../../core/dense/depthReuse.js'
-import { sourceReach } from '../../core/dense/depthTiles.js'
 import { depthMapSize, depthVramMap } from '../../core/dense/depthVramMap.js'
 import { fusionFitsAsAsked } from '../../core/dense/fusionPlan.js'
 import { capacityCheck, DETAIL_SCALE } from '../../core/dronedb/capacityGate.js'
@@ -30,17 +29,16 @@ export function depthGeomShare({ key, backend }) {
 // The working size of the maps at High.
 const highMaxDim = (images) => qualityToMaxDim(HIGH_DETAIL, nativeLongSide(images.map((meta) => ({ meta }))))
 
-// The memory budget takes the depth maps at their size at High, on the GPU (`onGpu`) or the
-// CPU, and fusion their cloud.
-function fitsMemory({ images, uses, depths, mapped, settings, info, gpuLimits, persisting }, onGpu) {
+// The memory budget takes the depth maps at their size at High, and fusion their cloud. A run
+// that can use the GPU is planned there, which holds no less than the CPU, where it may go yet.
+function fitsMemory({ images, uses, reach, mapped, settings, info, useGpu: onGpu, gpuLimits, persisting }) {
   const maxDim = highMaxDim(images)
   const method = settings.method && settings.method !== 'auto' ? settings.method : onGpu ? 'full' : 'fast'
   const shape = depthRunShape(settings, { method, maxDim })
-  const { window } = shape
   const fit = planRunSize({
     images,
     uses,
-    reach: () => sourceReach(images, uses, depths, window),
+    reach,
     settings,
     onGpu,
     texLimit: info.maxTextureDim,
@@ -95,10 +93,12 @@ function isUntimed({ rates, backend }) {
  * as nothing was measured yet.
  *
  * @param {object} p
- * @param {string | null} p.kept     the detail the project keeps (depthDetail.js keptDetail)
+ * @param {string | null} p.kept     what the project keeps for this work (depthDetail.js
+ *                                   keptDetail)
  * @param {object[]} p.images        every photo of the run as the worker takes it
  * @param {Map} p.views              each photo's source views; `uses`, in run order, and
- *                                   `depths` as the run plans with them
+ *                                   `reach()` as the run plans with them (depthPreflight.js
+ *                                   planDepthViews)
  * @param {number[]} p.mapped        the indices of the photos that get a map
  * @param {object} p.settings        the run's settings, its memory budget among them
  * @param {object} p.info            the depth worker's { maxTextureDim }
@@ -119,11 +119,9 @@ export async function chooseDepthDetail(p) {
     memory: true,
     storage: true,
   }
-  if (facts.limits) facts.memory = fitsMemory(p, p.useGpu)
+  if (facts.limits) facts.memory = fitsMemory(p)
   if (facts.limits && facts.memory) facts.storage = await fitsStorage({ images, mapped })
   if (!(facts.limits && facts.memory && facts.storage)) return pickDepthDetail(facts)
   const choice = await p.speed()
-  // The run goes to the CPU all the same, where a map holds other memory.
-  if (p.useGpu && choice.backend === CPU && !fitsMemory(p, false)) return pickDepthDetail({ ...facts, memory: false })
   return { ...pickDepthDetail({ ...facts, seconds: secondsAtHigh(p, choice) }), untimed: isUntimed(choice) }
 }

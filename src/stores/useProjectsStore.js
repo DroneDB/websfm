@@ -509,11 +509,13 @@ export const useProjectsStore = defineStore('projects', () => {
     return data
   }
 
-  // The detail a project's depth maps are made at, so that a continued or repeated run uses
-  // the same (core/dense/depthDetail.js). A project that is not kept holds it in memory.
+  // The automatic detail chosen for a project's depth maps and what it was chosen for
+  // ({ detail, work }), so that a continued or repeated run uses the same (core/dense/
+  // depthDetail.js). A project that is not kept holds it in memory.
   async function setDepthDetail(id, depthDetail) {
     const p = projects.value.find((p) => p.id === id)
-    if (!p || p.depthDetail === depthDetail) return
+    const { detail, work } = p?.depthDetail ?? {}
+    if (!p || (detail === depthDetail.detail && work === depthDetail.work)) return
     p.depthDetail = depthDetail
     if (!persistenceAvailable.value) return
     await opfs.updateProject(id, (data) => ({ ...data, depthDetail }))

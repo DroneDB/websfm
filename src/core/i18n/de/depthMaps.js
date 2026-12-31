@@ -101,10 +101,12 @@ export default {
     pending:
       'Automatisch: Hoch oder Mittel, gewählt durch eine kurze Zeitmessung nach dem Start und angezeigt, bevor die Karten entstehen.',
     withNotice: '{line} {notice}',
+    replaces:
+      '{n, plural, one {Die gespeicherte Tiefenkarte hat} other {Die # gespeicherten Tiefenkarten haben}} eine andere Detailstufe oder Größe und {n, plural, one {wird} other {werden}} neu berechnet.',
     start: 'Mit {detail} starten',
     use: '{detail} verwenden',
     reason: {
-      kept: 'die Tiefenkarten dieses Projekts wurden damit berechnet',
+      kept: 'sie wurde für diese Fotos schon gewählt',
       estimate: 'die Tiefenkarten in Hoch werden auf {time} geschätzt',
       slow: 'die Tiefenkarten in Hoch werden auf {time} geschätzt, mehr als {limit}',
       noEstimate: 'die Dauer in Hoch lässt sich auf diesem Computer nicht schätzen',

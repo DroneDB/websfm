@@ -21,7 +21,7 @@ import { useStorageForecast } from './useStorageForecast.js'
 import { isImageEnabled } from '../core/imageEnabled.js'
 import { qualityToMaxDim } from '../core/dense/depthMap.js'
 import { FORECAST_VIEWS } from '../core/storageForecast.js'
-import { detailName } from '../core/dense/depthDetail.js'
+import { detailName, withDetail } from '../core/dense/depthDetail.js'
 import { holdCloudArrays } from '../stores/reconstruction/cloudLod.js'
 
 // What each run-style dialog does on Run, lifted out of App.vue: close the dialog,
@@ -183,7 +183,8 @@ export function useDialogRuns({
   // `shownDetail`: the automatic detail that the dialog showed, or null.
   async function onDepthMapsRun(settings, shownDetail = null) {
     depthMapsOpen.value = false
-    if (!(await roomForRun('depth', depthInput(settings)))) return
+    const run = withDetail(settings, () => shownDetail ?? reconstructionStore.keptDepthDetail())
+    if (!(await roomForRun('depth', depthInput(run)))) return
     startRunTime('depth')
     runComputeDepthMaps(settings, { confirmStart: confirmDepthStart, shownDetail })
   }

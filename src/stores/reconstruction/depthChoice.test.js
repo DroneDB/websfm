@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { chooseDepthRun, expectedDepthMethod } from './depthChoice.js'
+import { chooseDepthRun, expectedDepthMethod, keepDepthPace } from './depthChoice.js'
 import * as workers from '../../workers/computeClient.js'
 import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
 import { CPU, GPU, REASONS } from '../../core/computeDecision.js'
@@ -192,6 +192,13 @@ describe('chooseDepthRun', () => {
     const whole = await choose({ rates: { gpu: 100 }, whole: 'slow', forTime: true })
     expect([whole.measured, timeFor(whole.rates, 'gpu', 1000).seconds]).toEqual([['full gpu'], 10])
     expect((await choose({ forTime: true })).measured).toEqual([])
+  })
+
+  it('takes the speed of a run in place of the timing before it, and leaves the other processor', async () => {
+    const timed = await choose({ rates: { gpu: 100, cpu: 5 }, whole: false })
+    keepDepthPace(timed, { gpu: true, rate: 250 }, work())
+    const { rates, measured } = await choose({ forTime: true })
+    expect([rates.gpu, rates.cpu, rates.crop, measured]).toEqual([250, 5, { cpu: true }, []])
   })
 
   // A weak GPU, by the measurement itself: its first call takes more than half the time limit,

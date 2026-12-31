@@ -1,13 +1,12 @@
 // The detail of the depth maps where it is left to WebSfM ('auto'): High where the limits
 // and the memory and storage of the computer take it and its depth maps are estimated to be
-// made in good time, else Medium. A project keeps the detail that its depth maps were made
-// at, so a continued or repeated run uses the same. Pure; the facts are gathered by
-// stores/reconstruction/depthDetail.js.
+// made in good time, else Medium. A project keeps what was chosen for its photos and Region,
+// so a continued or repeated run uses the same; a detail picked by hand counts for its run
+// alone. Pure; the facts are gathered by stores/reconstruction/depthDetail.js.
 
 import { DENSE_TUNING } from '../tuning.js'
 import { msg, scoped } from '../i18n/msg.js'
 import { roughDuration } from '../runTimes.js'
-import { DETAILS, DETAIL_SCALE } from '../dronedb/capacityGate.js'
 
 const A = scoped('depthMaps.auto')
 
@@ -20,13 +19,15 @@ export const BENCH_DETAIL = 'medium'
 
 export const detailName = (detail) => msg(`depthMaps.quality.${detail}.label`)
 
-/** The detail a project has: the one it keeps, else (a project that kept none) that of the
- *  run that made its depth maps (`made`), unless their `scale` is known and is not that
- *  detail's, as after a size set by hand; null for neither. */
-export function keptDetail(kept, made, scale = null) {
-  const own = scale == null || scale === DETAIL_SCALE[made] ? made : null
-  return [kept, own].find((d) => DETAILS.includes(d)) ?? null
-}
+/** What a project keeps of an automatic choice (`record`: { detail, work }), where it was made
+ *  for this `work` (the photos that get maps and the Region, as one key); else null. */
+export const keptDetail = (record, work) =>
+  record?.work === work && [HIGH_DETAIL, BASE_DETAIL].includes(record.detail) ? record.detail : null
+
+/** The settings of a run with a real detail: where it is left to WebSfM, `kept()`, or the least
+ *  it takes. */
+export const withDetail = (settings, kept) =>
+  settings?.quality === AUTO_DETAIL ? { ...settings, quality: kept() ?? BASE_DETAIL } : settings
 
 /**
  * @param {object} p
@@ -67,10 +68,11 @@ export const detailLine = (choice) => A('line', { detail: detailName(choice.deta
 /**
  * What to tell before the maps start where the dialog did not show the choice: { title, message, detail, other } (`other`: the detail offered in its
  * place). `notice`: what the run has to tell beside it (depthDecision.js depthNotice), whose
- * title then stands, or null.
+ * title then stands, or null. `replaced`: how many saved maps of another detail or size it replaces.
  */
-export function detailNotice(choice, notice = null) {
-  const line = detailLine(choice)
+export function detailNotice(choice, notice = null, replaced = 0) {
+  const own = detailLine(choice)
+  const line = replaced ? A('withNotice', { line: own, notice: A('replaces', { n: replaced }) }) : own
   return {
     title: notice?.title ?? A('title'),
     message: notice ? A('withNotice', { line, notice: notice.message }) : line,

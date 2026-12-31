@@ -2111,8 +2111,11 @@ coarser merge cell; before there are maps the cloud is taken as one cell for `de
 pixels of them. The time is the speed measured as above, on a photo at Medium's size, by the
 units of High. A whole photo is timed there wherever the time limit takes it, also where it
 takes longer than 2 s, as many computers time none at the size of High. The project keeps the
-detail that its depth maps are made at, whoever chose it, and a later automatic run takes the
-same.
+choice (`depthDetail`), and a continued run and a later automatic one on the same photos and
+Region take it again; with other photos or another Region it is made anew. A detail picked by
+hand counts for its run alone. After a run made by one processor its own speed, that of the
+first pass, takes the place of the timed one (`depthChoice.js` `keepDepthPace`), as another
+program can hold up a timing.
 
 **Fast** is best-K view selection in one pass. **Full** is ACMH view selection, then a
 planar-prior pass, then a geometric-consistency pass; each step raises the dense cloud's

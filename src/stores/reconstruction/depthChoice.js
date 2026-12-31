@@ -153,6 +153,18 @@ export async function chooseDepthRun({
   return { method, backend: decision.backend, reason, rates, adapter: name, decision, key, abandoned }
 }
 
+/**
+ * Keep the speed of a run's own maps for the next one: that of its first pass, in units a
+ * second, made by one processor (`gpu` or not). It takes the place of the timing before the
+ * run, which another program may have held up. `choice`: chooseDepthRun's; `work`: decide()'s,
+ * of the run.
+ */
+export function keepDepthPace({ key, method, rates }, { gpu, rate }, work) {
+  const [own, other] = gpu ? ['gpu', 'cpu'] : ['cpu', 'gpu']
+  const known = { rate: rates?.[other] ?? null, crop: rates?.crop?.[other] }
+  keepRates(key, depthStep(method), rateEntry({ [own]: { rate }, [other]: known }), work, null)
+}
+
 /** The method Auto would run here now, from what is already known (nothing is measured):
  *  what Build Depth Maps shows before Run. `useGpu`: Settings ▸ Compute. `sizes`: the photos'
  *  ({ width, height }), and `settings` the dialog's: with them a GPU that takes the maps in no

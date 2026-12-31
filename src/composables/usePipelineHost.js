@@ -41,7 +41,7 @@ import {
   fittingDetail,
   isAlignmentStep,
 } from '../core/dronedb/capacityGate.js'
-import { AUTO_DETAIL, BASE_DETAIL, detailName } from '../core/dense/depthDetail.js'
+import { detailName, withDetail } from '../core/dense/depthDetail.js'
 
 // The steps as the log names them, with the console source of each.
 const STEPS = {
@@ -166,9 +166,8 @@ function createRunGuards({ interactive }) {
   const depthScale = (settings) => askedDepthScale(settings, placedPhotos())
 
   // The automatic detail takes High only within the limits: its least is what is checked,
-  // unless the project keeps a detail already.
-  const withDetail = (settings) =>
-    settings?.quality === AUTO_DETAIL ? { ...settings, quality: recon.keptDepthDetail() ?? BASE_DETAIL } : settings
+  // unless the project keeps one for these photos already.
+  const asRun = (settings) => withDetail(settings, recon.keptDepthDetail)
 
   function stop(step, verdict, rerun) {
     const reason = reasonOf(step, verdict)
@@ -199,9 +198,9 @@ function createRunGuards({ interactive }) {
   return {
     limits: projectLimits,
     projectId: () => projects.currentProjectId,
-    depthScale: (settings) => depthScale(withDetail(settings)),
+    depthScale: (settings) => depthScale(asRun(settings)),
     check(step, asked) {
-      const settings = withDetail(asked)
+      const settings = asRun(asked)
       const limits = projectLimits()
       if (!limits) return null
       const scale = step === 'depth' ? depthScale(settings) : mapScale()

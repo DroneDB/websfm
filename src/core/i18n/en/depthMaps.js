@@ -100,10 +100,12 @@ export default {
     line: 'Automatic detail {detail}: {why}.',
     pending: 'Automatic: High or Medium, chosen by a short timing after you start, and shown before the maps are made.',
     withNotice: '{line} {notice}',
+    replaces:
+      '{n, plural, one {The # saved depth map has} other {The # saved depth maps have}} another detail or size and {n, plural, one {is} other {are}} made again.',
     start: 'Start at {detail}',
     use: 'Use {detail}',
     reason: {
-      kept: 'the depth maps of this project were made at it',
+      kept: 'it was chosen before for these photos',
       estimate: 'the depth maps at High are estimated at {time}',
       slow: 'the depth maps at High are estimated at {time}, more than {limit}',
       noEstimate: 'the time at High cannot be estimated on this computer',

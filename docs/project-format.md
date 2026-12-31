@@ -71,7 +71,7 @@ cannot be recomputed at all.
 
 | Path | Written by | Contents | Recompute |
 | --- | --- | --- | --- |
-| `project.json` | `useImagesStore`, `useProjectsStore` | name, scene type, CRS (and fetched CRS definitions), the detail its depth maps are made at (`depthDetail`; absent: none kept), the image list with each image's metadata and status (with the fiducial marks Detect Fiducials left to review, `fiducialDrafts`; absent: none; and its `note`, absent: none), image groups, `formatVersion`, `newestAppVersion` | user data |
+| `project.json` | `useImagesStore`, `useProjectsStore` | name, scene type, CRS (and fetched CRS definitions), the automatic detail chosen for its depth maps (`depthDetail`: `detail` and `work`, a key of the photos and the Region it was chosen for; absent: none kept), the image list with each image's metadata and status (with the fiducial marks Detect Fiducials left to review, `fiducialDrafts`; absent: none; and its `note`, absent: none), image groups, `formatVersion`, `newestAppVersion` | user data |
 | `project.json`, in an image record | `useImagesStore` (ingest), `useProjectsStore` | for a photo that came from a DroneDB dataset: `originalName` (its file name there), `datasetPath` (its path in the dataset) and `hash` (the hash of that dataset entry). All three are optional; absent: the photo was added from this computer | user data |
 | `data/sensors.json` | `useSensorsStore` | cameras: size, pixel size, focal length, principal point, distortion, fiducial or reseau calibration | user data |
 | `images/<uuid>` | `useImagesStore` (ingest) | the original photos, as imported | user data |

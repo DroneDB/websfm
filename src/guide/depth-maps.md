@@ -21,8 +21,8 @@ cross-view check before fusion.
 <!-- param: quality  default: Automatic -->
 **Automatic** takes **High** when its depth maps are estimated at 30 minutes or less, the
 memory budget takes it with no coarser point cloud and the free storage holds it, else
-**Medium**. It is shown with its reason before the start, and the project keeps the detail
-for later runs. **Medium** works at a quarter of the native resolution, **High** at a half.
+**Medium**. It is shown with its reason before the start, and stays for later automatic runs
+on the same photos and Region. A quality you pick yourself counts for that run. **Medium** works at a quarter of the native resolution, **High** at a half.
 **Low** is a preview; **Ultra** costs the most. A photo too large for one pass (past the GPU's texture limit or its memory)
 runs in tiles, which can change the map slightly; a notice says so. If the quality still doesn't fit the memory
 budget, the run works at the largest size that does and says so in the log; on very

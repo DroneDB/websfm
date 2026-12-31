@@ -82,6 +82,17 @@ describe('a step that does not fit', () => {
     expect(runs.depth).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['stopped where High is kept for its photos', 'high', 0],
+    ['started where the detail is still to be chosen', null, 1],
+  ])('at the automatic detail is %s', async (_, kept, started) => {
+    const { pipeline, runs } = open(60)
+    vi.spyOn(useReconstructionStore(), 'keptDepthDetail').mockReturnValue(kept)
+    const result = await pipeline.runComputeDepthMaps({ quality: 'auto' })
+    expect(runs.depth).toHaveBeenCalledTimes(started)
+    if (kept) expect(result.reason).toContain('Medium detail fits')
+  })
+
   // The one photo of 20 MP is not placed, so it gets no map and does not set the size of the others'.
   it.each([
     ['medium', 'started'],

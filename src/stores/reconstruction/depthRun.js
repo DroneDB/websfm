@@ -45,6 +45,7 @@ import {
   depthGpuAgain as workerDepthGpuAgain,
   depthStop as workerDepthStop,
   measureDepthMaps as workerMeasureDepthMaps,
+  planDepthViews,
   POOL_SIZE,
   cancelRun,
   isWorkerCrash,
@@ -82,6 +83,7 @@ import {
   depthCameraKey,
 } from '../../core/dense/depthReuse.js'
 import { sourceReach } from '../../core/dense/depthTiles.js'
+import { regionCopy } from '../../core/products/region.js'
 import { photosSeeingRegion, mapsToMake, regionKey, photosLeftOut } from '../../core/dense/regionPhotos.js'
 import { reserveFor, stepSettings, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
@@ -104,8 +106,7 @@ import { backendName, madeText } from '../../core/leftGpu.js'
 import { createGpuLeave, NOTICE_MS } from '../leftGpu.js'
 import { showToast } from '../../composables/useToasts.js'
 import { decisionText, keepGeomShare, machineFor } from '../stepDecision.js'
-import { depthMapScale } from '../../core/dronedb/capacityGate.js'
-import { chooseDepthRun } from './depthChoice.js'
+import { chooseDepthRun, keepDepthPace } from './depthChoice.js'
 import { chooseDepthDetail, depthGeomShare } from './depthDetail.js'
 import { createFirstPassRelease } from './depthRelease.js'
 
@@ -271,41 +272,52 @@ export function createDepthRun({
     return region ? photosSeeingRegion(photos, region).length : photos.length
   }
 
-  // The detail that the project's depth maps have (core/dense/depthDetail.js).
-  const keptDepthDetail = () =>
-    keptDetail(
-      projects.currentProject?.depthDetail,
-      depthSummary.value?.settings?.quality,
-      depthMapScale(
-        depthMapsMeta.value,
-        images.value.map(({ uuid, meta }) => ({ uuid, width: meta?.width, height: meta?.height })),
-      ),
+  // What an automatic detail is kept for: the photos that get a map, and the Region.
+  const detailWork = (photos, region) =>
+    journalKey({ photos: photos.map((photo) => photo.uuid).sort(), region: regionKey(region) })
+  const keptChoice = (work) => keptDetail(projects.currentProject?.depthDetail, work)
+  // The photos of a run now: every one of them, the indices of those that get a map, and `work`.
+  function photosNow() {
+    const photos = posedPhotos()
+    const active = activeRegion()
+    const region = active ? regionCopy(active) : null
+    const mapped = region ? photosSeeingRegion(photos, region) : photos.map((_, i) => i)
+    const work = detailWork(
+      mapped.map((i) => photos[i]),
+      region,
     )
+    return { photos, region, mapped, work }
+  }
+  // The detail that an automatic run would take again, or null where one is still to be chosen.
+  const keptDepthDetail = () => (projects.currentProject?.depthDetail ? keptChoice(photosNow().work) : null)
 
   // The limits of the computer, for a project that has them.
   const computerLimits = () => projects.currentProject?.dataset?.limits ?? null
 
   // What the automatic detail would be now, for the dialog before Run: chooseDepthDetail on
-  // the facts of a run, with nothing measured. `asked`: what Run would hand over.
+  // the facts of a run, with nothing measured. `asked`: what Run would hand over. `memo`: an
+  // object of the caller's, for as long as the model, its photos and the Region are the same:
+  // what follows from them alone is kept in it, as each change of a setting asks again.
   // → null without a model to make maps of.
-  async function previewDepthDetail(asked) {
-    const kept = keptDepthDetail()
-    if (kept) return chooseDepthDetail({ kept })
+  async function previewDepthDetail(asked, memo = {}) {
     const cloud = mainSparseCloud.value
-    const photos = posedPhotos()
+    const { photos, region, mapped, work: of } = (memo.now ??= photosNow())
     if (!cloud || !photos.length) return null
+    const kept = keptChoice(of)
+    if (kept) return chooseDepthDetail({ kept })
     const settings = { ...stepSettings(asked, { gpu: !!asked.useGpu }), quality: BASE_DETAIL }
-    const sparse = packSparseForDense(cloud.points)
-    const { maxSources, minAngleDeg } = depthMapSettings(settings)
-    const {
-      views,
-      uses: usesInOrder,
-      index,
-    } = depthRunViews({ images: photos, sparse, maxSources: Math.min(16, maxSources), minAngleDeg })
-    const { uses } = depthRunOrderFor(photos, usesInOrder)
-    const region = withRegion({}).region
+    const { maxSources, minAngleDeg, window } = depthMapSettings(settings)
     const sceneType = projects.currentSceneType ?? null
-    const mapped = region ? photosSeeingRegion(photos, region) : photos.map((_, i) => i)
+    const input = { maxSources: Math.min(16, maxSources), minAngleDeg, window, region, sceneType }
+    const key = JSON.stringify([input.maxSources, minAngleDeg, window])
+    if (memo.key !== key) {
+      memo.key = key
+      memo.plan = planDepthViews({ images: photos, sparse: packSparseForDense(cloud.points), ...input })
+    }
+    const { views, uses, reach } = await memo.plan.catch((err) => {
+      memo.key = null // asked again the next time
+      throw err
+    })
     const info = await workerDepthBackend(0, { gpu: !!settings.useGpu })
     const useGpu = !!(settings.useGpu && info.gpu)
     const gpu = await createGpuRunLimits({ useGpu, log: () => {}, source: 'Dense', probe: false })
@@ -323,7 +335,7 @@ export function createDepthRun({
       images: photos,
       views,
       uses,
-      depths: searchedDepths({ images: photos, sparse, index, settings: { region, sceneType } }),
+      reach: () => reach,
       mapped,
       settings,
       info,
@@ -362,7 +374,8 @@ export function createDepthRun({
   // `confirmStart(notice)` → false to not start: asked where a person started the run and
   // there is something to tell before it (core/dense/depthDecision.js depthNotice). Without
   // it the notice is shown and the run goes on. → { declined: true } when not started.
-  // `shownDetail`: the automatic detail that the user saw before the run, or null.
+  // `shownDetail`: the automatic detail that the user saw before the run, or null. `chosen`: the
+  // detail asked for was taken in the question of an automatic run.
   const computeDepthMaps = (settings = {}, onProgress, options = {}) =>
     withMemoryStep('depth', settings, { gpu: !!settings.useGpu, source: 'Dense' }, (step) =>
       runDepthStage(step, onProgress, options),
@@ -377,6 +390,7 @@ export function createDepthRun({
       region: ofRun = null,
       confirmStart = null,
       shownDetail = null,
+      chosen = false,
       onDetail = null,
       toldLong: toldBefore = false,
     },
@@ -870,17 +884,20 @@ export function createDepthRun({
       // speed is measured at the base detail, so that a run which stays there has measured
       // nothing in vain.
       let auto = null // the choice, where one was made now
+      const workNow = detailWork(
+        mapped.map((i) => inputImages[i]),
+        region,
+      )
       if (settings.quality === AUTO_DETAIL) {
         settings = { ...settings, quality: BASE_DETAIL }
-        const kept = keptDepthDetail()
         // A size set by hand takes the place of the detail: nothing is chosen.
         if (!(settings.maxDim > 0)) {
           auto = await chooseDepthDetail({
-            kept,
+            kept: keptChoice(workNow),
             images: inputImages,
             views,
             uses,
-            depths,
+            reach,
             mapped,
             settings,
             info,
@@ -897,11 +914,17 @@ export function createDepthRun({
           throwIfCancelled()
           onDetail?.(auto.detail)
         }
-        const detail = auto?.detail ?? kept ?? BASE_DETAIL
+        const detail = auto?.detail ?? BASE_DETAIL
         settings = { ...settings, quality: detail }
         asked = { ...asked, quality: detail }
         requested.quality = detail
         if (auto) log(`Depth maps: ${render(detailLine(auto))}`, 'info', 'Dense')
+      }
+      // The project keeps an automatic choice, for these photos: a detail or a size set by hand
+      // counts for this run alone.
+      const keepChoice = async () => {
+        if (!auto && !chosen) return
+        await projects.setDepthDetail(projects.currentProjectId, { detail: requested.quality, work: workNow })
       }
       // Keep valid depth maps (core/dense/depthReuse.js): the saved maps whose camera and
       // settings are unchanged are kept, and only the others are computed. A continued
@@ -1027,10 +1050,14 @@ export function createDepthRun({
             region,
           },
         })
+        await keepChoice()
         reconStatus.value = 'done'
         return changed ? {} : { unchanged: true }
       }
-      if (allKept(whole)) return { unchanged: true }
+      if (allKept(whole)) {
+        await keepChoice()
+        return { unchanged: true }
+      }
       const canMeasure = matches && mapped.some((i) => views.get(i).length)
       const room = journal && matches ? roomForRest(expected.method) : null
       let choice = await choose(canMeasure ? measureMethod : null, useGpu && (!room || room.gpu))
@@ -1058,7 +1085,10 @@ export function createDepthRun({
       settings = resolved
       let { vramTilePx } = plan
       const kept = keptFor(method, plan)
-      if (allKept(kept)) return { unchanged: true }
+      if (allKept(kept)) {
+        await keepChoice()
+        return { unchanged: true }
+      }
       plan.report()
       // A new run replaces the saved index and a stopped run's journal: one that the worker
       // would refuse is refused here, before that.
@@ -1114,8 +1144,13 @@ export function createDepthRun({
         })
       if (notice) log(`${render(notice.title)}. ${render(notice.message)}`, 'info', 'Dense')
       // The automatic detail is said before the start. Where the dialog did not show this one
-      // (it takes a timing, or what it goes by has changed), the user who pressed Run is asked.
-      const told = auto && auto.detail !== shownDetail ? detailNotice(auto, notice || null) : notice
+      // (it takes a timing, or what it goes by has changed), or where it does away with saved
+      // maps of another detail or size, the user who pressed Run is asked.
+      const { settings: before, maps: savedMaps = [] } = savedIndex ?? {}
+      const other = before?.quality !== settings.quality || before?.maxDim !== resolved.maxDim
+      const replaced = auto && other ? savedMaps.length : 0
+      const told =
+        auto && (replaced || auto.detail !== shownDetail) ? detailNotice(auto, notice || null, replaced) : notice
       if (told) {
         if (!confirmStart) showToast(told.title, { detail: told.message, kind: 'info', ms: NOTICE_MS })
         else {
@@ -1128,14 +1163,13 @@ export function createDepthRun({
           // The other detail was taken: the run is planned again with it.
           if (typeof answer === 'string') {
             const again = { ...step, settings: { ...asked, quality: answer } }
-            return runDepthStage(again, onProgress, { region: ofRun, confirmStart, onDetail })
+            return runDepthStage(again, onProgress, { region: ofRun, confirmStart, onDetail, chosen: true })
           }
         }
         throwIfCancelled()
       }
 
-      // The project keeps the detail that its maps are made at; a size set by hand is none.
-      if (!(asked.maxDim > 0)) await projects.setDepthDetail(projects.currentProjectId, settings.quality)
+      await keepChoice()
 
       // A continued run reads them back from its journal (`kept`), for pass 2.
       const keptUuids = new Set(journal?.kept ?? kept.map((m) => m.uuid))
@@ -1697,6 +1731,8 @@ export function createDepthRun({
         const measuredShare = first && second && first.gpu === second.gpu && (geomShare * first.rate) / second.rate
         if (measuredShare && plausibleGeomShare(measuredShare))
           keepGeomShare(choice.key, first.gpu ? 'gpu' : 'cpu', measuredShare)
+        // The first pass by the processor it began on, and no map by the other.
+        if (first && first.gpu === onGpu && !(made.gpu && made.cpu)) keepDepthPace(choice, first, workOf(method, onGpu))
         await writer.settled()
         await opfs.deleteRunJournal(run.projectId, 'depth').catch(() => {})
       } else {

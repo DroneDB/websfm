@@ -4,7 +4,15 @@
 // (stores/reconstruction/depthRun.js), so the two never disagree. Pure.
 
 import { DENSE_TUNING } from '../tuning.js'
-import { depthMapSettings, depthRasterMasked, depthWasmPlanesAvailable, planDepthRun } from './depthMap.js'
+import {
+  depthMapSettings,
+  depthRasterMasked,
+  depthRunViews,
+  depthWasmPlanesAvailable,
+  planDepthRun,
+  searchedDepths,
+} from './depthMap.js'
+import { depthRunOrderFor } from './depthOrder.js'
 import { sourceReach } from './depthTiles.js'
 import { depthMapSize, widenedCanvas } from './depthVramMap.js'
 import {
@@ -30,6 +38,18 @@ export function depthBudgets(settings) {
   // The whole limit (Settings ▸ Compute): a run past the buffer share may keep its planes in
   // wasm memory up to it (planDepthRun wasmPlanes).
   return { budget, ramBudget: settings.ramBudgetBytes > budget ? settings.ramBudgetBytes : budget }
+}
+
+/**
+ * What a run is planned from before it starts, which takes over a second for thousands of
+ * photos: each photo's source `views`, the rasters each map reads (`uses`, in run order) and how
+ * large a tile's crops of them are (`reach`: depthTiles.js sourceReach).
+ */
+export function planDepthViews({ images, sparse, maxSources, minAngleDeg, window, region, sceneType }) {
+  const { views, uses: inOrder, index } = depthRunViews({ images, sparse, maxSources, minAngleDeg })
+  const { uses } = depthRunOrderFor(images, inOrder)
+  const depths = searchedDepths({ images, sparse, index, settings: { region, sceneType } })
+  return { views, uses, reach: sourceReach(images, uses, depths, window) }
 }
 
 /**

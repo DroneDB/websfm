@@ -204,8 +204,10 @@ describe('a project saved to a dataset', () => {
     expect(await detail()).toBe('medium')
     await lastRun(stamped({ 'depth-maps': {} }))
     expect(await detail()).toBeNull()
-    // The detail the project keeps, before its last run's.
-    await source.projects.setDepthDetail(source.id, 'low')
+    // Then the one it kept, and that of a last run that named its own.
+    await source.projects.setDepthDetail(source.id, { detail: 'medium', work: 'w' })
+    expect(await detail()).toBe('medium')
+    await lastRun(stamped({ 'depth-maps': { quality: 'low' } }))
     expect(await detail()).toBe('low')
     const maps = [{ uuid, width: 2000, height: 1500 }]
     await writeProjectSource(source.id, 'depthmaps/index.json', JSON.stringify({ version: 1, maps }))

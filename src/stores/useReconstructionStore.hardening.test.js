@@ -1465,12 +1465,15 @@ describe('saved depth maps whose files are gone', () => {
     }
   }
 
-  it('takes the geometric pass in a later run as it went on this computer', async () => {
-    preferences()
+  it('takes both passes in a later run as they went on this computer', async () => {
+    const kept = preferences()
     photos(sixteen)
     clocked(() => (inputs.at(-1).geomFrom ? 2 : 10))
     const told = timesLeft()
     await store.computeDepthMaps(full)
+    const { gpu } = kept.profile().rates['depth-full']
+    // Each map's 10,000 pixels against its ten sources, in 10 s.
+    expect(gpu).toBe(10_000)
     await store.computeDepthMaps({ ...full, keepMaps: false })
     // The geometric pass still to come: 0.3 of the first at first, then 0.2.
     expect(told()).toEqual(['3 min', '2 min', '20 s', '2 min', '1 min', '20 s'])
@@ -1867,7 +1870,8 @@ describe('saved depth maps whose files are gone', () => {
       preferences()
       photos(sixteen)
       let onGpu = true
-      clocked((map) => (!map.gpu ? 100 : inputs.at(-1).geomFrom ? 2 : 10))
+      // Quick enough on the GPU that the next run does not time the CPU beside it.
+      clocked((map) => (!map.gpu ? 100 : inputs.at(-1).geomFrom ? 1 : 5))
       await store.computeDepthMaps(full) // learns a share of 0.2
       made = []
       toasts.value = []

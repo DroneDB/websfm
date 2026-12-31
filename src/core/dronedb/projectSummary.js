@@ -61,8 +61,7 @@ function mappedSizes(records, placed) {
  *
  * @param {object[]} records photo records of project.json
  * @param {{ maps?: object[]|null, settings?: object|null }} made `maps` the entries of the
- *   index of the depth maps; `settings` `{ quality }` of the detail that the project keeps,
- *   else the last run's settings of the Depth Maps dialog,
+ *   index of the depth maps; `settings` the last run's settings of the Depth Maps dialog,
  *   which keeps only what differs from the defaults
  * @param {string[]|null} [placed] as in photoSummary
  * @returns {string|null} depth-map quality ('low' … 'ultra')

@@ -138,9 +138,9 @@ export function createDatasetProjects({
       opfs.loadDepthIndex(id),
       jsonOf(id, DIALOGS_PATH),
     ])
-    const last = readLastSettings(dialogs)['depth-maps']
-    const settings = data?.depthDetail ? { quality: data.depthDetail } : last
-    return projectDetail(data?.images, { maps: index?.maps, settings }, placed)
+    const settings = readLastSettings(dialogs)['depth-maps']
+    // A run that left the detail to WebSfM: the one it kept.
+    return projectDetail(data?.images, { maps: index?.maps, settings }, placed) ?? data?.depthDetail?.detail
   }
 
   // The photos of the saved main sparse model, null without one.

@@ -49,7 +49,7 @@ const props = defineProps({
   region: { type: Object, default: null },
   // Settings to open on over the last run's (a detail offered for this computer), or null.
   prefill: { type: Object, default: null },
-  // (run settings) → what the automatic detail would be (depthDetail.js chooseDepthDetail).
+  // (run settings, memo) → what the automatic detail would be (depthRun.js previewDepthDetail).
   previewDetail: { type: Function, default: null },
 })
 const emit = defineEmits(['close', 'run'])
@@ -134,13 +134,15 @@ const runSettings = computed(() =>
 const automatic = computed(() => settings.value.quality === AUTO_DETAIL && !resolutionOverridden.value)
 const choice = ref(null)
 let reading = 0
+let memo = {} // what the preview keeps while the model, its photos and the Region are the same
+watch([() => props.model, () => props.region, () => props.cameraKeys], () => (memo = {}))
 watch(
   [automatic, runSettings, () => props.model, () => props.region, () => props.cameraKeys],
   async () => {
     const read = ++reading
     choice.value = null
     if (!automatic.value || !props.previewDetail) return
-    const got = await props.previewDetail({ ...runSettings.value }).catch(() => null)
+    const got = await props.previewDetail({ ...runSettings.value }, memo).catch(() => null)
     if (read === reading) choice.value = got
   },
   { immediate: true },

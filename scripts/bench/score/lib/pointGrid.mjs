@@ -145,6 +145,18 @@ export function forNear(grid, x, y, radius, visit) {
   return false
 }
 
+/** Whether a point of `grid` lies within `reach` of a place, in space. */
+export function hasWithin(grid, x, y, z, reach) {
+  const { pos } = grid
+  return forNear(
+    grid,
+    x,
+    y,
+    reach,
+    (j) => (pos[3 * j] - x) ** 2 + (pos[3 * j + 1] - y) ** 2 + (pos[3 * j + 2] - z) ** 2 <= reach * reach,
+  )
+}
+
 // The surface distance: how far sideways it looks for points, how few make a plane, and how
 // uneven they may be and still be one (the RMS about the plane, metres).
 export const SURFACE = { reach: [0.15, 0.3, 0.6, 1], patch: [0.35, 0.7, 1.2], enough: 6, most: 64, planarRms: 0.05 }

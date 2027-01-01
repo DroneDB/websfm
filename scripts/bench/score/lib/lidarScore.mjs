@@ -5,7 +5,9 @@
 //   completeness  the share of the scan's top surface that the product has within each
 //                 tolerance, and the share with nothing of it at all (`missingPct`);
 //   F-score       of the two, at each tolerance;
-//   air           points more than 2 and 5 m above every scan point within 1 m sideways;
+//   air           points more than 2 and 5 m above every point of the scan's surface within 1 m
+//                 sideways, and of those the false ones: with no point of the raw scan near;
+//   thinThings    the share of the scan's wires, lamps and poles that the product has;
 //   raisedLacking the share of the things more than 2 m above the ground that the product
 //                 has nothing of near their height;
 //   steps         a DEM's heights beside the steps of the scan and away from them
@@ -20,11 +22,15 @@ import { sampleMesh } from '../../../../src/core/products/meshSample.js'
 import { alignToSurface, errorModel, NONE } from './lidarAlign.mjs'
 import { CLASS, CLASSES } from './lidarSurface.mjs'
 import { STEPS, stepFigures } from './lidarSteps.mjs'
-import { buildGrid, cellAt, createSurface, forNear } from './pointGrid.mjs'
+import { KINDS, rawWithin } from './lidarThin.mjs'
+import { buildGrid, cellAt, createSurface, forNear, hasWithin } from './pointGrid.mjs'
 import { inside, outline } from './mesh.mjs'
 
 export const TOLERANCES = [0.05, 0.1]
-export const AIR = { reach: 1, above: [2, 5] }
+// `near`: how close, in space, a point of the raw scan makes one in the air a true one, and a
+// point of the product makes a thin thing one that it has. `aside`: how far the places are
+// moved that say how often chance alone does.
+export const AIR = { reach: 1, above: [2, 5], near: 0.3, aside: 1.5 }
 export const RAISED = { above: 2, reach: 1, points: 3, neighbours: 4 }
 // Nothing of the product within this distance sideways: the scan's place is missing.
 export const MISSING_REACH = 0.5
@@ -40,9 +46,17 @@ const DEFAULTS = {
   stepCell: STEPS.cell,
 }
 
-// Points spread evenly over the ground that the grid's points cover: the first of each square
-// of half a cell. The choice is by place alone: one that looked at the height too would keep
-// the few points far off their neighbours more often than the many near them.
+// The places AIR.aside beside one, in eight directions.
+const ASIDE = Array.from({ length: 8 }, (_, i) => [
+  AIR.aside * Math.cos((i * Math.PI) / 4),
+  AIR.aside * Math.sin((i * Math.PI) / 4),
+])
+const shareAside = (x, y, test) => ASIDE.filter(([dx, dy]) => test(x + dx, y + dy)).length / ASIDE.length
+
+// Points spread evenly over the ground that the grid's points cover: one of each square of
+// half a cell, the first in the order of the grid, which is a random one of them and the same
+// whatever order the product's file has. The choice does not look at the height: one that did
+// would keep the few points far off their neighbours more often than the many near them.
 function evenly(grid) {
   const { pos, start, cell } = grid
   const out = new Float32Array(3 * Math.min(grid.count, 4 * (start.length - 1)))
@@ -95,6 +109,7 @@ export function cloudProduct(pos) {
       })
       return top
     },
+    has: (x, y, z, reach) => hasWithin(grid, x, y, z, reach),
   }
 }
 
@@ -129,6 +144,20 @@ export function demProduct({ data, width, height, x0, y0, dx, dy }) {
       }
     return weight >= 0.5 ? sum / weight : NaN
   }
+  // The cells whose centre lies within `reach` sideways, until `visit(z, d²)` returns true.
+  const cellsNear = (x, y, reach, visit) => {
+    const c0 = Math.ceil((x - reach - x0) / dx - 0.5),
+      c1 = Math.floor((x + reach - x0) / dx - 0.5),
+      r0 = Math.ceil((y0 - y - reach) / dy - 0.5),
+      r1 = Math.floor((y0 - y + reach) / dy - 0.5)
+    for (let r = r0; r <= r1; r++)
+      for (let c = c0; c <= c1; c++) {
+        const z = at(c, r)
+        const d2 = (x0 + (c + 0.5) * dx - x) ** 2 + (y0 - (r + 0.5) * dy - y) ** 2
+        if (!Number.isNaN(z) && d2 <= reach * reach && visit(z, d2)) return true
+      }
+    return false
+  }
   return {
     kind: 'dem',
     get count() {
@@ -158,18 +187,12 @@ export function demProduct({ data, width, height, x0, y0, dx, dy }) {
     },
     topNear(x, y, reach) {
       let top = NaN
-      const c0 = Math.ceil((x - reach - x0) / dx - 0.5),
-        c1 = Math.floor((x + reach - x0) / dx - 0.5),
-        r0 = Math.ceil((y0 - y - reach) / dy - 0.5),
-        r1 = Math.floor((y0 - y + reach) / dy - 0.5)
-      for (let r = r0; r <= r1; r++)
-        for (let c = c0; c <= c1; c++) {
-          const z = at(c, r)
-          if (Number.isNaN(z) || top >= z) continue
-          if ((x0 + (c + 0.5) * dx - x) ** 2 + (y0 - (r + 0.5) * dy - y) ** 2 <= reach * reach) top = z
-        }
+      cellsNear(x, y, reach, (z) => {
+        if (!(top >= z)) top = z
+      })
       return top
     },
+    has: (x, y, z, reach) => cellsNear(x, y, reach, (height, d2) => d2 + (height - z) ** 2 <= reach * reach),
   }
 }
 
@@ -190,6 +213,7 @@ export function meshProduct(mesh, { samples = 4_000_000, seed = 1 } = {}) {
       return Float64Array.from(distance)
     },
     topNear: null,
+    has: (x, y, z, reach) => hasWithin(grid, x, y, z, reach),
   }
 }
 
@@ -315,7 +339,7 @@ function classFigures(names, test, scan, tolerances) {
 
 // The figures of a product under one error taken out of it.
 function figures(surface, product, sample, scan, terms, frame, { masked, tolerances }) {
-  const { grid, cls, top } = surface
+  const { grid, cls, top, raw } = surface
   const { forward, inverse } = errorModel(terms, frame)
   const distance = createSurface(grid)
   const test = CLASSES.map(() => []),
@@ -343,7 +367,9 @@ function figures(surface, product, sample, scan, terms, frame, { masked, toleran
 
   let points = 0,
     noScan = 0
-  const above = AIR.above.map(() => 0)
+  const above = AIR.above.map(() => 0),
+    wrong = AIR.above.map(() => 0)
+  let chance = 0
   product.forEach((x, y, z) => {
     inverse(x, y, z, q)
     if (!masked(q[0], q[1])) return
@@ -356,9 +382,23 @@ function figures(surface, product, sample, scan, terms, frame, { masked, toleran
     forNear(grid, q[0], q[1], AIR.reach, (j) => {
       if (grid.pos[3 * j + 2] > highest) highest = grid.pos[3 * j + 2]
     })
-    if (highest === -Infinity) noScan++
-    else for (let a = 0; a < above.length; a++) if (q[2] - highest > AIR.above[a]) above[a]++
+    if (highest === -Infinity) {
+      noScan++
+      return
+    }
+    if (!(q[2] - highest > AIR.above[0])) return
+    const real = rawWithin(raw, q[0], q[1], q[2], AIR.near)
+    chance += shareAside(q[0], q[1], (px, py) => rawWithin(raw, px, py, q[2], AIR.near))
+    for (let a = 0; a < above.length; a++) {
+      if (!(q[2] - highest > AIR.above[a])) continue
+      above[a]++
+      if (!real) wrong[a]++
+    }
   })
+  const counted = (name, counts) =>
+    Object.fromEntries(
+      AIR.above.map((m, a) => [`${name}${m}m`, { points: counts[a], pct: percent(counts[a], points) }]),
+    )
 
   const classes = Object.fromEntries(
     [...CLASSES.map((n) => [n, [n]]), ['smooth', ['flat', 'raised']], ['all', CLASSES]].map(([name, of]) => [
@@ -372,9 +412,12 @@ function figures(surface, product, sample, scan, terms, frame, { masked, toleran
     air: {
       points,
       noScan,
-      ...Object.fromEntries(
-        AIR.above.map((m, a) => [`above${m}m`, { points: above[a], pct: percent(above[a], points) }]),
-      ),
+      // Above the scan's surface, which leaves thin things out, and so a real wire is among them.
+      ...counted('above', above),
+      // Those with no point of the raw scan near.
+      ...counted('false', wrong),
+      // How many of those above would have one near if they stood beside where they stand.
+      nearByChance: { points: chance, pct: percent(chance, above[0]) },
     },
   }
 }
@@ -401,6 +444,32 @@ function raisedLacking(surface, product, terms, frame, masked) {
     noDataPct: percent(noData, cells),
   })
   return { ...told(all), classes: Object.fromEntries(Object.entries(by).map(([n, c]) => [n, told(c)])) }
+}
+
+// How many of the scan's thin things the product has a point of, and how many it would have if
+// they stood beside where they stand (a product that fills the air has any of them).
+function thinFigures({ thin }, product, terms, frame, masked) {
+  const { forward } = errorModel(terms, frame)
+  const counts = KINDS.map(() => ({ places: 0, had: 0, chance: 0 }))
+  const p = [0, 0, 0]
+  const has = (x, y, z) => {
+    forward(x, y, z, p)
+    return product.has(p[0], p[1], p[2], AIR.near)
+  }
+  for (let i = 0; i < thin.kind.length; i++) {
+    const [x, y, z] = thin.pos.subarray(3 * i, 3 * i + 3)
+    if (!masked(x, y)) continue
+    const c = counts[thin.kind[i]]
+    c.places++
+    if (has(x, y, z)) c.had++
+    c.chance += shareAside(x, y, (px, py) => has(px, py, z))
+  }
+  return Object.fromEntries(
+    counts.map(({ places, had, chance }, k) => [
+      KINDS[k],
+      { places, pct: percent(had, places), byChancePct: percent(chance, places) },
+    ]),
+  )
 }
 
 const DEG = 180 / Math.PI
@@ -456,6 +525,8 @@ export function scoreSurface(surface, product, { mask = null, terms = null, log 
   const aligned = figures(surface, product, sample, scan, found, frame, opts)
   log('raised things')
   const lacking = raisedLacking(surface, product, found, frame, masked)
+  log('thin things')
+  const thinThings = thinFigures(surface, product, found, frame, masked)
   log('steps')
   const steps =
     product.kind === 'dem'
@@ -469,6 +540,7 @@ export function scoreSurface(surface, product, { mask = null, terms = null, log 
     alignment: alignmentReport(found, frame),
     ...aligned,
     raisedLacking: lacking,
+    thinThings,
     steps,
     unaligned: { smooth: plain.classes.smooth, air: plain.air },
   }

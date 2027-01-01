@@ -230,6 +230,57 @@ describe('planted errors', () => {
     expect(out.air.above2m.pct).toBeCloseTo((100 * 500) / out.air.points, 6)
   })
 
+  it('a wire and a lamp of the scan are no false points, a speck beside them is', () => {
+    // A wire 8 m above the ground with an echo every 1.2 m, which all stand alone, and the head
+    // of a lamp, which the scan's own noise class took.
+    const wire = [],
+      lamp = []
+    const rand = seededRandom(11)
+    for (let y = 5; y < 42; y += 1.2) wire.push(38, y, ground(38, y) + 8)
+    for (let i = 0; i < 8; i++) lamp.push(8 + 0.3 * rand(), 40 + 0.3 * rand(), ground(8, 40) + 6 + 0.1 * rand())
+    const scan = sample()
+    const strung = buildSurface({
+      pos: Float32Array.from([...scan.pos, ...wire]),
+      multi: Uint8Array.from([...scan.multi, ...new Uint8Array(wire.length / 3)]),
+      noisy: Float32Array.from(lamp),
+    })
+    // The product has the southern half of the wire, denser than the scan, the lamp, and a
+    // speck of ten points 1.5 m beside the wire.
+    const own = []
+    for (let y = 5; y < 23.5; y += 0.1) own.push(38.05, y, ground(38, y) + 8.05)
+    const speck = []
+    for (let i = 0; i < 10; i++) speck.push(39.5, 15 + 0.01 * i, ground(38, 15) + 8)
+    const score = (...more) =>
+      scoreSurface(strung, cloudProduct(Float32Array.from([...cloud, ...more.flat()])), options)
+    const out = score(own, lamp, speck)
+    const real = own.length / 3 + lamp.length / 3
+    expect(out.air.above2m.points).toBe(real + 10)
+    // The wire's points that lie 0.3 m and more along it from both echoes beside them (1.2 m
+    // apart) stay false: 7 of each 12.
+    const far = own.filter((y, i) => i % 3 === 1 && Math.abs(((y - 5 + 0.6) % 1.2) - 0.6) > 0.25).length
+    expect(out.air.false2m.points).toBe(far + 10)
+    expect(score(lamp, speck).air.false2m.points).toBe(10)
+    // Of the 31 echoes of the wire it has those of the south, and the lamp.
+    expect(Math.abs(out.thinThings.hanging.pct - 50)).toBeLessThan(6)
+    expect(clean.thinThings.hanging.places).toBe(0)
+    expect(score().thinThings.hanging.pct).toBe(0)
+  })
+
+  it('a pole of the scan, which a product has or lacks', () => {
+    const pole = []
+    for (let h = 0.3; h < 7; h += 0.2) pole.push(40, 40, ground(40, 40) + h)
+    const scan = sample()
+    const built = buildSurface({
+      pos: Float32Array.from([...scan.pos, ...pole]),
+      multi: Uint8Array.from([...scan.multi, ...new Uint8Array(pole.length / 3)]),
+    })
+    const has = (pos) => scoreSurface(built, cloudProduct(Float32Array.from(pos)), options).thinThings.poles
+    expect(has(cloud)).toMatchObject({ pct: 0, byChancePct: 0 })
+    expect(has([...cloud, ...pole])).toMatchObject({ pct: 100, byChancePct: 0 })
+    // The 3.4 m of it that are high enough, in cubes of half a metre.
+    expect(Math.abs(has(cloud).places - 7.5)).toBeLessThan(1)
+  })
+
   // A DEM of the scene at 0.25 m, row 0 in the north, `height` in place of the scene's own.
   const dem = (height) => {
     const cell = 0.25,

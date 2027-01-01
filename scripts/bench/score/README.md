@@ -49,7 +49,7 @@ does not say: `dem.mjs --heights`), and whether they are the same.
 | `leftout.mjs` | photos left out: the seeded variants, and the shift and colour of their prediction by one or two runs on one fixed grid. `steep` (blocks seen up to 30° from the vertical) is the figure for a limit; `oblique` is for the reader: a height error moves the prediction there by more than itself |
 | `compare.mjs` | whether two outputs of `dense`, `depth` or `mesh-distance` can be compared |
 | `warps.mjs`, `repeatability.mjs` | homography warps of photos, and keypoint repeatability on them (3 px) |
-| `lidar-score.mjs --config` | a dense cloud, a DEM or a mesh against a laser scan, by class of surface: accuracy, completeness, F-score, points in the air, raised things lacking, a DEM's heights beside steps ([below](#against-a-laser-scan)) |
+| `lidar-score.mjs --config` | a dense cloud, a DEM or a mesh against a laser scan, by class of surface: accuracy, completeness, F-score, points in the air and the false ones of them, raised things lacking, wires, lamps and poles it has, a DEM's heights beside steps ([below](#against-a-laser-scan)) |
 | `camera-check.mjs`, `lidar-score.mjs` (positional), `eth3d*.{mjs,py}`, `classify-score.mjs` | ETH3D cameras, a cloud on a scan's flat cells, ETH3D clouds, classes |
 
 Run with no arguments, each of them prints its options.
@@ -76,7 +76,10 @@ cloth filter under the lowest point of each metre, and each half-metre cell gets
 the plane of the points about it, its height above the ground and the share of its points
 that are one of several echoes of a pulse: `flat` ground, `raised` smooth surfaces (roofs),
 `vegetation`, `other` (walls, edges, rough or sloping ground). Change a constant in
-`lib/lidarSurface.mjs` and `VERSION` with it, or the stored scan stays.
+`lib/lidarSurface.mjs` and `VERSION` with it, or the stored scan stays. Each version has its
+own folder in `surface` (`v2`, …), so an older checkout keeps reading its own. The noise
+classes and the points that stand alone are stored beside the surface: they hold most of a
+scan's wires.
 
 **Steps** (`steps`, a DEM only): on squares of `--step-cell` metres (0.25) that hold at least
 four points of the scan, the DEM's highest cell against the highest point and the mean of its
@@ -105,7 +108,17 @@ classes and the air without it.
   `missingPct` with nothing within 0.5 m. A hole is counted from 0.5 m inside its edge;
 - `fScore`, the harmonic mean of the two;
 - `air`: points (every point of a cloud or a mesh sample, every cell of a DEM) more than 2
-  and 5 m above every scan point within 1 m sideways, `noScan` those with no scan point there;
+  and 5 m above every point of the scan's surface within 1 m sideways (`above2m`, `above5m`),
+  `noScan` those with no scan point there. **The false ones are `false2m` and `false5m`**:
+  those of them with no point of the raw scan, noise and lone points included, within 0.3 m in
+  space. The surface leaves thin things out, so a product that has the wires of a street gets
+  many points `above` and few `false`. `nearByChance` says how many of them would pass 1.5 m
+  beside their place. A wire whose echoes lie more than 0.6 m apart still gives false points
+  between them;
+- `thinThings`, for information: places of the scan's `hanging` things (wires, lamps) and
+  `poles` between 3.5 and 25 m above the ground, `pct` those within 0.3 m of which the product
+  has a point, `byChancePct` the same 1.5 m beside them. Found in the raw scan by
+  `lib/lidarThin.mjs`, away from leaves and roofs, one place a cube of half a metre;
 - `raisedLacking`: the cells of things more than 2 m above the ground (and wider than one
   cell) within 1 m of which the product never comes within 2 m of their height. Not for a
   mesh.

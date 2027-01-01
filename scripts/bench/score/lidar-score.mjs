@@ -6,8 +6,8 @@
 //
 //     The surface scores (lib/lidarScore.mjs): classes from the scan alone, the product's
 //     shift, rotation, scale and bend found, reported and taken out, accuracy, completeness,
-//     F-score, points in the air, raised things that are lacking, a DEM's heights beside steps. With no product, only the
-//     scan is prepared. One product a call; compare.mjs compares two results.
+//     F-score, points in the air, raised things that are lacking, wires, lamps and poles that it has, a DEM's heights
+//     beside steps. With no product, only the scan is prepared. One product a call; compare.mjs compares two results.
 //
 //   node scripts/bench/score/lidar-score.mjs <cloud.las> <bench config.json> [maxPoints=1000000]
 //
@@ -145,9 +145,13 @@ export async function surfaceScore(v, log = (m) => console.error(`== ${m}`)) {
       'classes.smooth.nmad',
       ...tolerances.map((t) => `classes.smooth.fScore.${toleranceName(t)}`),
       'classes.vegetation.median',
+      'air.false2m.pct',
+      'air.false5m.pct',
       'air.above2m.pct',
       'air.above5m.pct',
       'raisedLacking.pct',
+      'thinThings.hanging.pct',
+      'thinThings.poles.pct',
       ...(v.dem ? ['highest', 'mean'].flatMap((k) => [`steps.${k}.within1.rmse`, `steps.${k}.away.rmse`]) : []),
       'alignment.bendCm',
       'alignment.scalePct',

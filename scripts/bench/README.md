@@ -425,6 +425,10 @@ surface, with the points in the air and the raised things lacking, is
 [score/README.md ▸ Against a laser scan](score/README.md#against-a-laser-scan), which reads
 the same `reference.lidar` (with `surface` and `mask`).
 
+What a surface score of a cloud measures is chosen by the place of its points, so it does not
+depend on their order in the file, and a point in the air is false only where the raw scan has
+nothing near: both told there.
+
 ## Accuracy: point classes (`classify-score.mjs`)
 
 Classify Points against a labelled cloud, in Node with the app's own code: per-class

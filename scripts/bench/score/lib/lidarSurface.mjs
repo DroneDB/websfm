@@ -1,6 +1,9 @@
 // A laser scan made ready to score against: its points without the noise, indexed, the ground
 // under them, and one class for each half-metre cell, all from the scan alone (how uneven it
-// is, how high above the ground, how many echoes a pulse gave). Made once and stored.
+// is, how high above the ground, how many echoes a pulse gave). What is left out of it, the
+// noise class and the points that stand alone, is kept apart: a product's point beside one of
+// them is no false point, and the thin things of the scan are found with them. Made once and
+// stored.
 
 import { mkdir, readFile, rename, rm, stat, writeFile, open } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -8,6 +11,7 @@ import { layCloth, labelAgainstCloth } from '../../../../src/core/products/groun
 import { noiseClasses } from '../lidar.mjs'
 import { SHARED } from '../../lib/paths.mjs'
 import { forEachLasBlock, recordFields, scanFiles, scanHeader } from './lasPoints.mjs'
+import { THIN, thinThings } from './lidarThin.mjs'
 import { buildGrid, cellAt, cellTops, forNear, planeOf } from './pointGrid.mjs'
 
 /** `raised`: flat things high above the ground, roofs above all; `other`: walls, edges, the rest. */
@@ -15,7 +19,7 @@ export const CLASSES = ['other', 'flat', 'raised', 'vegetation']
 export const CLASS = Object.fromEntries(CLASSES.map((name, i) => [name, i]))
 
 // Changed whenever a stored surface would come out differently.
-const VERSION = 1
+const VERSION = 2
 
 export const CLASSIFY = {
   cell: 0.5,
@@ -38,28 +42,31 @@ const RAD = Math.PI / 180
 
 /**
  * The points of a scan as packed xyz about `origin` [x, y, 0] (the floor of its lowest
- * corner), and for each whether its pulse gave several echoes.
+ * corner), and for each whether its pulse gave several echoes; `noisy`: the points of the
+ * noise classes, which are not among them.
  */
 export async function readScan(cfg, log = () => {}) {
   const files = await scanFiles(cfg.dir)
   const headers = await Promise.all(files.map(scanHeader))
   const total = headers.reduce((s, h) => s + h.count, 0)
   const origin = [0, 1].map((k) => Math.floor(Math.min(...headers.map((h) => h.bounds.min[k]))))
-  const noisy = noiseClasses(cfg)
+  const noise = noiseClasses(cfg)
   const pos = new Float32Array(3 * total),
     multi = new Uint8Array(total)
-  let n = 0
+  // The noise fills the same array from its end.
+  let n = 0,
+    end = total
   for (const file of files) {
     await forEachLasBlock(
       file,
       (dv, count, h) => {
         const { classification, returns } = recordFields(h.format)
         for (let i = 0, p = 0; i < count; i++, p += h.recordLength) {
-          if (noisy.has(classification(dv, p))) continue
-          pos[3 * n] = dv.getInt32(p, true) * h.scale[0] + (h.offset[0] - origin[0])
-          pos[3 * n + 1] = dv.getInt32(p + 4, true) * h.scale[1] + (h.offset[1] - origin[1])
-          pos[3 * n + 2] = dv.getInt32(p + 8, true) * h.scale[2] + h.offset[2]
-          multi[n++] = returns(dv, p) > 1 ? 1 : 0
+          const at = noise.has(classification(dv, p)) ? --end : n++
+          pos[3 * at] = dv.getInt32(p, true) * h.scale[0] + (h.offset[0] - origin[0])
+          pos[3 * at + 1] = dv.getInt32(p + 4, true) * h.scale[1] + (h.offset[1] - origin[1])
+          pos[3 * at + 2] = dv.getInt32(p + 8, true) * h.scale[2] + h.offset[2]
+          multi[at] = returns(dv, p) > 1 ? 1 : 0
         }
       },
       { log },
@@ -70,13 +77,13 @@ export async function readScan(cfg, log = () => {}) {
     origin: [...origin, 0],
     pos: pos.subarray(0, 3 * n),
     multi: multi.subarray(0, n),
+    noisy: pos.slice(3 * end),
     total,
-    noise: total - n,
     files,
   }
 }
 
-// The points that have company (CLASSIFY.lone), and how many had none.
+// The points that have company (CLASSIFY.lone), and apart those that have none.
 function withoutLone(pos, multi, log) {
   const grid = buildGrid(pos, CLASSIFY.cell, [multi])
   const { radius, others } = CLASSIFY.lone
@@ -107,13 +114,17 @@ function withoutLone(pos, multi, log) {
   }
   log(`${grid.count - n} points stand alone`)
   const outPos = new Float32Array(3 * n),
-    outMulti = new Uint8Array(n)
-  for (let i = 0, k = 0; i < grid.count; i++) {
-    if (!keep[i]) continue
-    outPos.set(p.subarray(3 * i, 3 * i + 3), 3 * k)
-    outMulti[k++] = grid.extra[0][i]
+    outMulti = new Uint8Array(n),
+    lone = new Float32Array(3 * (grid.count - n))
+  for (let i = 0, k = 0, l = 0; i < grid.count; i++) {
+    const point = p.subarray(3 * i, 3 * i + 3)
+    if (!keep[i]) lone.set(point, 3 * l++)
+    else {
+      outPos.set(point, 3 * k)
+      outMulti[k++] = grid.extra[0][i]
+    }
   }
-  return { pos: outPos, multi: outMulti, lone: grid.count - n }
+  return { pos: outPos, multi: outMulti, lone }
 }
 
 // The height of the ground at the centre of each occupied cell: the app's cloth filter laid
@@ -204,15 +215,31 @@ function classifyCells(grid, multi, ground) {
   return cls
 }
 
-/** The surface of packed points (about an origin) with their echo flags. */
-export function buildSurface({ pos, multi, origin = [0, 0, 0] }, log = () => {}) {
+// The grids that hold the raw scan between them: the surface's points, and what it leaves out.
+const rawGrids = (grid, leftOut) => [grid, ...(leftOut.length ? [buildGrid(leftOut, grid.cell)] : [])]
+
+/**
+ * The surface of packed points (about an origin) with their echo flags; `noisy`: points of the
+ * scan that are none of its surface.
+ */
+export function buildSurface({ pos, multi, noisy = [], origin = [0, 0, 0] }, log = () => {}) {
   const kept = withoutLone(pos, multi, log)
   const grid = buildGrid(kept.pos, CLASSIFY.cell, [kept.multi])
   log(`ground under ${grid.count} points`)
   const ground = groundUnder(grid, log)
   log('classes')
   const cls = classifyCells(grid, grid.extra[0], ground)
-  return { origin, grid, ground, cls, top: cellTops(grid), lone: kept.lone }
+  const leftOut = new Float32Array(kept.lone.length + noisy.length)
+  leftOut.set(kept.lone)
+  leftOut.set(noisy, kept.lone.length)
+  const raw = rawGrids(grid, leftOut)
+  log('thin things')
+  const thin = thinThings(raw, {
+    cells: grid,
+    ground,
+    rimmed: cls.map((c) => (c === CLASS.vegetation || c === CLASS.raised ? 1 : 0)),
+  })
+  return { origin, grid, ground, cls, top: cellTops(grid), leftOut, raw, thin, lone: kept.lone.length / 3 }
 }
 
 /** The share of the scanned cells of each class. */
@@ -233,6 +260,9 @@ const PLANES = [
   ['class.u8', (s) => s.cls, Uint8Array],
   ['ground.f32', (s) => s.ground, Float32Array],
   ['top.f32', (s) => s.top, Float32Array],
+  ['left-out.f32', (s) => s.leftOut, Float32Array],
+  ['thin.f32', (s) => s.thin.pos, Float32Array],
+  ['thin-kind.u8', (s) => s.thin.kind, Uint8Array],
 ]
 const PART = 1 << 28
 
@@ -280,6 +310,7 @@ export async function scanKey(cfg) {
   return JSON.stringify({
     version: VERSION,
     classify: CLASSIFY,
+    thin: THIN,
     noise: [...noiseClasses(cfg)],
     files: await Promise.all(files.map(async (f) => [basename(f), (await stat(f)).size])),
   })
@@ -287,21 +318,32 @@ export async function scanKey(cfg) {
 
 /**
  * The stored surface of `reference.lidar` (`dir`: the scan, `surface`: where it is stored,
- * else in the shared cache), built first when there is none of this scan. → surface with `meta`
+ * else in the shared cache), built first when there is none of this scan. Each version of
+ * this file has a folder of its own in there, so that an older checkout keeps what it reads.
+ * → surface with `meta`
  */
 export async function openSurface(cfg, log = () => {}) {
   const key = await scanKey(cfg)
   const sizes = JSON.parse(key).files.reduce((s, [, size]) => s + size, 0)
-  const dir = cfg.surface ?? join(SHARED, 'cache', `lidar-surface-${sizes}`)
+  const dir = join(cfg.surface ?? join(SHARED, 'cache', `lidar-surface-${sizes}`), `v${VERSION}`)
   const stored = await readFile(join(dir, 'surface.json'), 'utf8').catch(() => null)
   const meta = stored && JSON.parse(stored)
   if (meta?.key === key) {
     const planes = await Promise.all(PLANES.map(([name, , Type]) => readPlane(join(dir, name), Type)))
-    const [pos, start, cls, ground, top] = planes
-    return { meta, origin: meta.origin, grid: { ...meta.grid, pos, start, extra: [] }, cls, ground, top }
+    const [pos, start, cls, ground, top, leftOut, thinPos, kind] = planes
+    const grid = { ...meta.grid, pos, start, extra: [] }
+    const raw = rawGrids(grid, leftOut)
+    return { meta, origin: meta.origin, grid, cls, ground, top, leftOut, raw, thin: { pos: thinPos, kind } }
   }
   const scan = await readScan(cfg, log)
   const surface = buildSurface(scan, log)
-  const about = { key, points: scan.total, noise: scan.noise, lone: surface.lone, classShares: classShares(surface) }
+  const about = {
+    key,
+    points: scan.total,
+    noise: scan.noisy.length / 3,
+    lone: surface.lone,
+    thin: surface.thin.kind.length,
+    classShares: classShares(surface),
+  }
   return { ...surface, meta: await saveSurface(dir, surface, about) }
 }

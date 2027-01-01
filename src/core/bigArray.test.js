@@ -212,7 +212,8 @@ describe('fillArray', () => {
       }
       return out
     }
-    const direct = /new Float64Array\((?:[^()]|\([^()]*\))*\)\.fill\((?!0\))/g
+    const made = /(?:new Float64Array\(|(?:local|shareable|shared)Array\(\s*Float64Array,)/.source
+    const direct = new RegExp(`${made}(?:[^()]|\\([^()]*\\))*\\)\\.fill\\((?!0\\))`, 'g')
     const found = []
     for (const f of files(root))
       for (const m of readFileSync(f, 'utf8').matchAll(direct)) found.push(`${f.slice(root.length)}: ${m[0]}`)

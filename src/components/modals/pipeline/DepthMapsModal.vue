@@ -341,7 +341,7 @@ function run() {
             class="field-input"
           />
         </SettingsField>
-        <SettingsField v-if="props.savedMaps.length">
+        <SettingsField v-if="props.savedMaps.length" label-for="keepMaps">
           <template #label>
             <FieldHelp
               op="depth-maps"
@@ -352,7 +352,8 @@ function run() {
             >
           </template>
           <label class="checkbox-row"
-            ><input v-model="settings.keepMaps" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+            ><input id="keepMaps" v-model="settings.keepMaps" type="checkbox" class="checkbox" />
+            {{ t('common.enabled') }}</label
           >
           <template #hint>{{ tx(keepEffect) }}</template>
         </SettingsField>
@@ -421,7 +422,7 @@ function run() {
       :inactive="!settings.speckleFilter"
       :more="settings.speckleFilter ? 1 : 0"
     >
-      <SettingsField :hint="t('depthMaps.field.speckleFilter.hint')">
+      <SettingsField label-for="speckleFilter" :hint="t('depthMaps.field.speckleFilter.hint')">
         <template #label
           ><FieldHelp
             op="depth-maps"
@@ -432,7 +433,8 @@ function run() {
           ></template
         >
         <label class="checkbox-row"
-          ><input v-model="settings.speckleFilter" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+          ><input id="speckleFilter" v-model="settings.speckleFilter" type="checkbox" class="checkbox" />
+          {{ t('common.enabled') }}</label
         >
       </SettingsField>
       <template #tuning>
@@ -470,7 +472,7 @@ function run() {
       :inactive="!settings.geomConsistency"
       :more="settings.geomConsistency ? 5 : 0"
     >
-      <SettingsField :hint="t('depthMaps.field.geomConsistency.hint')">
+      <SettingsField label-for="geomConsistency" :hint="t('depthMaps.field.geomConsistency.hint')">
         <template #label
           ><FieldHelp
             op="depth-maps"
@@ -481,18 +483,19 @@ function run() {
           ></template
         >
         <label class="checkbox-row"
-          ><input v-model="settings.geomConsistency" type="checkbox" class="checkbox" />
+          ><input id="geomConsistency" v-model="settings.geomConsistency" type="checkbox" class="checkbox" />
           {{ t('common.enabled') }}</label
         >
       </SettingsField>
-      <SettingsField v-if="settings.geomConsistency" :hint="t('depthMaps.field.flatFill.hint')">
+      <SettingsField v-if="settings.geomConsistency" label-for="flatFill" :hint="t('depthMaps.field.flatFill.hint')">
         <template #label
           ><FieldHelp op="depth-maps" param="flatFill" :value="fillClipped" :default-value="fillByDefault">{{
             t('depthMaps.field.flatFill.label')
           }}</FieldHelp></template
         >
         <label class="checkbox-row"
-          ><input v-model="fillClipped" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+          ><input id="flatFill" v-model="fillClipped" type="checkbox" class="checkbox" />
+          {{ t('common.enabled') }}</label
         >
       </SettingsField>
       <template #tuning>

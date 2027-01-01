@@ -70,7 +70,8 @@ test('Depth Maps: each step a group, its advanced settings behind one switch', a
   await expect(dialog.locator('#maxSources')).toBeHidden()
 
   // A step switched off reads "off", and its switch stays usable.
-  const step4On = dialog.locator('[data-step-id="4"] .step-fields').first().getByLabel('Enabled')
+  // Each of the step's switches carries its setting's name.
+  const step4On = dialog.getByRole('checkbox', { name: /Cross-view.*Enabled/ })
   await step4On.uncheck()
   await expect(head(4)).toContainText('off')
   await step4On.check()

@@ -3,7 +3,7 @@ id: gap-interpolation
 title: Gap Interpolation
 aliases: gap filling, hole filling, nodata cells, IDW, inverse distance weighting, inverse-distance weighting
 summary: Filling raster cells that received no measurement (nodata) from measured cells nearby. Inverse distance weighting blends them; nearest neighbour copies the closest one.
-refs: shepard1968
+refs: shepard1968, hirschmuller2008
 ---
 A DEM or an orthophoto is a regular grid, and the points and photos it is made from
 are not. Some cells receive nothing: no point fell into a DEM cell, or no photo
@@ -35,7 +35,10 @@ cloud, does exactly that.
 A surface model is the other case where large gaps are filled: WebSfM fills every gap
 inside the area its photos survey (**Build DEM ▸ Fill the surveyed area**), from the
 heights around it, a level gap such as a pond from its rim, and records each filled cell
-as filled, so a volume over it says how much was interpolated.
+as filled, so a volume over it says how much was interpolated. Where those heights belong
+to different surfaces, the gap takes a low one: what the photos could not see is mostly
+ground or water hidden by something taller, as stereo matching fills a hidden area from
+the background.
 
 A terrain model needs its own fill. Once [ground classification](help:ground-classification)
 removes a building, the ground under it is a gap no radius should bridge, yet a DTM

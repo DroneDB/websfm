@@ -188,6 +188,7 @@ const variants = [
     '9dae9efc67ea7874',
     '5e7a46067724ba54',
   ],
+  ['mosaic, graph cut, hard seams', { blend: 'mosaic', seamWidth: 0, ...cut }, '150e0acf53e7f92e', 'a663037b726f19d7'],
 ]
 const JUMPING_LENS = 'ac5be51bb27ad3af' // the last variant in the flat frame, behind the lens that jumps
 
@@ -229,6 +230,16 @@ describe('an orthophoto decodes each photo once', () => {
     const [, v, inFlat, inCurved] = variants[2]
     expect((await run(flat, { ...v, blockSize: 64 }, decoder())).digest).toBe(inFlat)
     expect((await run(curved, { ...v, blockSize: 64 }, decoder())).digest).not.toBe(inCurved)
+  })
+
+  // The statistics read one cell past a block, and that cell one further, to see whether it is at
+  // a step. (Blocks of 28 end beside the raised part of the ground.)
+  it('gives the same colours and statistics in small blocks that only the steps widen', async () => {
+    const v = { blend: 'mosaic', seamWidth: 0, ...cut, fillRadius: 0 }
+    const whole = await run(flat, { ...v, blockSize: 512 }, decoder())
+    const small = await run(flat, { ...v, blockSize: 28 }, decoder())
+    expect(small.digest).toBe(whole.digest)
+    expect(small.res.stats).toEqual(whole.res.stats)
   })
 
   it('keeps of a photo what the mosaic reads of it', async () => {

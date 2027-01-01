@@ -3,9 +3,15 @@ import { ref } from 'vue'
 
 const GiB = 2 ** 30
 // The pool, by the order of what the run asks of it, and what the solver worker answers.
-const pool = vi.hoisted(() => ({ calls: [], inputs: [], prepare: null, solve: null }))
+const pool = vi.hoisted(() => ({ calls: [], inputs: [], prepare: null, solve: null, size: 8, most: 8 }))
 vi.mock('../../workers/computeClient.js', () => ({
-  POOL_SIZE: 8,
+  get POOL_SIZE() {
+    return pool.size
+  },
+  get MAX_POOL_SIZE() {
+    return pool.most
+  },
+  SPARE_WORKER: -1,
   isAbort: (err) => err?.name === 'AbortError',
   releaseIdleWorkers: ({ keep = [] } = {}) => pool.calls.push(['end all but', ...keep]),
   endIdleWorkers: () => pool.calls.push(['end idle']),
@@ -66,6 +72,7 @@ const budget = (gib, more) => ({ memBudgetBytes: gib * GiB, ramBudgetBytes: gib 
 beforeEach(() => {
   pool.calls.length = pool.inputs.length = notices.length = 0
   pool.finish = null
+  pool.size = pool.most = 8
   pool.prepare = () => ({ depth: 9, solveBytes: 5 * GiB, heldBytes: GiB, task })
   pool.solve = () => ({ solved: {}, solveMs: 1 })
   registerHolder('project', () => ({ bytes: 0, pool: 0 }))
@@ -334,6 +341,20 @@ describe('Build Mesh over the pool', () => {
     // 7 GiB beside the input: a tile of 3, one of 2, two of 1.
     expect(beside.slice(0, 4)).toEqual([[3, 3], [2, 5], [1, 6], [1, 7]]) // prettier-ignore
     expect(Math.max(...beside.map(([, all]) => all))).toBe(7)
+  })
+
+  // Worker 0 holds the run: a computer of 4 threads, with a pool of 3, had two of them solving.
+  it.each([
+    ['one more beside a pool of 3', 3, 3, 12, [1, 2, -1]],
+    ['none more where the memory holds two', 3, 3, 8, [1, 2]],
+    ['none more beside a pool the user made smaller', 2, 3, 12, [1]],
+    ['none more beside a pool of 4', 4, 4, 12, [1, 2, 3]],
+  ])('solves tiles on a small computer with %s', async (_name, size, most, gib, slots) => {
+    Object.assign(pool, { size, most })
+    pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, share: share(5) })
+    pool.solve = () => ({ part: {} })
+    await setup().run.generateMesh(budget(gib))
+    expect(new Set(pool.calls.filter(([c]) => c === 'solve').map(([, w]) => w))).toEqual(new Set(slots))
   })
 
   it('is planned again in smaller solves when one runs out of memory and nothing larger is free', async () => {

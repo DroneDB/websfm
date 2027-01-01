@@ -71,6 +71,22 @@ const kept = (pos, keep) => {
   return Float32Array.from(out)
 }
 
+/** The points in the order that `rank(i)` gives them, and their echo flags with them. */
+const reordered = ({ pos, multi }, rank) => {
+  const n = pos.length / 3
+  const order = Array.from({ length: n }, (_, i) => [rank(i), i])
+    .sort((a, b) => a[0] - b[0])
+    .map(([, i]) => i)
+  return {
+    pos: Float32Array.from(order.flatMap((i) => [pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]])),
+    multi: Uint8Array.from(order, (i) => multi[i]),
+  }
+}
+const ORDERS = [
+  ['reversed', () => (i) => -i],
+  ['shuffled', () => seededRandom(8)],
+]
+
 const options = { samples: 60_000, alignSamples: 40_000 }
 let surface, cloud, clean
 beforeAll(() => {
@@ -96,6 +112,28 @@ describe('the classes of a scan', () => {
     const built = buildSurface({ pos, multi: Uint8Array.from([...scan.multi, 0]) })
     expect(built.lone - buildSurface(scan).lone).toBe(1)
     expect(built.top[cellAt(built.grid, 50, 50)]).toBeLessThan(40)
+  })
+})
+
+describe('the order of the points', () => {
+  // A cloud as a program writes it, photo after photo: the points of the first are the worst.
+  const gauss = normal(seededRandom(4))
+  const photos = [0.06, 0.02, 0.01].map((noise, k) =>
+    moved(sample({ seed: 20 + k, spacing: 0.3 }).pos, (x, y, z) => [x, y, z + noise * gauss()]),
+  )
+  const pos = Float32Array.from(photos.flatMap((p) => [...p]))
+  const written = { pos, multi: new Uint8Array(pos.length / 3) }
+  it.each(ORDERS)('a cloud %s has the same score', (_, rank) => {
+    const score = (c) => scoreSurface(surface, cloudProduct(c.pos), options)
+    expect(score(reordered(written, rank()))).toEqual(score(written))
+  })
+  it.each(ORDERS)('a scan %s has the same surface', (_, rank) => {
+    const scan = sample({ seed: 6, spacing: 0.2 })
+    expect(buildSurface(reordered(scan, rank()))).toEqual(buildSurface(scan))
+  })
+  it('points of one place are ordered by what they carry', () => {
+    const grid = (extra) => buildGrid(Float32Array.from([1, 1, 1, 1, 1, 1, 1, 1, 1]), 0.5, [Uint8Array.from(extra)])
+    expect(grid([1, 0, 1])).toEqual(grid([0, 1, 1]))
   })
 })
 

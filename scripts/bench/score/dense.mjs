@@ -23,6 +23,7 @@ import { againstArg, listArg, numberArg, required, runScorer } from './lib/cli.m
 import { between, crsFrame, enuFrame } from './lib/frames.mjs'
 import { fileSha256, heightDatums, productFrame, readCameras, readRun } from './lib/inputs.mjs'
 import { cropPoints, facingUp, inside, mapVertices, outline } from './lib/mesh.mjs'
+import { somePoints } from './lib/pointGrid.mjs'
 import { NMAD, summary } from './lib/stats.mjs'
 import { distanceSummary, loadMesh, offsetArg } from './mesh-distance.mjs'
 
@@ -49,10 +50,7 @@ export function denseScore(
   if (!count) throw new Error('the cloud holds no points')
   const hulls = [outline(truth.pos), ...(area ? [area] : [])]
 
-  // Every stride-th point is measured: the same ones on every run.
-  const stride = Math.max(1, Math.ceil(count / samples))
-  const some = new Float64Array(3 * Math.ceil(count / stride))
-  for (let i = 0, k = 0; i < count; i += stride, k += 3) some.set([cloud[3 * i], cloud[3 * i + 1], cloud[3 * i + 2]], k)
+  const some = somePoints(cloud, samples)
   const kept = cropPoints(some, hulls)
   if (!kept.length) throw new Error('no point of the cloud lies in the scored area of the surface')
   const { distance } = cloudToMeshDistance({ pos: kept }, truth)
@@ -196,6 +194,8 @@ runScorer(import.meta.url, {
         truthCrs: v['truth-crs'] ?? null,
         truthOffset: offsetArg(v, 'truth-offset'),
         crop,
+        // How the measured points are chosen: by where they are, not by their order in the file.
+        sampling: 'place',
         ...options,
       },
       // The synthetic truth's heights are ellipsoidal; a reference does not say.

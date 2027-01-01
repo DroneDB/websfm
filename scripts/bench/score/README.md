@@ -5,8 +5,12 @@ scripts/bench/score/<name>.mjs … --out x.json`: each prints its result and wri
 `--out`. A missing input, no overlap or too few cameras is an error with a
 reason and a non-zero exit, never a zero or a NaN; a figure that one input cannot give is
 `{"available": false, "reason": …}`. Sampling is seeded (`--seed`), so the same input
-gives the same output. Photos are matched by name without folder and extension, in lower
-case. Rasters are read in blocks.
+gives the same output. What `lidar-score.mjs --config` and `dense.mjs` measure of a cloud is
+chosen by a hash of each point's place, never by its place in the file: the same cloud in
+another order has the same score to the last digit, and two programs that write their points
+in different orders are judged alike. A mesh is sampled at random over its area, so another
+order of its faces draws other points. Photos are matched by name without folder and
+extension, in lower case. Rasters are read in blocks.
 
 What a run has nothing for is left out of its error figures, so each result also says how
 much that was: `coveragePct` (cells, surface, pixels), `keptPct` (cells under left-out photos),
@@ -94,8 +98,8 @@ classes and the air without it.
 **Figures**, for each class and for `smooth` (flat and raised) and `all`:
 
 - accuracy: signed bias, median distance, NMAD, p95 and `accuracyPct` within 5 and 10 cm,
-  over points spread evenly over the ground the product covers (one of each 0.25 m square,
-  taken by place alone);
+  over points spread evenly over the ground the product covers (a random one of each 0.25 m
+  square, drawn by the hash of its place);
 - completeness: `completenessPct` of places of the scan's top surface (the highest point of
   each 0.25 m square, moved onto its plane) that the product has within 5 and 10 cm, and
   `missingPct` with nothing within 0.5 m. A hole is counted from 0.5 m inside its edge;

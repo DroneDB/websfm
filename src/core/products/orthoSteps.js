@@ -90,6 +90,10 @@ export function createStepPainter({ surface, geom, gp, toSfm, depthTolRel, maxCo
   const g = {},
     px = new Float32Array(4),
     mean = [0, 0, 0]
+  // Part of the cell may be hidden from a photo that sees its centre, and the depth map is often
+  // wrong or empty at an edge: a sample is taken all the same. A limit on the matching cost asks
+  // for sure colour: then only those that pass the depth test and the limit.
+  g.loose = maxCost === Infinity
   return (win, m, photo, mi, [x0, y0, x1, y1], gains) => {
     const { w, label, raw, sums, fallback, flags } = win
     const see = mapSight(m, gp.up, depthTolRel, maxCost)
@@ -102,8 +106,6 @@ export function createStepPainter({ surface, geom, gp, toSfm, depthTolRel, maxCo
         let n = 0
         mean.fill(0)
         samples(win, c, r, (P) => {
-          // Part of the cell may be hidden from a photo that sees its centre.
-          g.loose = true
           if (!see(P, g) || !sampleColour(m, photo, g, px)) return
           for (let k = 0; k < 3; k++) mean[k] += srgbToLinear(px[k])
           n++

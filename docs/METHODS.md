@@ -2752,7 +2752,8 @@ steps (a roof edge, a wall, a crown: the heights of the cell and its neighbours 
 more than eight cells) the cell holds parts of two surfaces that lie far apart in the photo,
 and one sample turns the edge into a ragged line of single cells, more so the coarser the
 cell. Such a cell takes the mean, in linear light, of 2 × 2 samples of the same photo, each at
-the height the surface has there (`orthoSteps.js`). With feathered seams the whole mosaic keeps
+the height the surface has there (`orthoSteps.js`), and none of them is tested for occlusion
+unless the matching cost is limited (`maxCost`). With feathered seams the whole mosaic keeps
 one sample a cell; multiband and hard seams (a band of 0) take the four.
 
 **Blending.**

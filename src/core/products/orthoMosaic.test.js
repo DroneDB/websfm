@@ -379,6 +379,12 @@ describe('a cell at a step of the surface', () => {
     expect(Math.abs(at(18) - grey(cellX(s, 18), 0))).toBeLessThanOrEqual(1)
     expect(Math.abs(at(21) - grey(cellX(s, 21), 4))).toBeLessThanOrEqual(1)
   })
+
+  it('leaves out the parts hidden from the photo under a limit on the matching cost', async () => {
+    const at = await row({ seamWidth: 0, maxCost: 0.5 })
+    expect(Math.abs(at(19) - grey(-0.1875, 0))).toBeLessThanOrEqual(1)
+    expect(Math.abs(at(20) - grey(0.1875, 4))).toBeLessThanOrEqual(1)
+  })
 })
 
 describe('depth-map holes', () => {

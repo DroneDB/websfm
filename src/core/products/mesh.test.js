@@ -559,7 +559,7 @@ describe('the size of a mesh', () => {
 
   // The count is not even in the leaf: the last trial can be the worse one.
   it.each([
-    ['the best of three passes', [3e6, 0.94e6, 1.01e6], 1, 3],
+    ['the best of three passes', [3e6, 0.92e6, 1.01e6], 1, 3],
     ['a later one only where none held it', [3e6, 1.2e6, 1.1e6, 0.9e6], 3, 4],
     ['the leaves asked where nothing is counted', [0, 0], 1, 2],
   ])('takes, of leaves that hold the cap, %s', (_name, counts, taken, passes) => {

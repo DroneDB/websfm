@@ -1889,7 +1889,7 @@ export const MESH_TUNING = {
   leafPower: 1.8,
   // Leaves that make this share fewer triangles than the cap allows are fine enough.
   // Lower comes closer to the cap, with more passes over the cloud before the solve.
-  leafSlack: 0.04,
+  leafSlack: 0.06,
   // The passes over the cloud for that, at most, once one of them held the cap. More comes
   // closer to it.
   leafTrials: 3,

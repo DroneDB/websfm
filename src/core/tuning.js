@@ -2087,6 +2087,10 @@ export const DEM_SURFACE_TUNING = {
   // Such a cell is drawn to the cells around it twice. This share of the variance from the
   // scatter of its points is taken to be left after the first time. More smooths more.
   settledScatter: 1 / 3,
+  // …and keeps its height where it lies more than this many standard errors from that of the
+  // cells around it, the scatter of its points over their number. Three leaves about one cell
+  // in 400 of even ground unsmoothed; less keeps lower things, and more of the scatter.
+  clearErrors: 3,
   // The highest group that holds at least this share of the cell's points, and at least
   // `groupLeast` of them, gives the cell's height, so that one wrong point above the
   // surface does not. More ignores thin tops; less lets small clumps of wrong points win.

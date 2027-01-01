@@ -54,30 +54,73 @@ describe('repairSurface', () => {
     expect(Math.max(...off)).toBeLessThan(0.4)
   })
 
-  // Cells of `per` points each, scattered by up to `scatter` either way about a relief of
-  // stripes two cells wide and `relief` high: how far the heights end from the relief, as a
-  // share of how far the middle of the points alone is.
-  it.each([
-    ['takes the scatter off ground that is even', { per: 6, scatter: 1, relief: 0 }, 0.35],
-    ['leaves relief that stands out of the scatter', { per: 6, scatter: 0.05, relief: 0.5 }, 1],
-    ['keeps a kerb in ground that scatters less', { per: 9, scatter: 0.2, relief: 0, kerb: 1 }, 0.8],
-  ])('%s', (_, { per, scatter, relief, kerb = 0 }, most) => {
+  // Ground of 40 × 40 cells with things `height` high where `on(x, y)` says so, measured by
+  // `per` points a cell that scatter evenly by 1 either way: how high the things end above
+  // the ground, as a share of their height, over those `seen(x, y)`; and the scatter of the
+  // ground that is left, as a share of that of the middle of each cell's points.
+  function measuredThings({ per = 4, height = 0, on = () => false, seen = on }) {
     let seed = 5
-    const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5
+    const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647
     const side = 40,
-      cells = surfaceCells(side * side)
-    const truth = Float64Array.from({ length: side * side }, (_, i) => {
-      const x = i % side
-      return (x % 4 < 2 ? relief : 0) + (x < 20 ? kerb : 0)
-    })
+      cells = surfaceCells(side * side),
+      place = (i) => [i % side, Math.floor(i / side)]
     for (let i = 0; i < side * side; i++) {
-      const zs = Float64Array.from({ length: per }, () => truth[i] + 2 * scatter * next()).sort()
-      takeSurface(cells, i, zs, 0, per, 1)
+      const zs = Float64Array.from({ length: per }, () => (on(...place(i)) ? height : 0) + 2 * next() - 1)
+      takeSurface(cells, i, zs.sort(), 0, per, 2)
     }
-    const off = () => Math.sqrt(cells.data.reduce((a, z, i) => a + (z - truth[i]) ** 2, 0) / truth.length)
-    const before = off()
-    repairSurface(cells, new Uint8Array(side * side).fill(1), side, side, 1)
-    expect(off() / before).toBeLessThan(most)
+    const meanOf = (data, take) => {
+      const own = [...data].filter((_, i) => take(...place(i)))
+      return own.reduce((a, z) => a + z, 0) / own.length
+    }
+    const ground = (x, y) => !on(x, y)
+    const scatter = () =>
+      Math.sqrt(
+        meanOf(
+          cells.data.map((z) => z * z),
+          ground,
+        ),
+      )
+    const before = { scatter: scatter(), high: meanOf(cells.middle, seen) - meanOf(cells.middle, ground) }
+    repairSurface(cells, new Uint8Array(side * side).fill(1), side, side, 2)
+    return {
+      kept: (meanOf(cells.data, seen) - meanOf(cells.data, ground)) / before.high,
+      scatter: scatter() / before.scatter,
+    }
+  }
+
+  it('takes the scatter off even ground that each cell measures with several points', () => {
+    expect(measuredThings({}).scatter).toBeLessThan(0.35)
+  })
+
+  // Five standard errors of the middle half of four such points: 5 × √(1.2 × 1/3) / √4.
+  const CLEAR = 1.58
+  it.each([
+    ['one cell', (x, y) => x % 8 === 4 && y % 8 === 4, CLEAR],
+    ['a line of one cell', (x) => x % 10 === 5, CLEAR],
+    ['a ditch of one cell', (x) => x % 10 === 5, -CLEAR],
+    ['the cells along a kerb', (x) => x >= 20, CLEAR, (x) => x === 20],
+  ])('leaves the height of %s that stands clear of the scatter', (_, on, height, seen) => {
+    const { kept, scatter } = measuredThings({ on, height, seen })
+    expect(kept).toBeGreaterThan(0.9)
+    expect(scatter).toBeLessThan(0.5)
+  })
+
+  it('leaves the height of cells whose points lie at several heights, as in leaves', () => {
+    const cells = surfaceCells(400)
+    for (let i = 0; i < 400; i++) {
+      const top = (i * 7) % 5
+      takeSurface(
+        cells,
+        i,
+        Float64Array.of(-8, -6, 0, 0.5, 1, 1.5, 2).map((z) => z + top),
+        0,
+        7,
+        2,
+      )
+    }
+    const before = cells.data.slice()
+    repairSurface(cells, new Uint8Array(400).fill(1), 20, 20, 2)
+    expect(cells.data).toEqual(before)
   })
 
   it('lowers no scattered surface with cells missing from it', () => {
@@ -270,7 +313,8 @@ function scene() {
     for (let x = 0; x < 200; x++) {
       if (x % 47 < 6 && y % 31 < 9) continue // unmeasured
       const crown = Math.hypot((x % 40) - 20, (y % 40) - 20) < 9
-      for (let i = 0; i < 3; i++) {
+      // Cells that their own points settle beside cells in doubt.
+      for (let i = 0; i < 3 + ((x + 2 * y) % 4); i++) {
         const top = crown && random() < 0.6 ? 25 : 0
         xyz.push(x + random(), y + random(), top + 0.05 * x + random())
       }

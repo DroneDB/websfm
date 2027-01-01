@@ -11,8 +11,9 @@ import { sampleSurfaceWindow } from './surface.js'
 import { srgbToLinear } from './colourGains.js'
 
 const SIDE = 2
-// A step: the heights of a cell and its neighbours range over more than this many cells.
-const STEP_CELLS = 4
+// A step: the heights of a cell and its neighbours range over more than this many cells, as they
+// do on a slope of 76°. With half as many the edges are no better, and twice the cells pay.
+const STEP_CELLS = 8
 
 /** Call fn(index) for every cell at a step of a window of cells `gsd` wide, row by row. */
 export function forSteps({ w, h, data, mask }, gsd, fn) {

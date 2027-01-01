@@ -168,7 +168,7 @@ const cut = { seamline: 'graphcut', seamCutCells: 3000 }
 const variants = [
   ['best', { blend: 'best' }, '0b3cbbd0c6f94095', '0be68abc980608f5'],
   ['average', { blend: 'average' }, '6e6cd0dddebe3e2a', '0f66c75c92ae5c8a'],
-  ['mosaic, hard seams', { blend: 'mosaic', seamWidth: 0 }, 'd24b536d9f009345', '3d8d0961fcd51edb'],
+  ['mosaic, hard seams', { blend: 'mosaic', seamWidth: 0 }, 'fff016ad8b81920e', 'a651c50e81c36298'],
   [
     'mosaic, feathered, cost gate',
     { blend: 'mosaic', seamWidth: 6, maxCost: 0.6 },
@@ -179,17 +179,17 @@ const variants = [
   [
     'mosaic, multiband',
     { blend: 'mosaic', seamBlend: 'multiband', blendLevels: 3 },
-    'cfbb4a7e267f4afb',
-    '79cbfb94b103836c',
+    '2ade85de09796ed7',
+    'b8bec9e64cd4f950',
   ],
   [
     'mosaic, graph cut, multiband, colour balance',
     { blend: 'mosaic', seamBlend: 'multiband', blendLevels: 3, colourBalance: true, ...cut },
-    '2ce1efec629e47fc',
-    '7d1c346d4ee68b27',
+    '9dae9efc67ea7874',
+    '5e7a46067724ba54',
   ],
 ]
-const JUMPING_LENS = '66ae1f1a4f41623b' // the last variant in the flat frame, behind the lens that jumps
+const JUMPING_LENS = 'ac5be51bb27ad3af' // the last variant in the flat frame, behind the lens that jumps
 
 // Every layout of a run gives those digests. A photo that is spilled is read back from its
 // file; `normalBlock` is the block side of the digests' run.

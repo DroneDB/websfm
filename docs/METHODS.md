@@ -2549,9 +2549,18 @@ on the grid.
   A measured cell that fewer than 4 of its own points agree on (within 2 cells of height)
   is in doubt: within 3 cells of height of the median of the measured cells of the 3 × 3
   around it, it takes that median; then it takes the mean of those of them within 2 cells
-  of its own (the sigma filter, Lee 1983). A cell its points agree on is left as it is, so
-  an object measured by several points a cell stays however small; at about a point a cell,
-  a bump of one or two cells lower than 3 cells of height goes.
+  of its own (the sigma filter, Lee 1983). At about a point a cell, a bump of one or two
+  cells lower than 3 cells of height goes. A cell that 4 or more of its points agree on
+  takes their mean and is held against their scatter (`settleHeights`, the local statistics
+  filter, Lee 1980): with v the variance of the heights within 2 cells of its own in the
+  5 × 5 around it, and e the mean there of the variance that the scatter of the points gives
+  a height (their variance, pooled over 3 × 3 cells, less the slope's r²/12 for a rise of r
+  across a cell, over their number), it is drawn to the mean of those heights by the share
+  min(1, e / v). Twice, the second time with a third of e. Even ground whose relief is below
+  the scatter comes out even, and what stands out of the scatter stays, however small. Before,
+  such a cell was left as it was: at High, where most cells hold 4 points, the DEM was
+  rougher than at Medium, and against a laser scan that roughness was noise (none of it was
+  relief at one cell, a tenth at two).
 
 An imported cloud keeps its patches and its heights: a scanner makes no wrong matches and
 scatters little, and at about a point a cell its crown tips, with the ground seen under

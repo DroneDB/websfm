@@ -22,12 +22,13 @@
 import { DEM_SURFACE_TUNING as T } from '../tuning.js'
 
 /** How far, in cells, a cell's value can depend on others through repairSurface. */
-export const SURFACE_REACH = T.seeThroughReach + T.gapWindowCells + T.patchPasses * (T.patchSide + 1) + 3
+export const SURFACE_REACH = T.seeThroughReach + T.gapWindowCells + T.patchPasses * (T.patchSide + 1) + 7
 
 /** Working memory of repairSurface per cell: its points and those below its height (4),
- *  those that agree with it (1), the gaps' levels and surroundings (8), and the patches'
- *  marks, queue and refill (10). */
-export const SURFACE_REPAIR_BYTES_PER_CELL = 23
+ *  those that agree with it, their mean and their variance (9), the gaps' levels and
+ *  surroundings (8), and the patches' marks, queue and refill (10), which are gone before the
+ *  noise step takes its copy of the heights and the scatter of each (8). */
+export const SURFACE_REPAIR_BYTES_PER_CELL = 31
 
 // The most points a cell's count holds (Uint16).
 const MOST_POINTS = 65535
@@ -65,11 +66,14 @@ export function surfaceCells(cells) {
     points: new Uint16Array(cells),
     below: new Uint16Array(cells),
     agree: new Uint8Array(cells),
+    mean: new Float32Array(cells),
+    spread: new Float32Array(cells),
   }
 }
 
 /** Set cell `i` of `cells` (surfaceCells) from its heights `zs[a … b)`, sorted ascending,
- *  at cell size `gsd`. */
+ *  at cell size `gsd`. `mean` and `spread` keep the mean and the variance of the points that
+ *  agree with it. */
 export function takeSurface(cells, i, zs, a, b, gsd) {
   const z = topHeight(zs, a, b, T.groupGapCells * gsd)
   cells.data[i] = z
@@ -77,9 +81,19 @@ export function takeSurface(cells, i, zs, a, b, gsd) {
   let j = a
   while (j < b && zs[j] < z - T.stepCells * gsd) j++
   cells.below[i] = Math.min(MOST_POINTS, j - a)
-  let agree = 0
-  for (let k = j; k < b; k++) if (Math.abs(zs[k] - z) <= T.groupGapCells * gsd) agree++
+  let agree = 0,
+    sum = 0,
+    squares = 0
+  for (let k = j; k < b; k++) {
+    const d = zs[k] - z
+    if (Math.abs(d) > T.groupGapCells * gsd) continue
+    agree++
+    sum += d
+    squares += d * d
+  }
   cells.agree[i] = Math.min(255, agree)
+  cells.mean[i] = z + sum / agree
+  if (agree > 1) cells.spread[i] = Math.max(0, squares - (sum * sum) / agree) / (agree - 1)
 }
 
 // The four directions of the see-through test, a step and its opposite.
@@ -349,14 +363,16 @@ function filterMeasured(data, measured, width, height, acts, take) {
 }
 
 // The scatter of the depths off the measured cells, without moving a step between two
-// surfaces: a cell within `noiseCells` of the median of those around it takes that median,
-// then each takes the mean of those around it that are within `groupGapCells` of it, its
-// own surface (the sigma filter of Lee, 1983). Only where the cell's own points do not
-// settle its height: one that `trustedPoints` of them agree on stays, however small what
-// it belongs to.
-function smoothNoise({ data, agree }, measured, width, height, gsd) {
+// surfaces. A cell whose own points do not settle its height, fewer than `trustedPoints` of
+// them agreeing, takes the median of those around it where it is within `noiseCells` of it,
+// then the mean of those within `groupGapCells` of its own (the sigma filter of Lee, 1983).
+// The others take the mean of those points, which scatters less than their middle, and are
+// weighed against the cells around them: settleHeights.
+function smoothNoise(cells, measured, width, height, gsd) {
+  const { data, agree, mean } = cells
   const speckle = T.noiseCells * gsd,
     same = T.groupGapCells * gsd
+  const scatter = scatterOfHeights(cells, measured, width, height, gsd)
   const doubtful = (i) => agree[i] < T.trustedPoints
   filterMeasured(data, measured, width, height, doubtful, (v, around, n) => {
     const median = middleOf(around, n, v)
@@ -372,4 +388,74 @@ function smoothNoise({ data, agree }, measured, width, height, gsd) {
       }
     return sum / count
   })
+  const settled = (i) => measured[i] && !doubtful(i)
+  for (let i = 0; i < data.length; i++) if (settled(i)) data[i] = mean[i]
+  settleHeights(data, scatter, settled, measured, width, height, same)
+}
+
+// The variance each measured cell's height has from the scatter of its points: theirs,
+// pooled over the 3 × 3 cells around it, for a few points say little of their own scatter,
+// less what the slope alone spreads inside a cell, over the number of them.
+function scatterOfHeights({ data, agree, spread }, measured, width, height, gsd) {
+  const out = new Float32Array(width * height)
+  const steepest = (T.groupGapCells * gsd) ** 2
+  const at = (x, y) =>
+    x >= 0 && y >= 0 && x < width && y < height && measured[y * width + x] ? data[y * width + x] : NaN
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x
+      if (!measured[i]) continue
+      let sum = 0,
+        free = 0
+      for (let yy = Math.max(0, y - 1); yy <= Math.min(height - 1, y + 1); yy++)
+        for (let xx = Math.max(0, x - 1); xx <= Math.min(width - 1, x + 1); xx++) {
+          const j = yy * width + xx
+          if (!measured[j] || agree[j] < 2) continue
+          sum += spread[j] * (agree[j] - 1)
+          free += agree[j] - 1
+        }
+      if (!free) continue
+      const rise = ((at(x + 1, y) - at(x - 1, y)) / 2) ** 2 + ((at(x, y + 1) - at(x, y - 1)) / 2) ** 2
+      // A plane that rises by r across a cell spreads its points by r²/12.
+      const slope = rise < steepest ? rise / 12 : 0
+      out[i] = Math.max(0, sum / free - slope) / Math.max(1, agree[i])
+    }
+  }
+  return out
+}
+
+// A height that its own points settle, drawn to the mean of the 5 × 5 cells around it on the
+// same surface by the share of their variance that the scatter of their points explains (the
+// local statistics filter of Lee, 1980): all the way on even ground whose relief is below the
+// scatter, not at all where the heights differ by more than it. Twice, the second time with
+// the `settledScatter` of the scatter that the first leaves.
+function settleHeights(data, scatter, acts, measured, width, height, same) {
+  const from = new Float32Array(data.length)
+  for (const left of [1, T.settledScatter]) {
+    from.set(data)
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = y * width + x
+        if (!acts(i)) continue
+        const v = from[i]
+        let n = 0,
+          sum = 0,
+          squares = 0,
+          noise = 0
+        for (let yy = Math.max(0, y - 2); yy <= Math.min(height - 1, y + 2); yy++)
+          for (let j = yy * width + Math.max(0, x - 2); j <= yy * width + Math.min(width - 1, x + 2); j++) {
+            const d = from[j] - v
+            if (!measured[j] || !(Math.abs(d) <= same)) continue
+            n++
+            sum += d
+            squares += d * d
+            noise += scatter[j]
+          }
+        const variance = (squares - (sum * sum) / n) / (n - 1)
+        if (!(variance > 0)) continue
+        const drawn = Math.min(1, (left * noise) / n / variance)
+        data[i] = v + (drawn * sum) / n
+      }
+    }
+  }
 }

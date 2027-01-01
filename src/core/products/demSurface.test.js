@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { topHeight, repairSurface, surfaceCells } from './demSurface.js'
+import { topHeight, repairSurface, surfaceCells, takeSurface } from './demSurface.js'
 import { rasterizeDem, demGeometry, rasterizeDemBlocks, demHalo } from './dem.js'
 
 describe('topHeight', () => {
@@ -52,6 +52,32 @@ describe('repairSurface', () => {
     // From 0.2 on average; no cell of one level is moved towards the other.
     expect(off.reduce((a, v) => a + v, 0) / off.length).toBeLessThan(0.1)
     expect(Math.max(...off)).toBeLessThan(0.4)
+  })
+
+  // Cells of `per` points each, scattered by up to `scatter` either way about a relief of
+  // stripes two cells wide and `relief` high: how far the heights end from the relief, as a
+  // share of how far the middle of the points alone is.
+  it.each([
+    ['takes the scatter off ground that is even', { per: 6, scatter: 1, relief: 0 }, 0.35],
+    ['leaves relief that stands out of the scatter', { per: 6, scatter: 0.05, relief: 0.5 }, 1],
+    ['keeps a kerb in ground that scatters less', { per: 9, scatter: 0.2, relief: 0, kerb: 1 }, 0.8],
+  ])('%s', (_, { per, scatter, relief, kerb = 0 }, most) => {
+    let seed = 5
+    const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5
+    const side = 40,
+      cells = surfaceCells(side * side)
+    const truth = Float64Array.from({ length: side * side }, (_, i) => {
+      const x = i % side
+      return (x % 4 < 2 ? relief : 0) + (x < 20 ? kerb : 0)
+    })
+    for (let i = 0; i < side * side; i++) {
+      const zs = Float64Array.from({ length: per }, () => truth[i] + 2 * scatter * next()).sort()
+      takeSurface(cells, i, zs, 0, per, 1)
+    }
+    const off = () => Math.sqrt(cells.data.reduce((a, z, i) => a + (z - truth[i]) ** 2, 0) / truth.length)
+    const before = off()
+    repairSurface(cells, new Uint8Array(side * side).fill(1), side, side, 1)
+    expect(off() / before).toBeLessThan(most)
   })
 
   it('lowers no scattered surface with cells missing from it', () => {

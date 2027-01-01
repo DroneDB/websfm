@@ -2890,8 +2890,8 @@ cleanup below is part of the method.
   makes 0.45 solved triangles, and 0.34 more past 5.2 nodes a leaf (`solvedTriangles`: near
   the cap the solves make 5 % fewer to 10 % more, and up to 30 % more in the thickest noise). The
   triangles fall with the leaf to a power between 1.5 (thick with noise) and 2 (a plane), so a
-  trial or two find the leaf that makes 96–100 % of the cap. The first trials count an eighth of
-  the cloud, in blocks of 32 leaves spread evenly over it (`partOctree`), as each trial over a
+  trial or two find the leaf that makes 96–100 % of the cap. The first trial or two count an eighth
+  of the cloud, in blocks of 32 leaves spread evenly over it (`partOctree`), as each trial over a
   large cloud takes seconds; after three over the whole of it, the finest that held the cap is
   taken. So the solve of a
   small block is set by its spacing and that of a large one by the cap.

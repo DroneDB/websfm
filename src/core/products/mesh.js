@@ -963,12 +963,12 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
       'debug',
       'Products',
     )
-  // Every trial reads the cloud again, for seconds where it is large: the first ones, from the
-  // area to about the right leaf, take a part of it.
+  // Every trial reads the cloud again, for seconds where it is large: a part of it shows first
+  // about where the leaves are.
   const near =
     fixed || cfg.planOctree
       ? start
-      : octreeWithin(start, finest, partOctree(dense.pos, solid, start, { extent, cfg, octreeOf, tell }), most).octree
+      : octreeNear(start, finest, partOctree(dense.pos, solid, start, { extent, cfg, octreeOf, tell }), most)
   const { octree, made } = octreeWithin(
     near,
     finest,
@@ -1161,7 +1161,7 @@ function octreeOfCloud({ pos, nrm }, solid, { depth, leafScale }, { extent, spac
 
 // What the whole cloud makes of an octree, estimated from an eighth of it: whole blocks of
 // `blockLeaves` leaves of `start`, evenly over the scene. Single points would not do, as the
-// octree is of the cells that hold one. → (octree) => { leaf, triangles }, for octreeWithin.
+// octree is of the cells that hold one. → (octree) => the triangles, for octreeNear.
 function partOctree(pos, { keep, box, count }, start, { extent, cfg, octreeOf, tell }) {
   const PARTS = 8
   const width = (cfg.blockLeaves * extent * start.leafScale) / 2 ** start.depth
@@ -1179,8 +1179,35 @@ function partOctree(pos, { keep, box, count }, start, { extent, cfg, octreeOf, t
     const rim = (1 + (4 * leaf) / width) ** 2
     const triangles = PARTS * solvedTriangles({ nodes: load.nodes / rim, samples: load.samples }, cfg)
     tell({ leaf, triangles }, 'an eighth of the cloud')
-    return { leaf, triangles }
+    return triangles
   }
+}
+
+const sizeOf = ({ depth, leafScale }) => leafScale / 2 ** depth
+// The fewest triangles that are near enough to `most`.
+const leastOf = (most) => (1 - MESH_TUNING.leafSlack) * most
+
+// The octree, no finer than `finest`, that should make just under `most` triangles where
+// `octree` makes `triangles`: to the middle of what will do, and past the limit by 1 % at
+// least, so that a search ends.
+function nextOctree(octree, finest, triangles, most, power) {
+  const times = (Math.max(1, triangles) / ((leastOf(most) + most) / 2)) ** (1 / power)
+  const next = withLargerLeaves(octree, triangles > most ? Math.max(1.01, times) : times)
+  return sizeOf(next) > sizeOf(finest) ? next : finest
+}
+
+// The octree to start octreeWithin from, by the `estimate` of its triangles: one step from
+// `start`, as no estimate is nearer than that step, and a second where the first was long.
+function octreeNear(start, finest, estimate, most) {
+  const LONG = 1.5
+  let octree = start
+  for (let step = 1; step <= 2; step++) {
+    const triangles = estimate(octree)
+    if (triangles <= most && (triangles >= leastOf(most) || octree === finest)) break
+    octree = nextOctree(octree, finest, triangles, most, MESH_TUNING.leafPower)
+    if (triangles < LONG * most && triangles > most / LONG) break
+  }
+  return octree
 }
 
 // → { octree, made: madeOf(octree) } with the smallest leaves whose octree makes at most `most`
@@ -1190,9 +1217,7 @@ function partOctree(pos, { keep, box, count }, start, { extent, cfg, octreeOf, t
 // The count is not even in the leaf, so after leafTrials the finest that held the limit is
 // taken; only where none did yet are there more, each with larger leaves.
 export function octreeWithin(start, finest, madeOf, most) {
-  const { leafPower, leafSlack, leafTrials, autoDepthRange } = MESH_TUNING
-  const least = (1 - leafSlack) * most
-  const sizeOf = ({ depth, leafScale }) => leafScale / 2 ** depth
+  const { leafPower, leafTrials, autoDepthRange } = MESH_TUNING
   let octree = start
   let made = madeOf(octree)
   let power = leafPower
@@ -1201,13 +1226,11 @@ export function octreeWithin(start, finest, madeOf, most) {
     const { triangles } = made
     const over = triangles > most
     if (!over && !(best?.made.triangles >= triangles)) best = { octree, made }
-    if (over ? octree.depth <= autoDepthRange[0] : triangles >= least || octree === finest) return { octree, made }
+    if (over ? octree.depth <= autoDepthRange[0] : triangles >= leastOf(most) || octree === finest)
+      return { octree, made }
     if (best && trial >= leafTrials) return best
-    // To the middle of what will do; past the limit by 1 % at least, so that it ends.
-    const times = (Math.max(1, triangles) / ((least + most) / 2)) ** (1 / power)
     const size = sizeOf(octree)
-    const next = withLargerLeaves(octree, over ? Math.max(1.01, times) : times)
-    octree = sizeOf(next) > sizeOf(finest) ? next : finest
+    octree = nextOctree(octree, finest, triangles, most, power)
     made = madeOf(octree)
     const fall = Math.log(triangles / made.triangles) / Math.log(sizeOf(octree) / size)
     if (fall > 1 && fall < 3) power = fall

@@ -1893,7 +1893,7 @@ export const MESH_TUNING = {
   // The passes over the cloud for that, at most, once one of them held the cap. More comes
   // closer to it.
   leafTrials: 3,
-  // The first passes read an eighth of the cloud, in blocks this many leaves wide. Smaller
+  // The first pass or two read an eighth of the cloud, in blocks this many leaves wide. Smaller
   // blocks are spread more evenly over the scene, but count more at their borders than there is.
   //
   // products/mesh.js partOctree. On nine clouds of 5 to 76 M points, blocks of 32 told 84 to

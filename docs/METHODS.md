@@ -2747,6 +2747,14 @@ keeps the hue, is one monotone curve for the whole ortho, so it draws no seam, a
 nothing where no gain passes white. A burnt-out surface taken from a photo whose gain is
 under 1 lands lower (a gain of 0.8 in linear light at about sRGB 230).
 
+**Steps.** A cell takes one bilinear sample of its photo, at its centre. Where the surface
+steps (a roof edge, a wall, a crown: the heights of the cell and its neighbours range over
+more than four cells) the cell holds parts of two surfaces that lie far apart in the photo,
+and one sample turns the edge into a ragged line of single cells, more so the coarser the
+cell. Such a cell takes the mean, in linear light, of 2 × 2 samples of the same photo, each at
+the height the surface has there (`orthoSteps.js`). Seams blended by feathering over a band
+keep one sample.
+
 **Blending.**
 - **Feathering** (`seamBlend: 'feather'`): each image contributes to the cells within
   `seamCells` of its region (1 % of the ortho's short side, ≤ 128 cells) with weight

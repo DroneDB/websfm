@@ -52,6 +52,7 @@ import { blockGroups, chooseGroupSize, ownersFromCut, unionMaps, visitSequence }
 import { fillArray } from '../bigArray.js'
 import { ORTHO_BLOCK, surveyHeights, blockWindows, maxWindow, partsOfNormal, windowStates } from './orthoBlocks.js'
 import { createVisits } from './orthoVisits.js'
+import { createStepNeeds } from './orthoSteps.js'
 import { createNeeds, collectNeeds, decodeRuns, encodeRuns, needsBytes } from './orthoCrops.js'
 import { countUses, createPhotoBroker, createPhotoClient } from './orthoPhotos.js'
 import { orthoFilesBytes } from './orthoMemory.js'
@@ -642,6 +643,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   // reads no cost the hook's painter (the GPU's), which hands a group it cannot paint back.
   const { depthTolRel = RUN_DEFAULTS.depthTolRel, maxCost = RUN_DEFAULTS.maxCost } = opts
   const painting = {
+    surface,
     geom,
     gp,
     toSfm,
@@ -665,6 +667,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   const labels = opts.labels ?? new Array(blocks.length).fill(null)
   const users = opts.users ?? new Array(blocks.length).fill(null)
   const needs = labelling && hasPhotos ? createNeeds(metas) : null
+  const stepNeeds = needs && !painting.seam3 ? createStepNeeds(surface, geom, gp, toSfm, metas, needs) : null
   if (labelling) {
     for (const [k, gi] of runGroups.entries()) {
       if (!mine(gi)) {
@@ -677,6 +680,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
       const t = performance.now()
       for (const a of active) {
         users[a.bi] = collectNeeds(a.win, geom, gp, toSfm, metas, reachOf(a, passCtx), needs, kernel)
+        stepNeeds?.(a.win, a.st.slot)
         labels[a.bi] = encodeRuns(a.win.raw)
       }
       clock('needs', t)

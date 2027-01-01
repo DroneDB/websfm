@@ -137,7 +137,7 @@ export function collectNeeds(win, grid, gp, toSfm, metas, { maps, slot, reach },
 }
 
 // The tiles of map `meta` (`across` a row) that the window cells of `spans` fall in.
-function markCells(win, grid, gp, toSfm, { R, t, K, width: mw, height: mh }, spans, marked, across) {
+function markCells(win, grid, gp, toSfm, meta, spans, marked, across) {
   const { w, data, mask } = win
   const P = [0, 0, 0]
   for (let k = 0; k < spans.length; k += 3) {
@@ -146,15 +146,20 @@ function markCells(win, grid, gp, toSfm, { R, t, K, width: mw, height: mh }, spa
       const i = r * w + c
       if (!mask[i]) continue
       winCellToSfm(win, grid, gp, toSfm, c, r, data[i], P)
-      // As mapSight projects it (orthoMosaic.js): only a cell on the map can take colour.
-      const zc = R[2][0] * P[0] + R[2][1] * P[1] + R[2][2] * P[2] + t[2]
-      if (!(zc > 1e-9)) continue
-      const ui = Math.round(K.fx * ((R[0][0] * P[0] + R[0][1] * P[1] + R[0][2] * P[2] + t[0]) / zc) + K.cx)
-      const vi = Math.round(K.fy * ((R[1][0] * P[0] + R[1][1] * P[1] + R[1][2] * P[2] + t[1]) / zc) + K.cy)
-      if (ui < 0 || vi < 0 || ui >= mw || vi >= mh) continue
-      marked[Math.floor(vi / MAP_TILE) * across + Math.floor(ui / MAP_TILE)] = 1
+      markPoint(meta, P, marked, across)
     }
   }
+}
+
+/** Mark the tile of map `meta` that the point P (SfM) falls in. */
+export function markPoint({ R, t, K, width: mw, height: mh }, P, marked, across = Math.ceil(mw / MAP_TILE)) {
+  // As mapSight projects it (orthoMosaic.js): only a point on the map can take colour.
+  const zc = R[2][0] * P[0] + R[2][1] * P[1] + R[2][2] * P[2] + t[2]
+  if (!(zc > 1e-9)) return
+  const ui = Math.round(K.fx * ((R[0][0] * P[0] + R[0][1] * P[1] + R[0][2] * P[2] + t[0]) / zc) + K.cx)
+  const vi = Math.round(K.fy * ((R[1][0] * P[0] + R[1][1] * P[1] + R[1][2] * P[2] + t[1]) / zc) + K.cy)
+  if (ui < 0 || vi < 0 || ui >= mw || vi >= mh) return
+  marked[Math.floor(vi / MAP_TILE) * across + Math.floor(ui / MAP_TILE)] = 1
 }
 
 /** What createNeeds holds once every one of these maps is marked. */

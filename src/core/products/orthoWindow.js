@@ -41,6 +41,11 @@ export const takesLoose = (m) => !m.masked
 export const REJECTED = 1,
   LOOSE = 2
 
+/** The bit of a mosaic window's `flags` (1 and 2: orthoMosaic.js blendFromMap) for a cell at a
+ *  step of the surface (orthoSteps.js), and how many cells around itself a cell looks for one. */
+export const AT_STEP = 4,
+  STEP_REACH = 1
+
 /** The tier of a view that fails the depth test at (ui, vi), its depth there `stored`, for
  *  a point at depth `zc`: 1 where neither that pixel nor one within reach has a depth, or
  *  none in front of the point, else 2. */

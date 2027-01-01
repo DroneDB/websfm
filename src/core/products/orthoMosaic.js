@@ -24,6 +24,7 @@ import {
   takesLoose,
   REJECTED,
   LOOSE,
+  STEP_REACH,
   boxReachesMap,
   cameraCentre,
   cellToSfm,
@@ -95,8 +96,11 @@ export function orthoHalo({
 }) {
   const fill = Math.max(0, Math.floor(fillRadius)) + 1
   if (blend !== 'mosaic') return fill
-  const band = seamBlend === 'multiband' ? multibandReach(blendLevels).halo : mosaicSeamCells(width, height, seamWidth)
-  return fill + band + (seamline === 'graphcut' ? 0 : MOSAIC_SMOOTH_PASSES)
+  const multiband = seamBlend === 'multiband'
+  const band = multiband ? multibandReach(blendLevels).halo : mosaicSeamCells(width, height, seamWidth)
+  // (the cells of a seam band keep one sample: orthoPaint.js)
+  const steps = multiband || !band ? STEP_REACH : 0
+  return fill + band + steps + (seamline === 'graphcut' ? 0 : MOSAIC_SMOOTH_PASSES)
 }
 
 // A mosaic's seam options, resolved (core defaults: the O2–O4a nearest-nadir partition

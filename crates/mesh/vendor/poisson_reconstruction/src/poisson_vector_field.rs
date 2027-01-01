@@ -144,7 +144,7 @@ impl PoissonVectorField {
     ///
     /// **Vendored patch — scatter, not gather.** The original walked, for every node of
     /// `curr_layer` and every other layer, the cells of an AABB in that layer's grid.
-    /// [`HGrid::cells_intersecting_aabb`] iterates every *integer cell in the coordinate
+    /// The upstream grid's walk of a box iterated every *integer cell in the coordinate
     /// range* and only filters to occupied cells afterwards, so its cost is the box
     /// VOLUME, not the occupancy. With a coarse `curr_layer` against the finest layer
     /// that box spans `3·2^max_depth + 3` cells per axis — 771³ ≈ 4.6e8 hash probes per

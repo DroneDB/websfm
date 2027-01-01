@@ -42,8 +42,8 @@ impl PoissonLayer {
     }
 
     /// Would enumerating this layer's cells over the `[mins, maxs]` lattice range cost
-    /// less than a linear scan of its node list? `HGrid::cells_intersecting_aabb` walks
-    /// every integer cell in the range (one hash probe each) regardless of how few are
+    /// less than a linear scan of its node list? Enumerating walks and looks up every
+    /// integer cell in the range, regardless of how few are
     /// occupied, so a box far larger than the cell width is better answered by scanning.
     /// (Vendored patch — see the note on `PoissonVectorField::build_rhs`.)
     pub(crate) fn range_is_cheaper_than_scan(

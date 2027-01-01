@@ -99,7 +99,7 @@ export function orthoHalo({
   if (blend !== 'mosaic') return fill
   const multiband = seamBlend === 'multiband'
   const band = multiband ? multibandReach(blendLevels).halo : mosaicSeamCells(width, height, seamWidth)
-  // (the cells of a seam band keep one sample: orthoPaint.js)
+  // (a feathered mosaic takes one sample a cell: orthoPaint.js)
   const steps = multiband || !band ? STEP_REACH : 0
   return fill + band + steps + (seamline === 'graphcut' ? 0 : MOSAIC_SMOOTH_PASSES)
 }

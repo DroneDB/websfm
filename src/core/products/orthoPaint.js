@@ -48,7 +48,8 @@ export function createCpuPainter({
   const chamfer = (labels, w, x0, y0, x1, y1, mi, dist) => {
     if (!kernel?.chamfer(labels, w, x0, y0, x1, y1, mi, dist)) chamferTo(labels, w, x0, y0, x1, y1, mi, dist)
   }
-  // A seam band sums several photos in a cell: its steps keep the one sample of each.
+  // A feathered mosaic sums several photos in the cells of its seam bands: all of it keeps one
+  // sample a cell.
   const paintSteps = seam3 ? null : createStepPainter({ surface, geom, gp, toSfm, depthTolRel, maxCost })
   return {
     open(a) {

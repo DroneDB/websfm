@@ -5,8 +5,80 @@
 import { eigenSym3 } from '../../../../src/core/products/cloudNormals.js'
 
 /**
- * `pos` (packed xyz) reordered by grid cell of side `cell`, row after row. `extra` arrays,
- * one value a point, are reordered with it. A point with a number that is not one is refused.
+ * A number in [0, 2³²) drawn from where a point is, to the millimetre, and from nothing else:
+ * what chooses by it chooses at random and the same points whatever order they come in.
+ */
+export function placeHash(x, y, z) {
+  let h = 0x9e3779b9
+  for (let a = 0; a < 3; a++) {
+    h = Math.imul(h ^ Math.round(1000 * (a === 0 ? x : a === 1 ? y : z)), 0xcc9e2d51)
+    h = Math.imul(h ^ (h >>> 15), 0x1b873593)
+    h ^= h >>> 13
+  }
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b)
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35)
+  return (h ^ (h >>> 16)) >>> 0
+}
+
+// Puts the points of each cell in the order of their hashes, those of one hash by their
+// coordinates and `extra` values: one order for one set of points, whatever order they came in.
+function orderCells(pos, start, extra) {
+  let keys = new Float64Array(1024)
+  for (let k = 0; k + 1 < start.length; k++) {
+    const from = start[k],
+      n = start[k + 1] - from
+    if (n < 2) continue
+    if (n > keys.length) keys = new Float64Array(2 * n)
+    // A hash and the point's number in one exact float64: past 2 million points, the hash gives
+    // up its last bits for the number.
+    const INDEX = Math.max(2 ** 21, 2 ** Math.ceil(Math.log2(n)))
+    const coarse = INDEX / 2 ** 21
+    for (let i = 0, p = 3 * from; i < n; i++, p += 3)
+      keys[i] = Math.floor(placeHash(pos[p], pos[p + 1], pos[p + 2]) / coarse) * INDEX + i
+    const order = keys.subarray(0, n).sort()
+    const was = pos.slice(3 * from, 3 * (from + n))
+    const wasExtra = extra.map((a) => a.slice(from, from + n))
+    const hashOf = (key) => Math.floor(key / INDEX)
+    const byValue = (a, b) => {
+      const i = a % INDEX,
+        j = b % INDEX
+      for (let c = 0; c < 3; c++) if (was[3 * i + c] !== was[3 * j + c]) return was[3 * i + c] - was[3 * j + c]
+      for (const e of wasExtra) if (e[i] !== e[j]) return e[i] - e[j]
+      return 0
+    }
+    for (let i = 0, end; i < n; i = end) {
+      for (end = i + 1; end < n && hashOf(order[end]) === hashOf(order[i]); end++);
+      if (end - i > 1) order.subarray(i, end).sort(byValue)
+    }
+    for (let i = 0; i < n; i++) {
+      const j = order[i] % INDEX
+      for (let c = 0; c < 3; c++) pos[3 * (from + i) + c] = was[3 * j + c]
+      for (let e = 0; e < extra.length; e++) extra[e][from + i] = wasExtra[e][j]
+    }
+  }
+}
+
+/**
+ * About `most` of packed points (all when there are no more), chosen by place alone and in an
+ * order that is theirs alone, for a question whose answer may hang on the one before.
+ */
+export function somePoints(pos, most) {
+  const count = pos.length / 3
+  const limit = (most / count) * 2 ** 32
+  const out = []
+  for (let i = 0; i < pos.length; i += 3)
+    if (placeHash(pos[i], pos[i + 1], pos[i + 2]) < limit) out.push(pos[i], pos[i + 1], pos[i + 2])
+  const some = Float64Array.from(out)
+  orderCells(some, [0, some.length / 3], [])
+  return some
+}
+
+/**
+ * `pos` (packed xyz) reordered by grid cell of side `cell`, row after row, and inside a cell
+ * in an order that is random and yet that of the points alone: a product's file may hold the
+ * points of its first photo first, so what takes the first or every n-th of a cell would
+ * judge one program by its best points and another by its worst. `extra` arrays, one value a
+ * point, are reordered with it. A point with a number that is not one is refused.
  * → { cell, x0, y0, nx, ny, count, pos: Float32Array, start: Uint32Array (nx·ny + 1), extra }
  */
 export function buildGrid(pos, cell, extra = []) {
@@ -47,6 +119,7 @@ export function buildGrid(pos, cell, extra = []) {
     out[3 * j + 2] = pos[3 * i + 2]
     for (let e = 0; e < extra.length; e++) moved[e][j] = extra[e][i]
   }
+  orderCells(out, start, moved)
   return { cell, x0, y0, nx, ny, count, pos: out, start, extra: moved }
 }
 
@@ -77,6 +150,18 @@ export function forNear(grid, x, y, radius, visit) {
     }
   }
   return false
+}
+
+/** Whether a point of `grid` lies within `reach` of a place, in space. */
+export function hasWithin(grid, x, y, z, reach) {
+  const { pos } = grid
+  return forNear(
+    grid,
+    x,
+    y,
+    reach,
+    (j) => (pos[3 * j] - x) ** 2 + (pos[3 * j + 1] - y) ** 2 + (pos[3 * j + 2] - z) ** 2 <= reach * reach,
+  )
 }
 
 // The surface distance: how far sideways it looks for points, how few make a plane, and how

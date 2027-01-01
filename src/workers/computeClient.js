@@ -25,6 +25,12 @@ const storedPoolSize = typeof localStorage === 'undefined' ? 0 : Number(prefGet(
 export let POOL_SIZE =
   storedPoolSize > 0 ? Math.max(1, Math.min(MAX_POOL_SIZE, Math.round(storedPoolSize))) : MAX_POOL_SIZE
 
+// A worker beside the pool, for a step that has a core the pool leaves idle (Build Mesh's tiles
+// on a small computer). Only a call pinned to this name goes there, and the next
+// releaseIdleWorkers drops it.
+export const SPARE_WORKER = -1
+const slotOf = (pinned) => (pinned === SPARE_WORKER ? POOL_SIZE : pinned % POOL_SIZE)
+
 let workers = null
 // Workers whose script loaded, or that have answered at least once (a later error is a
 // crash, not a load failure).
@@ -366,7 +372,7 @@ export function cancelRun(reason = 'cancelled') {
     entry.reject(abortError(reason))
   }
   endWorkers(workers.filter((w) => hit.has(w)))
-  workers = workers.map((w, i) => (hit.has(w) ? spawn(i) : w))
+  workers = workers.map((w, i) => (hit.has(w) ? (i < POOL_SIZE ? spawn(i) : null) : w))
   endLeavingWorkers()
   return hit.size
 }
@@ -455,6 +461,7 @@ export function releaseIdleWorkers({ keep = [] } = {}) {
   const kept = new Set(keep)
   const replaced = new Set(workers.filter((_, i) => !kept.has(i)))
   for (const entry of pending.values()) if (replaced.has(entry.worker)) return false
+  for (const spare of workers.splice(POOL_SIZE)) spare?.terminate()
   workers = workers.map((w, i) => {
     if (kept.has(i)) return w
     w?.terminate()
@@ -491,7 +498,8 @@ export function endIdleWorkers({ since = Infinity, busyToo = false, gpuOnly = fa
 // A fresh worker in one pool slot, when no job is pending on it (false otherwise). For a
 // run whose solves leave a wasm heap at its high-water mark: a heap reused for the next
 // solve grows past what that solve needs (Build Mesh's tiles), a fresh one does not.
-export function recycleWorker(index) {
+export function recycleWorker(pinned) {
+  const index = slotOf(pinned)
   if (!workers?.[index]) return true
   const w = workers[index]
   for (const entry of pending.values()) if (entry.worker === w) return false
@@ -580,7 +588,7 @@ function call(
   // runtime once — see detectKeypoints); otherwise the least busy worker, skipping
   // `avoid` (a worker busy with pinned work, e.g. GPU matching) when there is any
   // other worker to use.
-  const slot = pinned != null ? pinned % pool.length : leastLoadedSlot(pool, avoid)
+  const slot = pinned != null ? slotOf(pinned) : leastLoadedSlot(pool.slice(0, POOL_SIZE), avoid)
   let worker
   try {
     worker = workerAt(pool, slot)

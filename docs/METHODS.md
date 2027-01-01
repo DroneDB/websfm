@@ -2882,7 +2882,8 @@ cleanup below is part of the method.
   adds no vertex and no edge the mesh already has, and leaves a loop open rather than fold
   it. The tiles run on as many pool
   workers as a step's working memory holds beside the input, each tile with the memory
-  planned for its own octree, the largest that fits first, at least one; a tile that runs alone is solved on the threaded build, with the same mesh.
+  planned for its own octree, the largest that fits first, at least one; a tile that runs alone is solved on the threaded build, with the same mesh. The first worker holds the run and solves
+  none; on a computer of four threads or fewer one worker more solves beside the pool.
   Each gets only its tile's samples (`tileTask`) and a fresh worker per tile (a
   reused wasm heap grows past the next solve's estimate), and the tile workers are released
   before worker 0 joins the tiles. A solve that runs out of its 32-bit heap all the same goes

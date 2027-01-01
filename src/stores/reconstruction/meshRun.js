@@ -384,8 +384,9 @@ export function createMeshRun({
   const JOIN = 0.05
 
   // The slots whose workers solve side by side: the pool's but worker 0, which holds the run.
-  // On a computer of 4 threads or fewer that leaves cores idle, so one more solves there,
-  // beside the pool. A pool the user made smaller stays as it is.
+  // On a computer of 3 or 4 threads that leaves cores idle, so one more solves there, beside
+  // the pool (with fewer threads one worker makes the whole mesh). A pool the user made
+  // smaller stays as it is.
   const solverSlots = () => {
     const slots = Array.from({ length: POOL_SIZE - 1 }, (_, w) => 1 + w)
     if (POOL_SIZE === MAX_POOL_SIZE && MAX_POOL_SIZE <= 3) slots.push(SPARE_WORKER)

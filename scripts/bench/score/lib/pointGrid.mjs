@@ -20,29 +20,21 @@ export function placeHash(x, y, z) {
   return (h ^ (h >>> 16)) >>> 0
 }
 
-/** About `most` of packed points (all when there are no more), chosen by place alone. */
-export function somePoints(pos, most) {
-  const count = pos.length / 3
-  if (count <= most) return pos
-  const limit = (most / count) * 2 ** 32
-  const out = []
-  for (let i = 0; i < pos.length; i += 3)
-    if (placeHash(pos[i], pos[i + 1], pos[i + 2]) < limit) out.push(pos[i], pos[i + 1], pos[i + 2])
-  return Float64Array.from(out)
-}
-
 // Puts the points of each cell in the order of their hashes, those of one hash by their
 // coordinates and `extra` values: one order for one set of points, whatever order they came in.
 function orderCells(pos, start, extra) {
-  const INDEX = 2 ** 21
   let keys = new Float64Array(1024)
   for (let k = 0; k + 1 < start.length; k++) {
     const from = start[k],
       n = start[k + 1] - from
     if (n < 2) continue
-    if (n > INDEX) throw new Error(`${n} points in one cell of the grid`)
     if (n > keys.length) keys = new Float64Array(2 * n)
-    for (let i = 0, p = 3 * from; i < n; i++, p += 3) keys[i] = placeHash(pos[p], pos[p + 1], pos[p + 2]) * INDEX + i
+    // A hash and the point's number in one exact float64: past 2 million points, the hash gives
+    // up its last bits for the number.
+    const INDEX = Math.max(2 ** 21, 2 ** Math.ceil(Math.log2(n)))
+    const coarse = INDEX / 2 ** 21
+    for (let i = 0, p = 3 * from; i < n; i++, p += 3)
+      keys[i] = Math.floor(placeHash(pos[p], pos[p + 1], pos[p + 2]) / coarse) * INDEX + i
     const order = keys.subarray(0, n).sort()
     const was = pos.slice(3 * from, 3 * (from + n))
     const wasExtra = extra.map((a) => a.slice(from, from + n))
@@ -64,6 +56,21 @@ function orderCells(pos, start, extra) {
       for (let e = 0; e < extra.length; e++) extra[e][from + i] = wasExtra[e][j]
     }
   }
+}
+
+/**
+ * About `most` of packed points (all when there are no more), chosen by place alone and in an
+ * order that is theirs alone, for a question whose answer may hang on the one before.
+ */
+export function somePoints(pos, most) {
+  const count = pos.length / 3
+  const limit = (most / count) * 2 ** 32
+  const out = []
+  for (let i = 0; i < pos.length; i += 3)
+    if (placeHash(pos[i], pos[i + 1], pos[i + 2]) < limit) out.push(pos[i], pos[i + 1], pos[i + 2])
+  const some = Float64Array.from(out)
+  orderCells(some, [0, some.length / 3], [])
+  return some
 }
 
 /**

@@ -87,6 +87,12 @@ describe('dense cloud', () => {
     const out = dense(cloud)
     expect(out.measured).toBeLessThan(0.5 * out.exportedPoints)
     expect(dense(turned)).toEqual(out)
+    // Beside a sharp ridge the nearest faces lie on both sides of a point, and which of them is
+    // found first, which gives the sign, hangs on the point asked before.
+    const ridges = gridMesh({ n: 20, z: (x) => 1.5 * Math.abs(((x + 1) % 2) - 1) })
+    const noisy = cloudOn(0.75, none, 1.2).subarray(3)
+    const back = Float64Array.from({ length: noisy.length }, (_, i) => noisy[noisy.length - 3 - i + 2 * (i % 3)])
+    expect(dense(back, ridges)).toEqual(dense(noisy, ridges))
   })
   it('refuses the coverage of a part of the points, and tells how many the run has', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'score-cloud-'))

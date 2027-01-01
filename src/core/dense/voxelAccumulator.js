@@ -5,7 +5,7 @@
 // Math.floor(coord / cell), everywhere.
 
 import { DENSE_TUNING } from '../tuning.js'
-import { localArray, localArrays, shareableArray, shareableArrays, sharedArrays } from '../bigArray.js'
+import { fillArray, localArray, localArrays, shareableArray, shareableArrays, sharedArrays } from '../bigArray.js'
 
 /**
  * Spatial (voxel) merge of a fused point set: collapse points that fall in the same
@@ -251,7 +251,10 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
     const inG = (x, y, z) => x >= 0 && x < cnx && y >= 0 && y < cny && z >= 0 && z < cnz
     let gsize = 16
     while (gsize < (2 * n) / g) gsize *= 2
-    let gkeys = localArray(Float64Array, gsize).fill(-1),
+    // −1: an empty slot. Through fillArray: a fill() left undone leaves no empty slot, and the
+    // probe loop never ends.
+    const emptyKeys = () => fillArray(localArray(Float64Array, gsize), -1)
+    let gkeys = emptyKeys(),
       gcnt = localArray(Uint32Array, gsize),
       gused = 0
     const gfind = (key) => {
@@ -268,7 +271,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
           const ok = gkeys,
             oc = gcnt
           gsize *= 2
-          gkeys = localArray(Float64Array, gsize).fill(-1)
+          gkeys = emptyKeys()
           gcnt = localArray(Uint32Array, gsize)
           for (let j = 0; j < ok.length; j++)
             if (ok[j] !== -1) {

@@ -44,9 +44,9 @@ pub fn solve_conjugate_gradient(a: &mut CscMatrix<Real>, b: &mut DVector<Real>, 
             return it;
         }
         #[cfg(feature = "threads")]
-        let ap = if threaded { gather(a, &p) } else { &*a * &p };
+        let ap = if threaded { gather(a, &p) } else { scatter(a, &p) };
         #[cfg(not(feature = "threads"))]
-        let ap = &*a * &p;
+        let ap = scatter(a, &p);
         let pap = p.dot(&ap);
         if !(pap > 0.0) {
             return it; // lost positive-definiteness numerically — keep what we have
@@ -100,4 +100,20 @@ fn transpose(a: &mut CscMatrix<Real>) {
             next[i] += 1;
         }
     }
+}
+
+/// `a · p` on one thread, column by column, so each element takes its terms in column order.
+/// (Vendored patch.) The same sums as nalgebra-sparse's product, which takes a view of a row
+/// for every entry of the matrix.
+fn scatter(a: &CscMatrix<Real>, p: &DVector<Real>) -> DVector<Real> {
+    let mut y = DVector::zeros(a.nrows());
+    let (offsets, rows, values) = a.csc_data();
+    let out = y.as_mut_slice();
+    for (k, &x) in p.as_slice().iter().enumerate() {
+        let column = offsets[k]..offsets[k + 1];
+        for (&i, &v) in rows[column.clone()].iter().zip(&values[column]) {
+            out[i] += v * x;
+        }
+    }
+    y
 }

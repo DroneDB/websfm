@@ -10,11 +10,12 @@
 // This is the painter on the CPU; workers/gpu/orthoBlendGpu.js is the multiband one on the
 // GPU. Pure.
 
-import { NO_LABEL, forTilesReaching, winCellToSfm } from './orthoWindow.js'
+import { AT_STEP, NO_LABEL, forTilesReaching, winCellToSfm } from './orthoWindow.js'
 import { blendFromMap, chamferTo, mapSight, sampleColour } from './orthoMosaic.js'
 import { multibandBegin, multibandAdd, multibandFinish } from './multiband.js'
 import { encodeLinear, srgbToLinear } from './colourGains.js'
 import { levelWindow } from './exposureLevel.js'
+import { createStepPainter, forSteps } from './orthoSteps.js'
 
 /** A painter other than the CPU one could not paint a group; the CPU one paints it. */
 export class PaintFailed extends Error {
@@ -29,6 +30,7 @@ export const gainsOf = (gains, mi) => (gains ? [gains[mi * 3], gains[mi * 3 + 1]
 
 // `kernel` (orthoKernel.js, or null): does the per-cell work where it can, with the same bits.
 export function createCpuPainter({
+  surface,
   geom,
   gp,
   toSfm,
@@ -46,6 +48,9 @@ export function createCpuPainter({
   const chamfer = (labels, w, x0, y0, x1, y1, mi, dist) => {
     if (!kernel?.chamfer(labels, w, x0, y0, x1, y1, mi, dist)) chamferTo(labels, w, x0, y0, x1, y1, mi, dist)
   }
+  // A feathered mosaic sums several photos in the cells of its seam bands: all of it keeps one
+  // sample a cell.
+  const paintSteps = seam3 ? null : createStepPainter({ surface, geom, gp, toSfm, depthTolRel, maxCost })
   return {
     open(a) {
       const { win, n, st } = a,
@@ -59,6 +64,7 @@ export function createCpuPainter({
       })
       a.step = { P: [0, 0, 0], g: {}, px: new Float32Array(4) }
       a.viewWin = { ...win, sums: win.msums }
+      if (paintSteps) forSteps(win, geom.gsd, (i) => (win.flags[i] = AT_STEP))
     },
     colour(a, e, mi, hasOwn, box) {
       const { win } = a,
@@ -68,6 +74,7 @@ export function createCpuPainter({
       else if (seam3) for (let r = y0; r < y1; r++) win.dist.fill(0xffff, r * ew + x0, r * ew + x1)
       const painted = kernel?.colour(a.viewWin, geom, gp, e.m, e.photo, mi, depthTolRel, box, seam3, gainsOf(gains, mi))
       if (!painted) blendFromMap(a.viewWin, geom, e.m, e.photo, mi, gp, toSfm, opts, a.step, box, seam3, gains)
+      paintSteps?.(a.viewWin, e.m, e.photo, mi, box, gainsOf(gains, mi))
     },
     // The effective label and its colour: the label where it saw the cell, else the
     // pass-1 fallback (as finishMosaicWindow), in linear light, gains applied.

@@ -346,6 +346,47 @@ describe('mosaic orthophoto', () => {
   })
 })
 
+// A roof of height 4 from x = 0 on, over ground at 0, seen by one photo from the ground's side
+// whose grey level is its own column.
+describe('a cell at a step of the surface', () => {
+  const s = plane(40, 4)
+  for (let i = 0; i < s.data.length; i++) s.data[i] = i % s.width < 20 ? 0 : 4
+  const m = nadirMap(-3)
+  for (let i = 0; i < m.depth.length; i++) m.depth[i] = i % m.width <= 40 ? 10 : 6
+  const loadImage = async () => {
+    const width = 256,
+      height = 256,
+      data = Uint8ClampedArray.from({ length: 4 * width * height }, (_, i) => (i >> 2) % width)
+    return { data, width, height, map: (u, v) => ({ x: 4 * u, y: 4 * v }) }
+  }
+  const grey = (x, z) => 4 * ((20 * (x + 3)) / (10 - z) + 32)
+  const row = async (opts) => {
+    const { rgba } = await run(s, [m], { blend: 'mosaic', ...opts }, { loadImage })
+    return (c) => rgba[4 * (s.width + c)]
+  }
+
+  it.each([
+    ['hard seams', { seamWidth: 0 }],
+    ['multiband', { seamBlend: 'multiband' }],
+  ])('takes the mean of what lies in it, each part at its own height; %s', async (_, opts) => {
+    const at = await row(opts)
+    // The cell's two halves: the last of the ground (0 and 1 high, the surface climbing between
+    // the cells' centres) and the first of the roof.
+    const mean = (...greys) => linearToSrgb(greys.reduce((n, v) => n + srgbToLinear(v), 0) / greys.length)
+    expect(Math.abs(at(19) - mean(grey(-0.1875, 0), grey(-0.0625, 1)))).toBeLessThanOrEqual(1)
+    expect(Math.abs(at(20) - mean(grey(0.0625, 3), grey(0.1875, 4)))).toBeLessThanOrEqual(1)
+    // Beside them, one sample at the centre.
+    expect(Math.abs(at(18) - grey(cellX(s, 18), 0))).toBeLessThanOrEqual(1)
+    expect(Math.abs(at(21) - grey(cellX(s, 21), 4))).toBeLessThanOrEqual(1)
+  })
+
+  it('leaves out the parts hidden from the photo under a limit on the matching cost', async () => {
+    const at = await row({ seamWidth: 0, maxCost: 0.5 })
+    expect(Math.abs(at(19) - grey(-0.1875, 0))).toBeLessThanOrEqual(1)
+    expect(Math.abs(at(20) - grey(0.1875, 4))).toBeLessThanOrEqual(1)
+  })
+})
+
 describe('depth-map holes', () => {
   it('a photo sees across a small hole in its depth map, never through a nearer surface', async () => {
     const s = plane(40, 20, 0.25)

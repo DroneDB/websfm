@@ -107,7 +107,9 @@ Mosaic only: how photos mix at a seam. **Multiband**
 ([multiband blending](help:multiband-blending)) switches fine detail within a pixel or
 two but fades brightness over a wide band, so neither double images nor steps show; it
 costs more time and memory. **Feather** cross-fades over **Seam blending width**, which
-blurs misalignments into a soft double image.
+blurs misalignments into a soft double image. Edges of roofs and trees come out smoother with
+**Multiband** (or hard seams): a pixel there mixes four samples of its photo, with **Feather** it
+takes one.
 
 ## Seam blending width
 <!-- param: seamWidth default: 1 % -->

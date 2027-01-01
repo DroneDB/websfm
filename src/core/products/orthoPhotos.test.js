@@ -168,7 +168,7 @@ const cut = { seamline: 'graphcut', seamCutCells: 3000 }
 const variants = [
   ['best', { blend: 'best' }, '0b3cbbd0c6f94095', '0be68abc980608f5'],
   ['average', { blend: 'average' }, '6e6cd0dddebe3e2a', '0f66c75c92ae5c8a'],
-  ['mosaic, hard seams', { blend: 'mosaic', seamWidth: 0 }, 'e3f3a599858bfdd6', 'f124950cfe1bc3f4'],
+  ['mosaic, hard seams', { blend: 'mosaic', seamWidth: 0 }, 'fff016ad8b81920e', 'a651c50e81c36298'],
   [
     'mosaic, feathered, cost gate',
     { blend: 'mosaic', seamWidth: 6, maxCost: 0.6 },
@@ -179,17 +179,18 @@ const variants = [
   [
     'mosaic, multiband',
     { blend: 'mosaic', seamBlend: 'multiband', blendLevels: 3 },
-    '7daa25b63815349b',
-    '9356cc69f14b5d7f',
+    '2ade85de09796ed7',
+    'b8bec9e64cd4f950',
   ],
   [
     'mosaic, graph cut, multiband, colour balance',
     { blend: 'mosaic', seamBlend: 'multiband', blendLevels: 3, colourBalance: true, ...cut },
-    'c7130afe6f9dd277',
-    '06c878e0b743c190',
+    '9dae9efc67ea7874',
+    '5e7a46067724ba54',
   ],
+  ['mosaic, graph cut, hard seams', { blend: 'mosaic', seamWidth: 0, ...cut }, '150e0acf53e7f92e', 'a663037b726f19d7'],
 ]
-const JUMPING_LENS = '24af030404416a39' // the last variant in the flat frame, behind the lens that jumps
+const JUMPING_LENS = 'ac5be51bb27ad3af' // the last variant in the flat frame, behind the lens that jumps
 
 // Every layout of a run gives those digests. A photo that is spilled is read back from its
 // file; `normalBlock` is the block side of the digests' run.
@@ -229,6 +230,16 @@ describe('an orthophoto decodes each photo once', () => {
     const [, v, inFlat, inCurved] = variants[2]
     expect((await run(flat, { ...v, blockSize: 64 }, decoder())).digest).toBe(inFlat)
     expect((await run(curved, { ...v, blockSize: 64 }, decoder())).digest).not.toBe(inCurved)
+  })
+
+  // The statistics read one cell past a block, and that cell one further, to see whether it is at
+  // a step. (Blocks of 28 end beside the raised part of the ground.)
+  it('gives the same colours and statistics in small blocks that only the steps widen', async () => {
+    const v = { blend: 'mosaic', seamWidth: 0, ...cut, fillRadius: 0 }
+    const whole = await run(flat, { ...v, blockSize: 512 }, decoder())
+    const small = await run(flat, { ...v, blockSize: 28 }, decoder())
+    expect(small.digest).toBe(whole.digest)
+    expect(small.res.stats).toEqual(whole.res.stats)
   })
 
   it('keeps of a photo what the mosaic reads of it', async () => {

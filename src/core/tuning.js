@@ -2088,8 +2088,11 @@ export const DEM_SURFACE_TUNING = {
   // scatter of its points is taken to be left after the first time. More smooths more.
   settledScatter: 1 / 3,
   // …and keeps its height where it lies more than this many standard errors from that of the
-  // cells around it, the scatter of its points over their number. Three leaves about one cell
-  // in 400 of even ground unsmoothed; less keeps lower things, and more of the scatter.
+  // cells around it, the scatter of its points over their number. So do a few cells of even
+  // ground, whose points scatter less than they are off: with three, about one in a hundred
+  // stands more than a centimetre off in a survey from 80 m. Less keeps lower things, and
+  // more such cells. A neighbour rougher than a cell by more than this many errors, too, says
+  // nothing of the scatter of the cell.
   clearErrors: 3,
   // The highest group that holds at least this share of the cell's points, and at least
   // `groupLeast` of them, gives the cell's height, so that one wrong point above the

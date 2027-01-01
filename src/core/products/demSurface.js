@@ -33,6 +33,9 @@ export const SURFACE_REPAIR_BYTES_PER_CELL = 32
 // The most points a cell's count holds (Uint16).
 const MOST_POINTS = 65535
 
+// As many of a cell's `n` points as make a surface of their own; fewer are stray ones.
+const surfacePoints = (n) => Math.max(T.groupLeast, Math.ceil(T.groupShare * n))
+
 /**
  * The height of a cell whose heights `zs[a … b)` are sorted ascending: they are split
  * where two are more than `gap` apart, and the highest group holding at least
@@ -41,7 +44,7 @@ const MOST_POINTS = 65535
  */
 export function topHeight(zs, a, b, gap) {
   const n = b - a
-  const least = Math.min(n, Math.max(T.groupLeast, Math.ceil(T.groupShare * n)))
+  const least = Math.min(n, surfacePoints(n))
   let end = b
   for (let j = b - 1; j >= a; j--) {
     if (j > a && zs[j] - zs[j - 1] <= gap) continue
@@ -377,7 +380,11 @@ function smoothNoise(cells, measured, width, height, gsd) {
   const { data, points, agree, middle } = cells
   const speckle = T.noiseCells * gsd,
     same = T.groupGapCells * gsd
-  const scatter = scatterOfHeights(cells, measured, width, height, gsd)
+  // Whether the points of a cell off its height are stray ones. More of them lie on another
+  // surface, as in leaves and at the rim of a roof, and what they differ by is no noise alone.
+  const even = (i) => points[i] - agree[i] < surfacePoints(points[i])
+  const scratch = new Float32Array(data.length)
+  const scatter = scatterOfHeights(cells, measured, even, width, height, gsd, scratch)
   const doubtful = (i) => agree[i] < T.trustedPoints
   filterMeasured(data, measured, width, height, doubtful, (v, around, n) => {
     const median = middleOf(around, n, v)
@@ -393,44 +400,51 @@ function smoothNoise(cells, measured, width, height, gsd) {
       }
     return sum / count
   })
-  // Of the cells filtered above little scatter is left: they count as exact, and stay. So does
-  // a cell with more than a stray point off its height, as in leaves and at the rim of a roof:
-  // what its points differ by is no noise alone.
-  const even = (i) => points[i] - agree[i] <= T.groupShare * points[i]
+  // Of the cells filtered above little scatter is left: they count as exact, and stay. So do
+  // those with points on another surface.
   for (let i = 0; i < data.length; i++) {
     if (measured[i] && !doubtful(i) && even(i)) data[i] = middle[i]
     else scatter[i] = 0
   }
-  settleHeights(data, scatter, measured, width, height, same)
+  settleHeights(data, scatter, width, height, same, measured, scratch)
 }
 
 // The variance each measured cell's height has from the scatter of its points: theirs,
-// pooled over the 3 × 3 cells around it, for a few points say little of their own scatter,
-// less what the slope alone spreads inside a cell, over the number of them; and a fifth
-// more, which the mean of the middle half of some points scatters above that of all.
-function scatterOfHeights({ data, agree, spread }, measured, width, height, gsd) {
+// pooled with those of the 3 × 3 cells around it, for a few points say little of their own
+// scatter, less what the slope alone spreads inside a cell, over the number of them; and a
+// fifth more, which the mean of the middle half of some points scatters above that of all.
+// Not pooled are cells with points on two surfaces, and those rougher than the cell itself by
+// more than `clearErrors` standard errors: grass says nothing of the kerb beside it. They are
+// compared by the logarithm of their variance, whose own variance is 2 over the points less one.
+// `logs`: room for a number a cell.
+function scatterOfHeights({ data, agree, spread }, measured, even, width, height, gsd, logs) {
   const out = new Float32Array(width * height)
   const steepest = (T.groupGapCells * gsd) ** 2
+  const clear = 2 * T.clearErrors ** 2
   const at = (x, y) =>
     x >= 0 && y >= 0 && x < width && y < height && measured[y * width + x] ? data[y * width + x] : NaN
+  // NaN: a cell that is not pooled.
+  for (let i = 0; i < logs.length; i++) logs[i] = measured[i] && agree[i] > 1 && even(i) ? Math.log(spread[i]) : NaN
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = y * width + x
-      if (!measured[i]) continue
+      if (!(agree[i] >= T.trustedPoints) || Number.isNaN(logs[i])) continue
+      const own = logs[i],
+        ownError = 1 / (agree[i] - 1)
       let sum = 0,
         free = 0
       for (let yy = Math.max(0, y - 1); yy <= Math.min(height - 1, y + 1); yy++)
-        for (let xx = Math.max(0, x - 1); xx <= Math.min(width - 1, x + 1); xx++) {
-          const j = yy * width + xx
-          if (!measured[j] || agree[j] < 2) continue
-          sum += spread[j] * (agree[j] - 1)
-          free += agree[j] - 1
+        for (let j = yy * width + Math.max(0, x - 1); j <= yy * width + Math.min(width - 1, x + 1); j++) {
+          const rougher = logs[j] - own,
+            theirs = agree[j] - 1
+          if (!(rougher <= 0 || rougher * rougher <= clear * (ownError + 1 / theirs)) && j !== i) continue
+          sum += spread[j] * theirs
+          free += theirs
         }
-      if (!free) continue
       const rise = ((at(x + 1, y) - at(x - 1, y)) / 2) ** 2 + ((at(x, y + 1) - at(x, y - 1)) / 2) ** 2
       // A plane that rises by r across a cell spreads its points by r²/12.
       const slope = rise < steepest ? rise / 12 : 0
-      out[i] = (1.2 * Math.max(0, sum / free - slope)) / Math.max(1, agree[i])
+      out[i] = (1.2 * Math.max(0, sum / free - slope)) / agree[i]
     }
   }
   return out
@@ -443,49 +457,52 @@ function scatterOfHeights({ data, agree, spread }, measured, width, height, gsd)
 // little of one of them, so a difference of more than `clearErrors` of its own standard
 // errors is no scatter: a cell that far from the height of another does not take it into its
 // mean, and one that far from the mean of the others stays as it is. Twice, the second time
-// with the `settledScatter` of the scatter that the first leaves.
-function settleHeights(data, scatter, measured, width, height, same) {
-  const from = new Float32Array(data.length)
-  const clear = T.clearErrors ** 2
+// with the `settledScatter` of the scatter that the first leaves. `from`: room for a copy.
+function settleHeights(data, scatter, width, height, same, measured, from) {
+  const clear = T.clearErrors ** 2,
+    sameSquared = same * same
   for (const left of [1, T.settledScatter]) {
-    from.set(data)
+    for (let i = 0; i < data.length; i++) from[i] = measured[i] ? data[i] : NaN
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const i = y * width + x
         if (!(scatter[i] > 0)) continue
         const v = from[i],
-          own = left * scatter[i]
-        // The others of its surface: how many, and how far their mean lies from its height.
-        let others = 0,
-          off = 0,
-          offNoise = 0
-        // Those of them no farther than the scatter of its points reaches, and the variance
-        // that the scatter gives those whose own points settle them, its own among these.
+          limit = clear * left * scatter[i]
+        // The cells of its surface, itself among them: how many, the sum of their heights
+        // above its own, and of the variances that the scatter gives them.
+        let all = 0,
+          allSum = 0,
+          allNoise = 0
+        // The same of those no farther than the scatter of its points reaches, with the sum
+        // of squares, and how many of them have a scatter.
         let n = 0,
           sum = 0,
+          noise = 0,
           squares = 0,
-          noise = own,
-          noisy = 1
+          noisy = 0
         for (let yy = Math.max(0, y - 2); yy <= Math.min(height - 1, y + 2); yy++)
           for (let j = yy * width + Math.max(0, x - 2); j <= yy * width + Math.min(width - 1, x + 2); j++) {
-            if (!measured[j] || j === i) continue
             const d = from[j] - v,
-              theirs = left * scatter[j]
-            if (!(Math.abs(d) <= same)) continue
-            others++
-            off += d
-            offNoise += theirs
-            if (d * d > clear * own) continue
+              square = d * d
+            if (!(square <= sameSquared)) continue
+            all++
+            allSum += d
+            allNoise += scatter[j]
+            if (square > limit) continue
             n++
             sum += d
-            squares += d * d
-            noise += theirs
-            if (theirs > 0) noisy++
+            squares += square
+            noise += scatter[j]
+            if (scatter[j] > 0) noisy++
           }
-        if (!n || (off * off) / others ** 2 > clear * (own + offNoise / others ** 2)) continue
-        const variance = (squares - (sum * sum) / (n + 1)) / n
-        if (!(variance > 0)) continue
-        data[i] = v + (Math.min(1, noise / noisy / variance) * sum) / (n + 1)
+        // Its distance from the mean of the others, against the variance of both.
+        const others = all - 1
+        if (allSum * allSum > limit * others * others + clear * left * (allNoise - scatter[i])) continue
+        // Lee's share, the scatter over the variance n·squares − sum² over n (n − 1), at most 1.
+        const spread = noisy * (n * squares - sum * sum),
+          explained = left * noise * n * (n - 1)
+        data[i] = v + (explained >= spread ? sum / n : ((explained / spread) * sum) / n)
       }
     }
   }

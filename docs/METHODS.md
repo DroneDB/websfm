@@ -2551,18 +2551,22 @@ on the grid.
   around it, it takes that median; then it takes the mean of those of them within 2 cells
   of its own (the sigma filter, Lee 1983). At about a point a cell, a bump of one or two
   cells lower than 3 cells of height goes. A cell that 4 or more of its points agree on, and
-  at least nine in ten of them, takes the mean of their middle half and is held against their
-  scatter (`settleHeights`, the local statistics filter, Lee 1980). The scatter gives its
-  height a variance e: that of its points, pooled over 3 × 3 cells, less the slope's r²/12 for
-  a rise of r across a cell, times 1.2 (what the mean of the middle half scatters above that
-  of all), over their number. The height is drawn to the mean of those in the 5 × 5 around it
-  that lie within 2 cells and within 3 standard errors (√e) of it, by the share min(1, ē / v):
-  v their variance, ē the mean of e over those of them the filter acts on. It stays as it is
-  where it lies more than 3 standard errors from the mean of all the cells around it within 2
-  cells of height. This is done twice, the second time with a third of e. So even ground comes
-  out even, and a single cell, a line of cells, a ditch or a kerb stays where it stands well
-  clear of the scatter; one of about 3 standard errors or less can go with it. A cell where
-  more points disagree, as in leaves and at the rim of a roof, stays as it is.
+  that has fewer points off its height than make a group of their own (a tenth of them, at
+  least two), takes the mean of their middle half and is held against their scatter
+  (`settleHeights`, the local statistics filter, Lee 1980). The scatter gives its height a
+  variance e: that of its points, pooled over 3 × 3 cells, less the slope's r²/12 for a rise
+  of r across a cell, times 1.2 (what the mean of the middle half scatters above that of
+  all), over their number. A cell of the 3 × 3 is not pooled where its points lie on two
+  surfaces, or where it is rougher by more than 3 standard errors, judged by the logarithm of
+  the variance, whose own variance is 2 / (points - 1). The height is drawn to the mean of
+  those in the 5 × 5 around it that lie within 2 cells and within 3 standard errors (√e) of
+  it, by the share min(1, ē / v): v their variance, ē the mean of e over those of them the
+  filter acts on. It stays as it is where it lies more than 3 standard errors from the mean of
+  all the cells around it within 2 cells of height. This is done twice, the second time with a
+  third of e. So even ground comes out even, and a single cell, a line of cells, a ditch or a
+  kerb stays where it stands well clear of the scatter; one of about 3 standard errors or less
+  can go with it, and low waves lose part of their height. A cell whose points lie at several
+  heights, as in many crowns and roof rims, stays as it is.
 
 An imported cloud keeps its patches and its heights: a scanner makes no wrong matches and
 scatters little, and at about a point a cell its crown tips, with the ground seen under

@@ -69,7 +69,7 @@ export default {
     },
     minPiecePct: {
       label: 'Größe schwebender Teile',
-      hint: 'Teile, die von weniger als diesem Anteil der Punkte der Hauptoberfläche getragen werden, werden entfernt.',
+      hint: 'Teile, die von weniger als diesem Anteil der Punkte der Hauptoberfläche getragen werden, werden entfernt. In einer großen Szene nimmt die automatische Tiefe einen kleineren Anteil, damit einzelne Bäume bleiben.',
     },
     colorize: {
       label: 'Farbe aus der dichten Punktwolke übernehmen',
@@ -126,7 +126,7 @@ export default {
       off: 'Aus: Löcher, die das Beschneiden geöffnet hat, bleiben offen.',
     },
     floaters: {
-      on: 'Abgetrennte Teile, die von weniger als {pct, number} % der Punkte der Hauptoberfläche getragen werden, werden entfernt.',
+      on: 'Abgetrennte Teile, die von weniger als {how, select, about {etwa } other {}}{pct, number} % der Punkte der Hauptoberfläche getragen werden, werden entfernt{how, select, about {; das ist weniger als eingestellt, damit in einer so großen Szene einzelne Bäume bleiben.} most {; in einer großen Szene ist der Anteil kleiner, damit einzelne Bäume bleiben.} other {.}}',
       off: 'Aus: Jedes abgetrennte Teil bleibt.',
     },
     colour: {
@@ -155,7 +155,7 @@ export default {
     trim: { gentle: 'sanft', strong: 'stark' },
     nothingTrimmed: 'nichts beschnitten',
     holesClosed: 'kleine Löcher zu',
-    floaters: '< {pct, number} % Teile raus',
+    floaters: '{how, select, most {≤} other {<}} {pct, number} % Teile raus',
     colour: 'aus der Punktwolke',
     noPhotos: 'keine Fotos',
     texture: '{card} · {n, plural, one {# Foto} other {# Fotos}}',

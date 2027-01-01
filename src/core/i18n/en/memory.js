@@ -45,6 +45,8 @@ export default {
     meshDepth: 'The mesh is built at a lower quality, octree depth {depth, number} instead of {asked, number}',
     meshFinish:
       'The mesh is built at a lower quality, octree depth {depth, number} instead of {asked, number}: joining and simplifying it would need more memory than there is',
+    meshLeaf:
+      'The mesh is built at a lower quality, with octree leaves {times, number} times as large{finish, select, yes {: joining and simplifying a finer one would need more memory than there is} other {}}',
     texturePages: 'The texture uses {pages, plural, one {# page} other {# pages}} instead of {asked, number}',
     cloudTiles: 'The point cloud is processed in smaller tiles, which can change the result slightly where they meet',
     sparseGuided: 'Guided track extension is left out',

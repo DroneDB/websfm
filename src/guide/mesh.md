@@ -30,10 +30,11 @@ inspection. A depth set by hand is the mesh as solved, not simplified; it is low
 when the cloud is too sparse for it.
 
 A solve may use all that the memory budget has free. One that doesn't fit is made in tiles,
-else at the highest depth below that fits, with a notice before it starts; when neither
-helps, the mesh does not start. With a small memory budget the tiles are solved one after
-another, which takes longer; where that would be more than 16 solves in a row, Auto solves at
-twice the leaf, with the same notice: the mesh has the same size and is less accurate.
+else at a coarser octree, with a notice before it starts: Auto makes the leaves only as much
+larger as the memory asks, a depth set by hand goes down to the highest level that fits. When
+neither helps, the mesh does not start. With a small memory budget the tiles are solved one
+after another, which takes longer; where that would be more than 16 solves in a row, Auto
+takes larger leaves too. The mesh has the same size then and is less accurate.
 
 The surface is closed where the cameras saw nothing: walls under a straight-down flight and
 the space under overhangs are bridged, not measured. Add oblique photos where those
@@ -62,7 +63,7 @@ A scene too large to solve at once, or for the free memory, is solved in overlap
 tiles and welded at the seams, without cracks in continuous surface. Where a hole
 crosses a seam, short open edges can remain; small openings along the seams are closed, and
 the log counts them. With **Fill small holes** off only the slits the seams leave are. **Off** always solves
-in one piece, at a lower octree depth where the memory asks for it.
+in one piece, with larger octree leaves where the memory asks for it.
 
 ## Surface trimming
 <!-- param: trim default: Gentle -->
@@ -70,8 +71,8 @@ in one piece, at a lower octree depth where the memory asks for it.
 around stray specks. **Strong** also removes thinly observed surface, which can open
 holes. **Off** keeps the closed surface, for a watertight solid with invented geometry
 where nothing was seen. How far such a surface goes shows only after it is solved, so it is
-planned by the most it can take: in tiles, or at a lower octree depth, also for a depth set by
-hand, and a notice says so before the start.
+planned by the most it can take: in tiles, or with larger octree leaves (a depth set by hand
+is lowered), and a notice says so before the start.
 
 In an aerial project, with **Gentle** trimming and **Octree depth** on Auto, ground that only
 a few photos see, as at the edges of a flight, is kept too: surface that faces up, close to points that face the
@@ -96,7 +97,8 @@ that stays is well supported, so remove it from the cloud.
 ## Floating piece size
 <!-- param: minPiecePct default: 1 % -->
 A piece is dropped when fewer points lie on it than this share of the best-supported
-piece. Raise it for larger clutter; lower it when a thin real object disappears.
+piece. With **Octree depth** on Auto it is a smaller share in a large scene, so that a tree
+standing alone stays, and the step says which. Raise it for larger clutter; lower it when a thin real object disappears.
 
 ## Transfer colour from the dense cloud
 <!-- param: colorize default: on -->

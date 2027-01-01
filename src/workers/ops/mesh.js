@@ -9,6 +9,7 @@ import {
   tileShare,
   wholeArgs,
   wholeTask,
+  withLargerLeaves,
 } from '../../core/products/mesh.js'
 import { stagedPoisson } from './meshSolve.js'
 import { THREADS_BYTES, solveOnThreads, threadCount } from './meshThreads.js'
@@ -148,68 +149,77 @@ export function makeMeshOps() {
   }
 
   // The mesh prepared so that the memory free for the step (`settings.stepBytes`) holds its
-  // solves: at the depth asked, in one solve or in tiles, else at the highest depth below it
-  // that fits. Auto's fine solve is made at twice the leaf where its solves would follow one
-  // another more than MESH_TUNING.maxSolveTurns times, as `settings.workingBytes` holds them
-  // side by side (the simplified mesh keeps its size).
+  // solves, in one solve or in tiles: at the octree asked, else at a coarser one. Auto's
+  // solves may also follow one another at most MESH_TUNING.maxSolveTurns times, as
+  // `settings.workingBytes` holds them side by side. Its leaves grow by what that takes (to a
+  // quarter of an octave: every trial reads the cloud again), and the simplified mesh keeps its
+  // size. A depth set by hand is lowered by whole levels.
   // What changes the result is said before the solve. `maxSolveBytes`: the most of any
   // solve, where a larger one ran out of memory against its plan. Each plan holds, beside a
   // solve, what follows the solves (ctx.finishBytes), however many workers run it.
   function prepareWithin(dense, settings, memory64, emit, { maxSolveBytes = Infinity } = {}) {
     const log = (m, l, c) => emit('log', [m, l, c])
-    const need = [] // of each depth tried
-    const at = (change) => () => {
+    const stepBytes = settings.stepBytes ?? Infinity
+    const coarsest = MESH_TUNING.autoDepthRange[0]
+    const need = [] // of each octree tried
+    const at = (planOctree) => {
       const own = {
         ...settings,
         memory64,
         oneSolveBytes: Math.min(HEAP64_BYTES, MESH_TUNING.largestSolveBytes, maxSolveBytes),
         threadBytes: threadCount() ? THREADS_BYTES : 0,
         tileHeapBytes: Math.min(settings.tileHeapBytes ?? MESH_TUNING.tileHeapBytes, maxSolveBytes),
-        ...change,
+        ...(planOctree && { planOctree }),
       }
       const ctx = prepareMesh(dense, own, log)
       need.push(ctx.heldBytes + ctx.wholeBytes + ctx.finishBytes)
-      return { bytes: ctx.fits ? ctx.heldBytes + ctx.solveBytes + ctx.finishBytes : Infinity, ctx }
+      const turns = solveTurns(ctx, settings.workingBytes ?? stepBytes)
+      const most = ctx.requestedDepth === 'auto' && ctx.depth > coarsest ? ctx.cfg.maxSolveTurns : Infinity
+      if (ctx.fits && turns > most)
+        log(
+          `Mesh: this memory would solve ${ctx.tiling.tiles.length} tiles of leaves of ${ctx.leaf.toPrecision(3)} in ` +
+            `${turns} turns (more than ${most}): trying larger leaves, for a mesh of the same size`,
+          'info',
+          'Products',
+        )
+      return { bytes: ctx.fits && turns <= most ? ctx.heldBytes + ctx.solveBytes + ctx.finishBytes : Infinity, ctx }
     }
-    const fine = at({})()
-    let asked = fine
-    const turns = solveTurns(fine.ctx, settings.workingBytes ?? settings.stepBytes ?? Infinity)
-    const coarsest = MESH_TUNING.autoDepthRange[0]
-    if (fine.ctx.requestedDepth === 'auto' && turns > fine.ctx.cfg.maxSolveTurns && fine.ctx.depth > coarsest) {
-      log(
-        `Mesh: at depth ${fine.ctx.depth} this memory would solve ${fine.ctx.tiling.tiles.length} tiles in ${turns} turns ` +
-          `(more than ${fine.ctx.cfg.maxSolveTurns}): trying twice the leaf, for a mesh of the same size`,
-        'info',
-        'Products',
-      )
-      // One level coarser than the depth that was taken: where a cap on the triangles or
-      // the depth range set it, twice the point spacings would give the same depth again.
-      asked = at({ planDepth: fine.ctx.depth - 1 })()
-    }
+    const fine = at()
+    const { ctx: first } = fine
     const lower = []
-    for (let d = asked.ctx.depth - 1; d >= MESH_TUNING.autoDepthRange[0]; d--) lower.push(at({ planDepth: d }))
+    for (let level = 1; level <= first.depth - coarsest; level++)
+      lower.push(() => at(withLargerLeaves(first, 2 ** level)))
     // Not Infinity, which a plan that no solver holds would fit.
-    const found = planWithReductions(Math.min(settings.stepBytes ?? Infinity, Number.MAX_VALUE), {
-      same: [() => asked],
-      reduced: lower,
-    })
-    const stepBytes = settings.stepBytes ?? Infinity
-    // Whether the solves of the depth asked fit, and only what follows them does not.
-    const { ctx: first } = asked
+    const available = Math.min(stepBytes, Number.MAX_VALUE)
+    const found = planWithReductions(available, { same: [fine], reduced: lower })
+    // Whether the solves of the octree asked fit, and only what follows them does not.
     const finishShort = first.finishShortBytes > 0
     // The step's memory, or less: what one solve takes beside the input.
     const heapBytes = Math.min(memory64 ? HEAP64_BYTES : HEAP32_BYTES, MESH_TUNING.largestSolveBytes, maxSolveBytes)
-    const available = finishShort ? stepBytes : Math.min(stepBytes, first.heldBytes + heapBytes)
-    if (!found.ok) throw userError(memoryRefusal('mesh', Math.min(...need), available, 'mesh'))
-    const { ctx } = found.plan
+    const has = finishShort ? stepBytes : Math.min(stepBytes, first.heldBytes + heapBytes)
+    if (!found.ok) throw userError(memoryRefusal('mesh', Math.min(...need), has, 'mesh'))
+    let { ctx } = found.plan
+    // Between that level and the one above it, which does not do.
+    if (found.kind === 'reduced' && first.requestedDepth === 'auto')
+      for (const less of [2 ** -0.5, 2 ** -0.25]) {
+        const finer = at(withLargerLeaves(ctx, less))
+        if (finer.bytes <= available) ctx = finer.ctx
+      }
     let change = null
-    if (ctx.depth < fine.ctx.depth) {
-      const why = finishShort ? 'memory.change.meshFinish' : 'memory.change.meshDepth'
-      change = msg(why, { depth: ctx.depth, asked: fine.ctx.depth })
-    } else if (ctx.tiledForMemory || (ctx.tiling && maxSolveBytes < Infinity))
+    if (found.kind === 'reduced')
+      change =
+        first.requestedDepth === 'auto'
+          ? msg('memory.change.meshLeaf', {
+              times: Number((ctx.leaf / first.leaf).toFixed(1)),
+              finish: finishShort ? 'yes' : 'no',
+            })
+          : msg(finishShort ? 'memory.change.meshFinish' : 'memory.change.meshDepth', {
+              depth: ctx.depth,
+              asked: first.depth,
+            })
+    else if (ctx.tiledForMemory || (ctx.tiling && maxSolveBytes < Infinity))
       change = msg('memory.change.meshTiles', { n: ctx.tiling.tiles.length })
-    if (change)
-      emit('notice', [memoryNotice('mesh', change, finishShort ? first.finishShortBytes : need[0], available)])
+    if (change) emit('notice', [memoryNotice('mesh', change, finishShort ? first.finishShortBytes : need[0], has)])
     emit('reserve', [{ step: 'mesh', bytes: ctx.heldBytes + ctx.solveBytes }]) // one solve at a time
     return ctx
   }

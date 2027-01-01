@@ -35,10 +35,11 @@ const { ledger, registerHolder, setMemoryRuntime } = await import('../memory.js'
 const { THREADS_FAILED, markSolveMemory } = await import('../../core/products/meshQuality.js')
 
 const task = { whole: true, input: { pos: new Float32Array(3), nrm: new Float32Array(3), wgt: new Float32Array(1) } }
-const share = (n) => {
+// `n` tiles of one size, or of the sizes given.
+const share = (n, bytes = Array(n).fill(3 * GiB)) => {
   const pos = new Float32Array(3)
   const tile = { core: { a0: -Infinity, a1: Infinity, b0: -Infinity, b1: Infinity }, samples: 1 }
-  const tiling = { axes: [0, 1], overlap: 12, tiles: Array.from({ length: n }, () => tile) }
+  const tiling = { axes: [0, 1], overlap: 12, tiles: bytes.map((b) => ({ ...tile, bytes: b })) }
   return { sub: { pos, nrm: pos, wgt: null }, grid: { origin: [0, 0, 0], leaf: 1 }, tiling, solveArgs: { depth: 9 } }
 }
 
@@ -314,6 +315,25 @@ describe('Build Mesh over the pool', () => {
     expect(Math.max(...beside.map(([, all]) => all))).toBeLessThanOrEqual(9)
     // The large one had no other beside it.
     for (const [own, all] of beside) if (own === 7) expect(all).toBe(7)
+  })
+
+  // The largest tile set how many ran at once, and half of the memory lay idle.
+  it('runs as many tiles at once as the memory holds of their own sizes, the large ones first', async () => {
+    let now = 0
+    const beside = []
+    const sizes = [1, 3, 1, 2, 1, 1].map((gib) => gib * GiB)
+    pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, share: share(6, sizes) })
+    pool.solve = async ({ roomBytes }) => {
+      now += roomBytes / GiB
+      beside.push([roomBytes / GiB, now])
+      await new Promise((ok) => setTimeout(ok))
+      now -= roomBytes / GiB
+      return { part: {} }
+    }
+    await setup().run.generateMesh(budget(8))
+    // 7 GiB beside the input: a tile of 3, one of 2, two of 1.
+    expect(beside.slice(0, 4)).toEqual([[3, 3], [2, 5], [1, 6], [1, 7]]) // prettier-ignore
+    expect(Math.max(...beside.map(([, all]) => all))).toBe(7)
   })
 
   it('is planned again in smaller solves when one runs out of memory and nothing larger is free', async () => {

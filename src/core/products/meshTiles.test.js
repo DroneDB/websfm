@@ -156,7 +156,13 @@ describe('the plan of the tiles', () => {
   ])('%s', (_name, up, least, most) => {
     const sub = terrain(20000)
     const dense = { count: sub.pos.length / 3, pos: sub.pos, nrm: sub.nrm }
-    const settings = { planDepth: 7, up, trimKeepLeaves: 12, oneSolveBytes: 1, tileHeapBytes: 150e6 }
+    const settings = {
+      planOctree: { depth: 7, leafScale: 1 },
+      up,
+      trimKeepLeaves: 12,
+      oneSolveBytes: 1,
+      tileHeapBytes: 150e6,
+    }
     const { tiling } = prepareMesh(dense, { ...settings, tileMinCoreOverlaps: 1 })
     expect(tiling.overlap).toBeGreaterThanOrEqual(least)
     expect(tiling.overlap).toBeLessThanOrEqual(most)
@@ -394,6 +400,35 @@ const openEdges = (idx) => {
   return open
 }
 
+describe('the floating pieces of a large scene', () => {
+  // Over the ground: a ball of points, a tree's crown, and specks of noise.
+  const ground = terrain()
+  const ball = (n, r, at) =>
+    Array.from({ length: n }, (_, i) => {
+      const [z, turn] = [1 - (2 * i + 1) / n, i * Math.PI * (3 - Math.sqrt(5))]
+      const normal = [Math.sqrt(1 - z * z) * Math.cos(turn), Math.sqrt(1 - z * z) * Math.sin(turn), z]
+      return [normal.map((v, k) => at[k] + r * v), normal]
+    })
+  const over = [
+    ...ball(90, 1.2, [20, 15, 8]),
+    ...Array.from({ length: 12 }, (_, i) => ball(12, 0.3, [3 + 3 * i, 6 + 18 * (i % 2), 6 + (i % 3)])).flat(),
+  ]
+  const dense = {
+    count: ground.pos.length / 3 + over.length,
+    pos: Float32Array.of(...ground.pos, ...over.flatMap(([p]) => p)),
+    nrm: Float32Array.of(...ground.nrm, ...over.flatMap(([, n]) => n)),
+  }
+  it.each([
+    ['its crown stays, the specks go', 1000, 2],
+    ['both go in a scene that is not large', Infinity, 1],
+    ['both would stay under a far smaller share', 200, 14],
+  ])('%s', (_name, floaterLeaves, pieces) => {
+    const planOctree = { depth: 7, leafScale: 1 }
+    const { stats } = generateMesh(dense, poissonFn, { planOctree, colorize: false, floaterLeaves }).summary
+    expect(stats.components - stats.componentsDropped).toBe(pieces)
+  })
+})
+
 describe('generateMesh in tiles', () => {
   // Each tile trims and refills against the scene's median support. Moving the trim and
   // refill after the stitch was tried (2026-10-24) and is worse on this scene: the untrimmed
@@ -403,7 +438,7 @@ describe('generateMesh in tiles', () => {
   // these holes: a tile sees the points that far past its core, so both tell the same.
   it.each([
     ['a depth set by hand', { depth: 7 }],
-    ['Auto with a vertical', { planDepth: 7, up: [0, 0, 1] }],
+    ['Auto with a vertical', { planOctree: { depth: 7, leafScale: 1 }, up: [0, 0, 1] }],
   ])(
     'matches the one-piece mesh where holes cross the seams, at %s',
     (_name, settings) => {

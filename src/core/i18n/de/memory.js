@@ -45,6 +45,8 @@ export default {
     meshDepth: 'Das Mesh wird in geringerer Qualität gebaut, Octree-Tiefe {depth, number} statt {asked, number}',
     meshFinish:
       'Das Mesh wird in geringerer Qualität gebaut, Octree-Tiefe {depth, number} statt {asked, number}: Zusammenfügen und Vereinfachen bräuchten mehr Speicher als vorhanden',
+    meshLeaf:
+      'Das Mesh wird in geringerer Qualität gebaut, mit {times, number}-mal so großen Octree-Blättern{finish, select, yes {: Zusammenfügen und Vereinfachen eines feineren bräuchten mehr Speicher als vorhanden} other {}}',
     texturePages: 'Die Textur verwendet {pages, plural, one {# Seite} other {# Seiten}} statt {asked, number}',
     cloudTiles:
       'Die Punktwolke wird in kleineren Kacheln verarbeitet, was das Ergebnis an den Kachelgrenzen leicht verändern kann',

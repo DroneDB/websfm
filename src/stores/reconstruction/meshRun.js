@@ -381,22 +381,32 @@ export function createMeshRun({
   // The bar's share of the join after the solves.
   const JOIN = 0.05
 
-  // The solves of a prepared mesh, on as many workers as the step's working memory holds the
-  // largest of them (each a wasm heap that keeps its high-water mark), at least one, never on
-  // worker 0, which holds the run. A solve that turns out to need more than was reserved for
+  // The solves of a prepared mesh, side by side as far as the step's working memory holds them
+  // (each a wasm heap that keeps its high-water mark, planned for its own tile), at least one,
+  // never on worker 0, which holds the run. A solve that turns out to need more than was reserved for
   // it goes again once that is: fewer run beside it. → their results, in order.
   async function solveOnPool(step, prep, onProgress, { stage }) {
     const { share, task: whole, solveBytes, heldBytes, tileThreadBytes = 0 } = prep
-    const tiles = share?.tiling.tiles ?? [{ samples: 0 }]
+    const tiles = share?.tiling.tiles ?? [{ bytes: solveBytes }]
     const n = tiles.length
     // A budget entered as a step's working memory can be more than the computer has free.
     const working = Math.min(step.ramBytes, step.freeBytes)
-    const workers = Math.max(1, Math.min(POOL_SIZE - 1, n, Math.floor((working - heldBytes) / solveBytes)))
+    const room = Math.max(solveBytes, working - heldBytes)
+    // Where the largest has no other beside it, one follows the other.
+    const most = room < 2 * solveBytes ? 1 : Math.min(POOL_SIZE - 1, n)
+    // Of the smallest, which is how many there can be at once.
+    const bySize = tiles.map((t) => t.bytes).sort((a, b) => a - b)
+    let workers = 0
+    for (let sum = 0; workers < most && (sum += bySize[workers]) <= room;) workers++
     // A tile with no other beside it is solved on the threads, where their memory fits too.
     const alone =
       !!share && workers === 1 && tileThreadBytes > 0 && step.reserve(heldBytes + solveBytes + tileThreadBytes)
-    const jobBytes = alone ? solveBytes + tileThreadBytes : solveBytes
-    const together = workers * jobBytes
+    const threadBytes = alone ? tileThreadBytes : 0
+    const together =
+      Math.min(
+        room,
+        bySize.slice(-workers).reduce((a, b) => a + b, 0),
+      ) + threadBytes
     if (!step.reserve(heldBytes + together)) throw step.refusal(heldBytes + together, 'mesh')
     if (share)
       onLog(
@@ -434,8 +444,8 @@ export function createMeshRun({
     }
     // Largest tiles first, so the pool does not end on one long straggler.
     const queue = tiles
-      .map((t, i) => ({ i, samples: t.samples, bytes: jobBytes, bits: 32, threads: !share || alone }))
-      .sort((a, b) => b.samples - a.samples)
+      .map((t, i) => ({ i, bytes: t.bytes + threadBytes, bits: 32, threads: !share || alone }))
+      .sort((a, b) => b.bytes - a.bytes)
     const idle = Array.from({ length: workers }, (_, w) => 1 + w)
     const running = new Set()
     let used = 0,
@@ -475,9 +485,13 @@ export function createMeshRun({
     }
     const fits = ({ bytes }) => !used || used + bytes <= together
     while (running.size || (queue.length && !failed)) {
-      while (!failed && queue.length && idle.length && fits(queue[0])) {
-        step.reserve(heldBytes + used + queue[0].bytes)
-        start(queue.shift())
+      while (!failed && idle.length) {
+        // The largest that fits beside the running ones.
+        const next = queue.findIndex(fits)
+        if (next < 0) break
+        const [job] = queue.splice(next, 1)
+        step.reserve(heldBytes + used + job.bytes)
+        start(job)
       }
       // Every worker stops before a failure goes on: what follows may need their memory.
       await Promise.race(running)

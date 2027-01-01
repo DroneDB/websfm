@@ -19,8 +19,9 @@ import { maxOf } from '../stats.js'
 
 // The leaf grid the crate builds for `pos` at `depth` (crates/mesh PoissonBuilder::new):
 // the samples' box loosened by one leaf, the leaf the largest extent / 2^depth. Computed
-// in doubles from the same f32 samples, so it is the crate's grid exactly.
-export function poissonGrid(pos, depth) {
+// in doubles from the same f32 samples, so it is the crate's grid exactly. `leafScale`: larger
+// leaves by this factor, so the same octree over a larger cube.
+export function poissonGrid(pos, depth, leafScale = 1) {
   const lo = [Infinity, Infinity, Infinity],
     hi = [-Infinity, -Infinity, -Infinity]
   for (let i = 0; i < pos.length; i += 3) {
@@ -31,7 +32,7 @@ export function poissonGrid(pos, depth) {
     }
   }
   const ext = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
-  const leaf = ext / Math.pow(2, depth)
+  const leaf = (ext / Math.pow(2, depth)) * leafScale
   return { origin: [lo[0] - leaf, lo[1] - leaf, lo[2] - leaf], leaf, lo, hi }
 }
 

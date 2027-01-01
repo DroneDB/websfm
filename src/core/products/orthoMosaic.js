@@ -68,7 +68,8 @@ import {
 // cells away (a graph-cut label reads only the grid-global coarse labels), a
 // feathering weight reads labels up to seamCells away (a multiband correction up to
 // multibandReach().halo, on windows aligned to its pyramid lattice), and the gap fill +
-// stats read colours fillRadius + 1 away, so the block halo is the sum (orthoHalo). The
+// stats read colours fillRadius + 1 away, and a cell looks STEP_REACH cells around itself
+// for a step (orthoSteps.js), so the block halo is the sum (orthoHalo). The
 // chamfer weights are integers (3/4) and the gains and coarse labels are grid-global,
 // so nothing depends on the block layout.
 export const MOSAIC_SMOOTH_PASSES = 2

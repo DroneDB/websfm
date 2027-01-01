@@ -181,7 +181,8 @@ describe('the plan of the tiles', () => {
   })
 })
 
-// meshHeap.js replays what the crate allocates: a change of one is a change of the other.
+// meshHeap.js replays what the crate allocates and counts more per node than the crate takes
+// (see there): the plan must hold every solve.
 describe('the heap of a real solve', () => {
   const few = terrain()
   const specks = terrain(2400, 3)
@@ -195,7 +196,7 @@ describe('the heap of a real solve', () => {
     ['a crowded corner', crowded, 7, 0.1],
     ['a surface that nothing trims', few, 5, 0],
     ['a crowded corner whose thinly covered ground is kept', crowded, 7, 0.1, 4],
-  ])('is what the replay plans for %s, or a little less', async (name, { pos, nrm }, depth, densityRatio, near = 0) => {
+  ])('stays within what the replay plans for %s', async (name, { pos, nrm }, depth, densityRatio, near = 0) => {
     // A module of its own: a heap keeps its largest size.
     vi.resetModules()
     const fresh = await import('../../wasm/mesh/mesh.js')
@@ -206,7 +207,8 @@ describe('the heap of a real solve', () => {
     const planned = poissonHeapBytes(octreeLoad(pos, poissonGrid(pos, depth), depth), 32, { open: !densityRatio })
     const share = memory.buffer.byteLength / planned
     expect(share).toBeLessThanOrEqual(1)
-    expect(share).toBeGreaterThan(0.7)
+    // Far below would say that the replay no longer follows the crate.
+    expect(share).toBeGreaterThan(0.35)
   })
 })
 

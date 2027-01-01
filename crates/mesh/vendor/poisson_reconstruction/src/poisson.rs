@@ -1,13 +1,13 @@
+use crate::blocks::{Blocks, Cursor};
 use crate::hgrid::HGrid;
 use crate::marching_cubes::{march_cube_idx, MeshBuffers};
 use crate::par;
-use crate::poisson_layer::PoissonLayer;
+use crate::poisson_layer::{PoissonLayer, NONE};
 use crate::poisson_vector_field::PoissonVectorField;
 use crate::polynomial::{eval_bspline, eval_bspline_diff};
 use crate::Real;
 use na::{vector, Point3, Vector3};
 use parry::bounding_volume::{Aabb, BoundingVolume};
-use parry::partitioning::IndexedData;
 use parry::shape::{TriMesh, TriMeshFlags};
 use crate::fast_hash::FastMap;
 use std::ops::{AddAssign, Mul};
@@ -17,25 +17,6 @@ use std::ops::{AddAssign, Mul};
 pub struct PoissonReconstruction {
     layers: Vec<PoissonLayer>,
     isovalue: Real,
-}
-
-#[derive(Copy, Clone, PartialEq, Eq)]
-pub struct CellWithId {
-    pub cell: Point3<i64>,
-    pub id: usize,
-}
-
-impl IndexedData for CellWithId {
-    fn default() -> Self {
-        Self {
-            cell: Point3::default(),
-            id: 0,
-        }
-    }
-
-    fn index(&self) -> usize {
-        self.id
-    }
 }
 
 impl PoissonReconstruction {
@@ -92,30 +73,24 @@ impl PoissonReconstruction {
         self.layers.iter().map(|l| l.node_weights.as_slice().to_vec()).collect()
     }
 
-    /// The domain where the surface’s implicit function is defined.
-    pub fn aabb(&self) -> &Aabb {
-        self.layers.last().unwrap().cells_qbvh.root_aabb()
-    }
-
-    /// Does the given AABB intersect any of the smallest grid cells of the reconstruction?
-    pub fn leaf_cells_intersect_aabb(&self, aabb: &Aabb) -> bool {
-        let mut intersections = vec![];
-        self.layers
-            .last()
-            .unwrap()
-            .cells_qbvh
-            .intersect_aabb(aabb, &mut intersections);
-        !intersections.is_empty()
-    }
-
     /// Evaluates the value of the implicit function at the given 3D point.
     ///
-    /// In order to get a meaningful value, the point must be located inside of [`Self::aabb`].
+    /// In order to get a meaningful value, the point must be located inside of the octree.
     pub fn eval(&self, pt: &Point3<Real>) -> Real {
+        self.eval_near(pt, &mut self.around())
+    }
+
+    /// What [`Self::eval_near`] keeps between points, for each layer. (Vendored patch.)
+    fn around(&self) -> Vec<Around<'_>> {
+        self.layers.iter().map(PoissonLayer::around).collect()
+    }
+
+    /// [`Self::eval`], quicker for points that follow one another closely. (Vendored patch.)
+    fn eval_near(&self, pt: &Point3<Real>, around: &mut [Around<'_>]) -> Real {
         let mut result = 0.0;
 
-        for layer in &self.layers {
-            result += layer.eval_triquadratic(pt);
+        for (layer, around) in self.layers.iter().zip(around) {
+            result += around.eval_triquadratic(pt, layer.node_weights.as_slice());
         }
 
         result - self.isovalue
@@ -123,7 +98,7 @@ impl PoissonReconstruction {
 
     /// Evaluates the value of the implicit function’s gradient at the given 3D point.
     ///
-    /// In order to get a meaningful value, the point must be located inside of [`Self::aabb`].
+    /// In order to get a meaningful value, the point must be located inside of the octree.
     pub fn eval_gradient(&self, pt: &Point3<Real>) -> Vector3<Real> {
         let mut result = Vector3::zeros();
 
@@ -189,6 +164,8 @@ impl PoissonReconstruction {
         in_bounds: &dyn Fn(&Point3<Real>) -> bool,
     ) -> MeshBuffers {
         let mut result = MeshBuffers::default();
+        // The leaf cells looked at and whether the surface crosses them, which gives the
+        // cells the walk starts from.
         let mut visited: FastMap<Point3<i64>, bool> = FastMap::default();
         // Corner cache (vendored patch): every cube corner is shared by up to 8
         // neighbouring cells, and one `eval` sums a tri-quadratic over ~27 nodes of
@@ -196,7 +173,10 @@ impl PoissonReconstruction {
         // exactly on the leaf lattice (cell centre ± half a width), so rounding
         // `(corner − origin) / width` recovers an exact integer key to memoize on.
         // Upstream left this as a `PERF:` note.
-        let mut corners: FastMap<Point3<i64>, Real> = FastMap::default();
+        // In blocks, NaN where there is none yet (vendored patch): a NaN worked out is
+        // worked out again, to the same value.
+        let mut corners: Blocks<Real> = Blocks::new(Real::NAN);
+        let mut around = self.around();
 
         if let Some(last_layer) = self.layers.last() {
             let grid_origin = *last_layer.grid.origin();
@@ -205,15 +185,17 @@ impl PoissonReconstruction {
                 self.eval_leaf_corners(last_layer, &mut corners);
             }
             // Check all the existing leaves.
-            let mut eval_cell = |key: Point3<i64>,
-                                 visited: &mut FastMap<Point3<i64>, bool>,
-                                 corners: &mut FastMap<Point3<i64>, Real>| {
+            let mut corner_values = corners.writer();
+            let mut eval_cell = |key: Point3<i64>| {
                 let aabb = cell_box(last_layer, &key);
                 let mut vertex_values = [0.0; 8];
 
                 for (pt, val) in aabb.vertices().iter().zip(vertex_values.iter_mut()) {
-                    let corner_key = corner_key(pt, &grid_origin, leaf_width);
-                    *val = *corners.entry(corner_key).or_insert_with(|| self.eval(pt));
+                    let corner = corner_values.at(&corner_key(pt, &grid_origin, leaf_width));
+                    if corner.is_nan() {
+                        *corner = self.eval_near(pt, &mut around);
+                    }
+                    *val = *corner;
                 }
 
                 let len_before = result.indices().len();
@@ -224,14 +206,16 @@ impl PoissonReconstruction {
                     iso,
                     &mut result,
                 );
-                let has_sign_change = result.indices().len() != len_before;
-                visited.insert(key, has_sign_change);
-                has_sign_change
+                result.indices().len() != len_before
             };
 
-            for cell in last_layer.cells_qbvh.raw_proxies() {
-                // let aabb = last_layer.cells_qbvh.node_aabb(cell.node).unwrap();
-                eval_cell(cell.data.cell, &mut visited, &mut corners);
+            // The cells looked at, in blocks: the walk asks for 27 of them at a time.
+            let mut looked: Blocks<bool> = Blocks::new(false);
+            let mut looked = looked.writer();
+            for &cell in &last_layer.ordered_nodes {
+                *looked.at(&cell) = true;
+                let has_sign_change = eval_cell(cell);
+                visited.insert(cell, has_sign_change);
             }
 
             // Checking only the leaves isn’t enough, isosurfaces might escape leaves through levels
@@ -251,16 +235,15 @@ impl PoissonReconstruction {
                         for k in -1..=1 {
                             let new_cell = cell + Vector3::new(i, j, k);
 
-                            if !visited.contains_key(&new_cell) {
+                            if !*looked.at(&new_cell) {
                                 // Don't chase the isosurface into regions the caller is
                                 // going to discard anyway (vendored patch — see
                                 // `reconstruct_mesh_buffers_iso_within`).
                                 if !in_bounds(&last_layer.grid.cell_center(&new_cell)) {
                                     continue;
                                 }
-                                let has_sign_change =
-                                    eval_cell(new_cell, &mut visited, &mut corners);
-                                if has_sign_change {
+                                *looked.at(&new_cell) = true;
+                                if eval_cell(new_cell) {
                                     stack.push(new_cell);
                                 }
                             }
@@ -290,19 +273,28 @@ impl PoissonReconstruction {
     /// by one. (Vendored patch.) Cells that share a corner can name it by points that
     /// differ in the last bit, so each is evaluated at the point of the first cell that
     /// has it, in the order of the walk: the values the walk would have cached.
-    fn eval_leaf_corners(&self, leaves: &PoissonLayer, corners: &mut FastMap<Point3<i64>, Real>) {
+    fn eval_leaf_corners(&self, leaves: &PoissonLayer, corners: &mut Blocks<Real>) {
         let (origin, width) = (*leaves.grid.origin(), leaves.grid.cell_width());
         let mut open: Vec<(Point3<i64>, Point3<Real>, Real)> = Vec::new();
-        for cell in leaves.cells_qbvh.raw_proxies() {
-            for pt in cell_box(leaves, &cell.data.cell).vertices() {
+        let mut corners = corners.writer();
+        for cell in &leaves.ordered_nodes {
+            for pt in cell_box(leaves, cell).vertices() {
                 let key = corner_key(&pt, &origin, width);
-                if corners.insert(key, 0.0).is_none() {
+                // Zero until the value is in.
+                let corner = corners.at(&key);
+                if corner.is_nan() {
+                    *corner = 0.0;
                     open.push((key, pt, 0.0));
                 }
             }
         }
-        par::for_each_mut(&mut open, |_, (_, pt, value)| *value = self.eval(pt));
-        corners.extend(open.iter().map(|&(key, _, value)| (key, value)));
+        let around = par::PerThread::new(|| self.around());
+        par::for_each_mut(&mut open, |_, (_, pt, value)| {
+            *value = around.with(|around| self.eval_near(pt, around))
+        });
+        for &(key, _, value) in &open {
+            *corners.at(&key) = value;
+        }
     }
 }
 
@@ -324,7 +316,7 @@ pub struct PoissonBuilder {
     coarse_at_points: Vec<Real>,
     // Every solved layer's solution in the next layer's basis (vendored patch — see
     // `PoissonLayer::prolong`).
-    prolonged: FastMap<Point3<i64>, Real>,
+    prolonged: Blocks<Real>,
 }
 
 impl PoissonBuilder {
@@ -406,7 +398,7 @@ impl PoissonBuilder {
             max_relaxation_iters,
             next_layer: 0,
             coarse_at_points: vec![0.0; points.len()],
-            prolonged: FastMap::default(),
+            prolonged: Blocks::new(0.0),
         }
     }
 
@@ -439,8 +431,9 @@ impl PoissonBuilder {
         if self.screening != 0.0 && self.next_layer < self.layers.len() {
             let layer = &self.layers[i];
             let points = &self.points;
+            let around = par::PerThread::new(|| layer.around());
             par::for_each_mut(&mut self.coarse_at_points, |i, acc| {
-                *acc += layer.eval_triquadratic(&points[i]);
+                *acc += around.with(|a| a.eval_triquadratic(&points[i], layer.node_weights.as_slice()));
             });
         }
         if self.next_layer < self.layers.len() {
@@ -494,10 +487,11 @@ impl PoissonBuilder {
         let mut support_sum = 0.0;
         let mut support_total = 0.0;
         // `isovalue` is still 0 here, so these are the raw implicit function.
+        let around = par::PerThread::new(|| result.around());
         par::in_order(
             self.points.len(),
             || 0.0,
-            |i, value| *value = result.eval(&self.points[i]),
+            |i, value| *value = around.with(|around| result.eval_near(&self.points[i], around)),
             |i, &mut value| {
                 let w = self.vector_field.densities[i];
                 isovalue += value / w;
@@ -521,39 +515,54 @@ impl PoissonBuilder {
     }
 }
 
-pub fn eval_triquadratic<T: Mul<Real, Output = T> + AddAssign + Copy + Default>(
-    pt: &Point3<Real>,
-    grid: &HGrid<usize>,
-    grid_node_idx: &FastMap<Point3<i64>, usize>,
-    node_weights: &[T],
-) -> T {
-    let cell_width = grid.cell_width();
-    let ref_cell = grid.key(pt);
-    let mut result = T::default();
+/// The nodes around a cell of a layer, kept for the next point (vendored patch): points
+/// that follow one another mostly lie in one cell of a coarse layer, and in cells next to
+/// one another of a fine one.
+pub struct Around<'a> {
+    grid: HGrid,
+    nodes: Cursor<'a, u32>,
+    cell: Option<Point3<i64>>,
+    // The node ids of the 27 cells around `cell`, x outermost.
+    ids: [u32; 27],
+}
 
-    for i in -1..=1 {
-        for j in -1..=1 {
-            for k in -1..=1 {
-                let curr_cell = ref_cell + vector![i, j, k];
-
-                if let Some(node_id) = grid_node_idx.get(&curr_cell) {
-                    let spline_origin = grid.cell_center(&curr_cell);
-                    let valx = eval_bspline(pt.x, spline_origin.x, cell_width);
-                    let valy = eval_bspline(pt.y, spline_origin.y, cell_width);
-                    let valz = eval_bspline(pt.z, spline_origin.z, cell_width);
-                    result += node_weights[*node_id] * valx * valy * valz;
-                }
-            }
-        }
+impl<'a> Around<'a> {
+    pub fn new(grid: HGrid, nodes: &'a Blocks<u32>) -> Self {
+        Self { grid, nodes: nodes.cursor(), cell: None, ids: [NONE; 27] }
     }
 
-    result
+    /// The function of the layer with the coefficients `node_weights` at `pt`.
+    pub fn eval_triquadratic<T: Mul<Real, Output = T> + AddAssign + Copy + Default>(
+        &mut self,
+        pt: &Point3<Real>,
+        node_weights: &[T],
+    ) -> T {
+        let cell_width = self.grid.cell_width();
+        let ref_cell = self.grid.key(pt);
+        if self.cell.replace(ref_cell) != Some(ref_cell) {
+            let ids = &mut self.ids;
+            self.nodes.cube::<3>(&(ref_cell - vector![1, 1, 1]), |i, j, k, id| ids[9 * i + 3 * j + k] = id);
+        }
+        // A spline of a cell is a product of one per axis, three of each.
+        let [cx, cy, cz] = self.grid.centers_around::<3>(&ref_cell);
+        let valx = cx.map(|c| eval_bspline(pt.x, c, cell_width));
+        let valy = cy.map(|c| eval_bspline(pt.y, c, cell_width));
+        let valz = cz.map(|c| eval_bspline(pt.z, c, cell_width));
+
+        let mut result = T::default();
+        for (at, &node_id) in self.ids.iter().enumerate() {
+            if node_id != NONE {
+                result += node_weights[node_id as usize] * valx[at / 9] * valy[at / 3 % 3] * valz[at % 3];
+            }
+        }
+        result
+    }
 }
 
 pub fn eval_triquadratic_gradient(
     pt: &Point3<Real>,
-    grid: &HGrid<usize>,
-    grid_node_idx: &FastMap<Point3<i64>, usize>,
+    grid: &HGrid,
+    nodes: &mut Cursor<'_, u32>,
     node_weights: &[Real],
 ) -> Vector3<Real> {
     let cell_width = grid.cell_width();
@@ -564,8 +573,9 @@ pub fn eval_triquadratic_gradient(
         for j in -1..=1 {
             for k in -1..=1 {
                 let curr_cell = ref_cell + vector![i, j, k];
+                let node_id = nodes.get(&curr_cell);
 
-                if let Some(node_id) = grid_node_idx.get(&curr_cell) {
+                if node_id != NONE {
                     let spline_origin = grid.cell_center(&curr_cell);
 
                     let valx = eval_bspline(pt.x, spline_origin.x, cell_width);
@@ -580,7 +590,7 @@ pub fn eval_triquadratic_gradient(
                         diffx * valy * valz,
                         valx * diffy * valz,
                         valx * valy * diffz,
-                    ) * node_weights[*node_id];
+                    ) * node_weights[node_id as usize];
                 }
             }
         }

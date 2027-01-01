@@ -14,6 +14,7 @@ extern crate parry3d_f64 as parry;
 
 pub use self::poisson::{PoissonBuilder, PoissonReconstruction};
 
+mod blocks;
 mod conjugate_gradient;
 mod fast_hash;
 mod hgrid;

@@ -346,6 +346,7 @@ describe('Build Mesh over the pool', () => {
   // Worker 0 holds the run: a computer of 4 threads, with a pool of 3, had two of them solving.
   it.each([
     ['one more beside a pool of 3', 3, 3, 12, [1, 2, -1]],
+    ['one more beside a pool of 2', 2, 2, 12, [1, -1]],
     ['none more where the memory holds two', 3, 3, 8, [1, 2]],
     ['none more beside a pool the user made smaller', 2, 3, 12, [1]],
     ['none more beside a pool of 4', 4, 4, 12, [1, 2, 3]],

@@ -541,7 +541,8 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
     const dist = new Map(list.map((ci) => [ci, d2(ci)]))
     return Int32Array.from(list.sort((a, b) => dist.get(a) - dist.get(b) || a - b))
   })
-  let lastEmit = 0
+  let lastEmit = 0,
+    reached = 0 // the bar's position at the last row reported
   const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
 
   // Rotate a camera-frame direction to world: n_world = Rᵀ · n_cam (same convention
@@ -681,7 +682,8 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
           if (t - lastEmit >= DENSE_TUNING.fuseProgressMs) {
             lastEmit = t
             const base = hooks.streaming ? STREAMED_CHECK_SHARE : 0
-            onProgress(ti * nM + mi + base + ((1 - base) * v) / h, nT * nM, m.name ?? m.uuid?.slice(0, 8) ?? '')
+            reached = ti * nM + mi + base + ((1 - base) * v) / h
+            onProgress(reached, nT * nM, m.name ?? m.uuid?.slice(0, 8) ?? '')
           }
         }
         for (let u = uFrom; u < uTo; u += step) {
@@ -909,6 +911,9 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
     // The slab's own cells: merged, then isolated-cell removal judged with the halo
     // as neighbours, then the halo dropped before finalizing.
     const tFinish = now()
+    // Minutes on a large slab: the label says what is being done, just short of the end of
+    // the slab's share of the bar.
+    const finishing = (label) => onProgress?.(Math.max(reached, (ti + 0.98) * nM), nT * nM, label)
     counters.mergedCells += within ? acc.countWithin(within) : acc.count
     // WS4 post-fusion isolated-cell removal: drop lone low-support cells (fusion noise
     // that slipped the per-pixel gates) with too few occupied neighbours.
@@ -918,8 +923,15 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
         within,
         // Judged on cells as far apart as the samples land (fusionPlan.js isoGroup).
         group: plan.isoGroup,
+        onProgress: (f) => {
+          const t = now()
+          if (f > 0 && t - lastEmit < DENSE_TUNING.fuseProgressMs) return
+          lastEmit = t
+          finishing(msg('progress.label.isolatedPoints', { f }))
+        },
       })
     }
+    finishing(msg('progress.label.packing'))
     if (within) acc.restrict(within)
     counters.overflowCells += acc.overflowCells
     counters.accBytes = Math.max(counters.accBytes, acc.bytes)

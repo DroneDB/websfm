@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import {
   filterDepthMap,
   filterDepthMapChunked,
@@ -701,32 +701,71 @@ describe('filterIsolated with a sample step (group)', () => {
     expect(kept.has(`${lone.x.toFixed(3)},${lone.y.toFixed(3)}`)).toBe(false)
   })
 
-  // Chrome leaves a Float64Array unfilled when one fill() covers 2^28 elements or more, and
-  // Node cannot show it. Here the limit is 16, for the browser and for fillArray's pieces. A
-  // fill past it throws: the probe loop over an unfilled table never ends and never yields,
-  // so no test could time it out.
-  it('fills its g-cell table, new and grown, in pieces the browser fills', async () => {
-    const LIMIT = 16
-    const realFill = Float64Array.prototype.fill
-    vi.resetModules()
-    vi.doMock('../bigArray.js', async (load) => {
-      const real = await load()
-      return { ...real, fillArray: (a, value, start, end) => real.fillArray(a, value, start, end, LIMIT) }
-    })
-    try {
-      const { createVoxelAccumulator: make } = await import('./voxelAccumulator.js')
-      Float64Array.prototype.fill = function (value, start = 0, end = this.length) {
-        if (end - start > LIMIT) throw new Error(`one fill() of ${end - start} elements`)
-        return realFill.call(this, value, start, end)
+  it('drops the cells the definition drops: across blocks, outside the bounds, in ranges', () => {
+    let seed = 11
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+    // A noisy slope through negative cells, flyers all around, some cells with three pixels.
+    const pts = []
+    for (let i = 0; i < 1500; i++) {
+      const x = rnd() * 60 - 30
+      const p = { x, y: rnd() * 60 - 30, z: 0.3 * x + rnd() * 3 }
+      pts.push(p)
+      if (rnd() < 0.2) pts.push(p, p)
+    }
+    for (let i = 0; i < 120; i++) pts.push({ x: rnd() * 160 - 80, y: rnd() * 160 - 80, z: rnd() * 60 - 30 })
+    const cells = new Map()
+    for (const p of pts) {
+      const at = [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)]
+      const cell = cells.get(`${at}`) ?? { at, pixels: 0 }
+      cell.pixels++
+      cells.set(`${at}`, cell)
+    }
+    const defined = ({ group, radius, minNeighbors }) => {
+      const all = [...cells.values()].map((c) => ({ ...c, g: c.at.map((v) => Math.floor(v / group)) }))
+      const kept = all.filter(
+        (c) =>
+          c.pixels > 2 || all.filter((o) => o.g.every((v, k) => Math.abs(v - c.g[k]) <= radius)).length > minNeighbors,
+      )
+      return new Set(kept.map((c) => `${c.at}`))
+    }
+    const narrow = boundsOf(pts.filter((p) => Math.abs(p.x) < 20 && Math.abs(p.y) < 20))
+    for (const options of [
+      { group: 1.19, radius: 1, minNeighbors: 2 },
+      { group: Math.SQRT2, radius: 1, minNeighbors: 2 },
+      { group: 4, radius: 1, minNeighbors: 2 },
+      { group: 1.5, radius: 2, minNeighbors: 5 },
+      { group: 1.3, radius: 5, minNeighbors: 40 },
+      { group: 3, radius: 8, minNeighbors: 300 }, // more than a byte counts
+    ]) {
+      const expected = defined(options)
+      for (const maxBlocks of [null, 8]) {
+        const acc = createVoxelAccumulator(1.0, narrow)
+        for (const p of pts) acc.add(p.x, p.y, p.z, 1, 1, 1)
+        expect(acc.overflowCells).toBeGreaterThan(0)
+        const progress = []
+        const onProgress = (f) => progress.push(f)
+        const removed = acc.filterIsolated({ ...options, maxSupport: 2, maxBlocks, onProgress })
+        expect(removed).toBe(cells.size - expected.size)
+        const flat = acc.finalizeFlat()
+        const got = new Set()
+        for (let o = 0; o < flat.length; o += 6) got.add(`${[0, 1, 2].map((k) => Math.floor(flat[o + k]))}`)
+        expect(got).toEqual(expected)
+        expect(progress.length).toBeGreaterThan(0)
+        expect(progress).toEqual([...progress].sort((a, b) => a - b))
+        expect(progress.at(-1)).toBeLessThanOrEqual(1)
       }
-      const pts = [...surface, lone] // a g-cell each: more than the table's first size takes
-      const acc = make(1.0, boundsOf(pts))
+    }
+  })
+
+  it('keeps a full g-cell: a count stops at what decides the test, also past a byte', () => {
+    const pts = []
+    for (let x = 0; x < 8; x++)
+      for (let y = 0; y < 8; y++) for (let z = 0; z < 8; z++) pts.push({ x: x + 0.5, y: y + 0.5, z: z + 0.5 })
+    for (const minNeighbors of [2, 300]) {
+      const acc = createVoxelAccumulator(1.0, boundsOf(pts))
       for (const p of pts) acc.add(p.x, p.y, p.z, 1, 1, 1)
-      expect(acc.filterIsolated({ radius: 1, minNeighbors: 2, maxSupport: 2, group: g })).toBe(1)
-    } finally {
-      delete Float64Array.prototype.fill // its own property: the inherited one is back
-      vi.doUnmock('../bigArray.js')
-      vi.resetModules()
+      expect(acc.filterIsolated({ radius: 1, minNeighbors, maxSupport: 2, group: 8 })).toBe(0)
+      expect(acc.count).toBe(512)
     }
   })
 
@@ -1577,8 +1616,10 @@ describe('fuseDepthMaps progress emits', () => {
     })
     const maps = [mk('a'), mk('b'), mk('c')]
     const emits = []
-    fuseDepthMaps(maps, {}, () => {}, { onProgress: (d, t, l) => emits.push({ d, t, l }) })
+    fuseDepthMaps(maps, { minTriAngleDeg: 0 }, () => {}, { onProgress: (d, t, l) => emits.push({ d, t, l }) })
     expect(emits.length).toBeGreaterThan(0)
+    // The work after the last map is reported too.
+    expect(emits.map((e) => e.l?.key)).toContain('progress.label.isolatedPoints')
     let prev = -Infinity
     for (const e of emits) {
       expect(e.t).toBe(maps.length) // total is the map count

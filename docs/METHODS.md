@@ -2322,7 +2322,11 @@ opt-out):
   cells apart (g = s, times the ground sample over the cell), so the occupancy is counted on
   cells g times as large, anchored at the origin, and a cell needs its neighbours among the
   27 of those around its own (`voxelAccumulator.js` `filterIsolated` `group`); at g = 1
-  that is the 26-neighbourhood.
+  that is the 26-neighbourhood. The grouped counts are kept in blocks of 4×4×4 g-cells, a
+  byte each (a count stops where every test is decided), in at most 11 B per merged cell,
+  which fusion's memory plan holds, except where one slice of blocks alone needs more; a cloud
+  too sparse for that is counted and tested one range at a time, with the same verdicts
+  (`isolatedCells.js`).
 
 The result is independent of cell order, so a large cloud is fused in **slabs** along the
 long axis (one slab's accumulator resident, a halo of (radius + 1)·s − 1 cells: one cell at

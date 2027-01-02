@@ -60,6 +60,7 @@ Notable changes to WebSfM. The format follows
 - **Dense Cloud needs less memory at its end.** Each worker gives its memory back as soon as it has no more work, not when the last one is done. The points are the same.
 - **Adding many photos needs less memory.** WebSfM reads the size of a JPEG from its header instead of loading the whole photo, and reads and copies at most eight photos at a time.
 - **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
+- **Dense Cloud finishes large clouds faster.** Removing isolated points, at the end of Dense Cloud, takes less time and memory and shows how far it is. The cloud is the same, point for point.
 
 ### Fixed
 - **Dense Cloud no longer hangs on very large projects.** Build Point Cloud could stop making progress after the last photo of a piece of the cloud and stay there for hours. It needed about 80 million points or more in one piece, together with depth maps at Medium or lower or a sample step above 1, and was most likely on computers with few processor threads, which fuse the cloud in fewer and larger pieces.

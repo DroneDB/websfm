@@ -348,9 +348,13 @@ export function workingPixels(width, height, maxDim) {
 // presizes the accumulator from the measured cell count, so there is no doubling
 // slack to charge for. That is 76 B while accumulating. Finishing a slab drops the index
 // and writes the cloud's own layout (27 B) beside the sums, which are one memory freed
-// as a whole (voxelAccumulator finalizeCloud: wasm memories are few, core/bigArray.js),
-// so the peak is 60 + 27 = 87 B a cell.
-export const DENSIFY_CELL_BYTES = 87
+// as a whole (voxelAccumulator finalizeCloud: wasm memories are few, core/bigArray.js).
+// Between the two, the isolated-cell test on grouped cells (isolatedCells.js) counts beside
+// the sums and the index, which is dropped only after it: at most
+// DENSIFY_FILTER_CELL_BYTES a cell, except where one slice of blocks alone needs more.
+// So the peak is the larger of the two: 60 + 27 = 87 = 60 + 16 + 11 B a cell.
+export const DENSIFY_FILTER_CELL_BYTES = 11
+export const DENSIFY_CELL_BYTES = 60 + Math.max(27, 16 + DENSIFY_FILTER_CELL_BYTES)
 // The most cells one accumulator may hold. Its largest arrays are the index table, an
 // Int32 power of two at least twice the capacity, and the Float64 sums (8 B a cell, as
 // large). They stay in the worker (core/bigArray.js localArray): with plain buffers

@@ -2867,7 +2867,9 @@ cleanup below is part of the method.
   400·4^d cells, whose tables can take more than the matrix. How far shows only when it is
   taken out, so such a solve is planned by that most: in tiles, or with larger leaves. The
   32-bit build solves what surely fits its 4 GiB (and 2²⁷ entries), the Memory64 build the
-  rest.
+  rest. The solver keeps the nodes of a level in blocks of 4 × 4 × 4 cells, which take less
+  than the tables and the search tree per node that the replay counts, so a solve's heap is
+  0.4 to 0.75 of the planned figure. The figure stays, as tiles are cut by it.
 - **Memory of what follows the solves** (`finishBytes`, `meshMemory.js`): joining the tiles,
   closing their seams, simplifying and colouring take about 180 B per solved triangle and 480 B
   per triangle of the mesh (measured: 1.4 GiB for 2.9 M solved triangles kept as 2.9 M, 5.4 GiB

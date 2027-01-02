@@ -1568,7 +1568,7 @@ mod tests {
             pool.install(|| {
                 let (poisson, points, iso) = new_builder(&points, &normals, 6, 4.0).finish_weighted(&[]);
                 let levels: Vec<u64> = poisson.layer_weights().concat().iter().map(|w| w.to_bits()).collect();
-                (levels, finalize_mesh(&poisson, &points, &[], iso, &opts).0)
+                (levels, finalize_mesh(&poisson, &points, &[], &[], iso, &opts).0)
             })
         };
         let one = solve(1);

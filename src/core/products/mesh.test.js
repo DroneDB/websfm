@@ -974,7 +974,9 @@ describe('octreeLoad', () => {
 })
 
 describe('the memory of a solve', () => {
-  // Peak heaps (MB) of the 32- and the 64-bit build in Chrome 159 (null: not held), the
+  // Peak heaps (MB) of the former solver, which kept its nodes in tables: the plan is still
+  // fitted to them, as tiles are cut by it (meshTiles.test.js holds the present solver's
+  // heaps against it). Of the 32- and the 64-bit build in Chrome 159 (null: not held), the
   // samples, and nodes/entries/places/ids/crowd of every level of octreeLoad: aerial scenes at
   // depths 8 and 9, an object at 7 and 8 and a surface with single points around it.
   const MEASURED = [
@@ -1029,14 +1031,17 @@ describe('the memory of a solve', () => {
     return [nodes, { samples, nodes, entries, levels }, { 32: mb32, 64: mb64 }]
   })
 
-  it.each(MEASURED)('covers %i nodes, with a third to spare at most', (_nodes, load, measured) => {
-    for (const bits of [32, 64]) {
-      if (measured[bits] == null) continue
-      const share = (measured[bits] * 1e6) / poissonHeapBytes(load, bits)
-      expect(share).toBeLessThan(1)
-      expect(share).toBeGreaterThan(0.75)
-    }
-  })
+  it.each(MEASURED)(
+    'covers the former solver’s heap of %i nodes, with a third to spare at most',
+    (_nodes, load, measured) => {
+      for (const bits of [32, 64]) {
+        if (measured[bits] == null) continue
+        const share = (measured[bits] * 1e6) / poissonHeapBytes(load, bits)
+        expect(share).toBeLessThan(1)
+        expect(share).toBeGreaterThan(0.75)
+      }
+    },
+  )
 
   it.each(MEASURED)('has a solver for %i nodes, the 32-bit one only where it holds them', (_nodes, load, measured) => {
     const { bits, bytes } = solverFor(load, true)
@@ -1048,7 +1053,7 @@ describe('the memory of a solve', () => {
 
   it('takes more where nothing trims the surface', () => {
     const load = MEASURED[0][1]
-    // It took 9.1 GB of the 64-bit build, and the 32-bit one ran out of memory. Another block
+    // The former solver took 9.1 GB of the 64-bit build, and its 32-bit one ran out. Another block
     // of that depth, with half as much again of surface to go on, passed the 17.2 GB there are.
     expect(poissonHeapBytes(load, 64, { open: true })).toBeGreaterThan(17.2e9)
     expect(poissonHeapBytes(load, 64, { open: true })).toBeLessThan(19e9)

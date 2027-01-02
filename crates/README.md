@@ -104,8 +104,8 @@ both builds on 1,600 synthetic cameras.
 
 `mesh` is built a second time too, into `src/wasm/mesh-mt` (`--features threads`, the same
 script). Its pool runs the matrix assembly, the right-hand side, the coarse subtraction, the
-conjugate gradient and the per-sample and per-corner evaluations of a screened Poisson
-solve; the octree, the prolongation and the walk of the surface stay on one thread. It gives
+conjugate gradient, the prolongation and the per-sample and per-corner evaluations of a
+screened Poisson solve; the octree and the walk of the surface stay on one thread. It gives
 the **same bytes** as the plain build for any thread count: every output has one writer and
 every sum keeps the order of the plain loop
 (`mesh/vendor/poisson_reconstruction/src/par.rs`). A cargo test with the feature compares 1,
@@ -127,7 +127,10 @@ rustup component add rust-src --toolchain nightly
 rustup target add wasm32-unknown-unknown --toolchain nightly
 ```
 
-Built with `rustc 1.101.0-nightly (2026-10-20)`. The link flags (shared, imported
+The committed `reconstruction-mt` was built with `rustc 1.101.0-nightly (2026-10-20)`, and
+`mesh-mt` and `mesh-64` with `rustc 1.103.0-nightly (2026-12-26)`, the toolchain
+`nightly-2026-12-27`. Their panic messages hold the toolchain's folder name, so only a
+toolchain installed as `nightly` gives the same bytes. The link flags (shared, imported
 memory; the TLS and heap symbols) are in the script because recent Rust no longer adds
 them for `+atomics`, and wasm-bindgen refuses the module without them.
 

@@ -1,25 +1,39 @@
+use crate::blocks::{Blocks, Cursor, Writer};
 use crate::conjugate_gradient::solve_conjugate_gradient;
 use crate::hgrid::HGrid;
 use crate::poisson_vector_field::PoissonVectorField;
 use crate::polynomial::OverlapTable;
-use crate::{
-    poisson::{self, CellWithId},
-    polynomial, Real,
-};
+use crate::poisson::{self, Around};
+use crate::{polynomial, Real};
 use na::{vector, DVector, Point3, Vector3};
 use nalgebra_sparse::CscMatrix;
-use parry::bounding_volume::Aabb;
-use parry::partitioning::Qbvh;
 use crate::fast_hash::FastMap;
 use crate::par;
 
+/// The id of a cell that holds no node.
+pub const NONE: u32 = u32::MAX;
+
 #[derive(Clone)]
 pub struct PoissonLayer {
-    pub grid: HGrid<usize>,
-    pub cells_qbvh: Qbvh<CellWithId>,
-    pub grid_node_idx: FastMap<Point3<i64>, usize>,
+    pub grid: HGrid,
+    /// The id of the node of each cell, [`NONE`] where there is none. (Vendored patch.)
+    pub nodes: Blocks<u32>,
     pub ordered_nodes: Vec<Point3<i64>>,
+    // The samples in the cell of node `n`, in their order:
+    // `point_ids[point_starts[n]..point_starts[n + 1]]`. (Vendored patch.)
+    point_starts: Vec<u32>,
+    point_ids: Vec<u32>,
     pub node_weights: DVector<Real>,
+}
+
+/// Makes the node of `cell` if the layer has none, numbered in the order they are made.
+#[inline]
+fn add_node(nodes: &mut Writer<'_, u32>, ordered: &mut Vec<Point3<i64>>, cell: Point3<i64>) {
+    let id = nodes.at(&cell);
+    if *id == NONE {
+        *id = ordered.len() as u32;
+        ordered.push(cell);
+    }
 }
 
 impl PoissonLayer {
@@ -28,8 +42,8 @@ impl PoissonLayer {
     }
 
     /// Would enumerating this layer's cells over the `[mins, maxs]` lattice range cost
-    /// less than a linear scan of its node list? `HGrid::cells_intersecting_aabb` walks
-    /// every integer cell in the range (one hash probe each) regardless of how few are
+    /// less than a linear scan of its node list? Enumerating walks and looks up every
+    /// integer cell in the range, regardless of how few are
     /// occupied, so a box far larger than the cell width is better answered by scanning.
     /// (Vendored patch — see the note on `PoissonVectorField::build_rhs`.)
     pub(crate) fn range_is_cheaper_than_scan(
@@ -53,123 +67,118 @@ impl PoissonLayer {
         grid_origin: Point3<Real>,
         cell_width: Real,
     ) -> Self {
-        let mut grid = HGrid::new(grid_origin, cell_width);
-        let mut grid_node_idx = FastMap::default();
+        let grid = HGrid::new(grid_origin, cell_width);
+        let mut nodes = Blocks::new(NONE);
         let mut ordered_nodes = vec![];
 
-        // for pt in points {
-        //     let ref_node = grid.key(pt);
-        //
-        //     for corner_shift in CORNERS.iter() {
-        //         let node = ref_node + corner_shift;
-        //         let _ = grid_node_idx.entry(node).or_insert_with(|| {
-        //             let center = grid.cell_center(&node);
-        //             grid.insert(&center, 0);
-        //             ordered_nodes.push(node);
-        //             ordered_nodes.len() - 1
-        //         });
-        //     }
-        // }
-
         // TODO: do we still need this when using the multigrid solver?
-        for (pid, pt) in points.iter().enumerate() {
+        let mut writer = nodes.writer();
+        let mut last = None;
+        for pt in points {
             let ref_node = grid.key(pt);
-            let ref_center = grid.cell_center(&ref_node);
-            grid.insert(&ref_center, pid);
+            // (Vendored patch) the nodes around the last cell are there.
+            if last.replace(ref_node) == Some(ref_node) {
+                continue;
+            }
 
             for i in -2..=2 {
                 for j in -2..=2 {
                     for k in -2..=2 {
-                        let node = ref_node + vector![i, j, k];
-                        let center = grid.cell_center(&node);
-                        let _ = grid_node_idx.entry(node).or_insert_with(|| {
-                            grid.insert(&center, usize::MAX);
-                            ordered_nodes.push(node);
-                            ordered_nodes.len() - 1
-                        });
+                        add_node(&mut writer, &mut ordered_nodes, ref_node + vector![i, j, k]);
                     }
                 }
             }
         }
 
-        Self::from_populated_grid(grid, grid_node_idx, ordered_nodes)
+        Self::from_populated_grid(grid, nodes, ordered_nodes, points)
     }
 
     pub fn from_next_layer(points: &[Point3<Real>], layer: &Self) -> Self {
         let cell_width = layer.cell_width() * 2.0;
-        let mut grid = HGrid::new(*layer.grid.origin(), cell_width);
-        let mut grid_node_idx = FastMap::default();
+        let grid = HGrid::new(*layer.grid.origin(), cell_width);
+        let mut nodes = Blocks::new(NONE);
         let mut ordered_nodes = vec![];
 
         // Add nodes to the new grid to form a comforming "octree".
+        let mut writer = nodes.writer();
+        let mut last = None;
         for sub_node_key in &layer.ordered_nodes {
             let pt = layer.grid.cell_center(sub_node_key);
             let my_key = grid.key(&pt);
             let my_center = grid.cell_center(&my_key);
             let quadrant = pt - my_center;
 
-            let range = |x| {
-                if x < 0.0 {
-                    -2..=1
-                } else {
-                    -1..=2
-                }
-            };
+            // The 4 × 4 × 4 cells from `first`: two on the side of the quadrant, one on the
+            // other. (Vendored patch) those of the last node's are there.
+            let first = my_key + quadrant.map(|x| if x < 0.0 { -2 } else { -1 });
+            if last.replace(first) == Some(first) {
+                continue;
+            }
 
-            for i in range(quadrant.x) {
-                for j in range(quadrant.y) {
-                    for k in range(quadrant.z) {
-                        let adj_key = my_key + vector![i, j, k];
-
-                        let _ = grid_node_idx.entry(adj_key).or_insert_with(|| {
-                            let adj_center = grid.cell_center(&adj_key);
-                            grid.insert(&adj_center, usize::MAX);
-                            ordered_nodes.push(adj_key);
-                            ordered_nodes.len() - 1
-                        });
+            for i in 0..4 {
+                for j in 0..4 {
+                    for k in 0..4 {
+                        add_node(&mut writer, &mut ordered_nodes, first + vector![i, j, k]);
                     }
                 }
             }
         }
 
-        for (pid, pt) in points.iter().enumerate() {
-            let ref_node = grid.key(pt);
-            let ref_center = grid.cell_center(&ref_node);
-            grid.insert(&ref_center, pid);
-        }
-
-        Self::from_populated_grid(grid, grid_node_idx, ordered_nodes)
+        Self::from_populated_grid(grid, nodes, ordered_nodes, points)
     }
 
     fn from_populated_grid(
-        grid: HGrid<usize>,
-        grid_node_idx: FastMap<Point3<i64>, usize>,
+        grid: HGrid,
+        nodes: Blocks<u32>,
         ordered_nodes: Vec<Point3<i64>>,
+        points: &[Point3<Real>],
     ) -> Self {
-        let cell_width = grid.cell_width();
-        let mut cells_qbvh = Qbvh::new();
-        cells_qbvh.clear_and_rebuild(
-            ordered_nodes.iter().map(|key| {
-                let center = grid.cell_center(key);
-                let id = grid_node_idx[key];
-                let half_width = Vector3::repeat(cell_width / 2.0);
-                (
-                    CellWithId { cell: *key, id },
-                    Aabb::from_half_extents(center, half_width),
-                )
-            }),
-            0.0,
-        );
+        // The samples by node (a counting sort). Every cell with a sample holds a node.
+        let mut point_starts = vec![0u32; ordered_nodes.len() + 1];
+        let mut point_ids = vec![0u32; points.len()];
+        let mut cursor = nodes.cursor();
+        let mut node_of = |pt: &Point3<Real>| {
+            let ref_center = grid.cell_center(&grid.key(pt));
+            cursor.get(&grid.key(&ref_center)) as usize
+        };
+        for pt in points {
+            point_starts[node_of(pt) + 1] += 1;
+        }
+        for n in 0..ordered_nodes.len() {
+            point_starts[n + 1] += point_starts[n];
+        }
+        // Each start runs through its node's samples and ends at the next one's.
+        for (pid, pt) in points.iter().enumerate() {
+            let next = &mut point_starts[node_of(pt)];
+            point_ids[*next as usize] = pid as u32;
+            *next += 1;
+        }
+        point_starts.copy_within(0..ordered_nodes.len(), 1);
+        point_starts[0] = 0;
 
-        let node_weights = DVector::zeros(grid_node_idx.len());
+        let node_weights = DVector::zeros(ordered_nodes.len());
 
         Self {
             grid,
-            cells_qbvh,
+            nodes,
             ordered_nodes,
-            grid_node_idx,
+            point_starts,
+            point_ids,
             node_weights,
         }
+    }
+
+    /// `visit(pid)` for the samples in the 27 cells around `node`, cell by cell.
+    #[inline]
+    fn samples_around(&self, node: &Point3<i64>, nodes: &mut Cursor<'_, u32>, mut visit: impl FnMut(usize)) {
+        nodes.cube::<3>(&(node - vector![1, 1, 1]), |_, _, _, id| {
+            // A cell without a node holds no sample.
+            if id != NONE {
+                let id = id as usize;
+                let own = self.point_starts[id] as usize..self.point_starts[id + 1] as usize;
+                self.point_ids[own].iter().for_each(|&pid| visit(pid as usize));
+            }
+        });
     }
 
     /// The entries of this layer's matrix: of every node, the nodes within two cells of it
@@ -213,7 +222,7 @@ impl PoissonLayer {
         coarse_at_points: &[Real],
         // The coarser layers' solution in this layer's basis, at every lattice point within
         // ±2 of a node ([`Self::prolong`]); empty for the coarsest layer.
-        prolonged: &FastMap<Point3<i64>, Real>,
+        prolonged: &Blocks<Real>,
     ) -> DVector<Real> {
         let my_layer = &layers[curr_layer];
         let cell_width = my_layer.cell_width();
@@ -254,60 +263,52 @@ impl PoissonLayer {
         // Each thread's own, made to hold the most points that 27 cells can have. One
         // thread lets it grow as it needs.
         let near = if par::threads() > 1 {
-            let fullest = my_layer.grid.cells().map(|c| c.1.len()).max().unwrap_or(0);
+            let fullest = my_layer.point_starts.windows(2).map(|w| (w[1] - w[0]) as usize).max().unwrap_or(0);
             points.len().min(27 * fullest)
         } else {
             0
         };
-        let stencils = par::PerThread::new(|| Vec::<ScreenPoint>::with_capacity(near));
+        let scratch = par::PerThread::new(|| (Vec::<ScreenPoint>::with_capacity(near), my_layer.nodes.cursor()));
 
-        // The row of one node, sorted by column.
-        let assemble = |nid: usize, row: &mut Vec<(usize, Real)>, screen_stencil: &mut Vec<ScreenPoint>| {
+        // The screening half of the coarse layers' share of each node (see below) is a sum
+        // over the samples around it, which the assembly goes through anyway.
+        let coarse_screened = curr_layer > 0 && screening != 0.0;
+        let mut coarse_screen: Vec<Real> = Vec::with_capacity(if coarse_screened { num_nodes } else { 0 });
+
+        // The row of one node, sorted by column, and its sum of the coarser layers.
+        let assemble = |nid: usize,
+                        row: &mut Vec<(usize, Real)>,
+                        coarse: &mut Real,
+                        screen_stencil: &mut Vec<ScreenPoint>,
+                        nodes: &mut Cursor<'_, u32>| {
             let node = &my_layer.ordered_nodes[nid];
             screen_stencil.clear();
+            *coarse = 0.0;
             if screening != 0.0 {
                 // Stencil-neighbour centres per axis. Read from the grid rather than
                 // formed as center1 + offset·width so they stay bit-identical to the
                 // centres the original built inside the stencil loop.
-                let mut cx = [0.0; 5];
-                let mut cy = [0.0; 5];
-                let mut cz = [0.0; 5];
-                for t in 0..5 {
-                    let d = t as i64 - 2;
-                    cx[t] = my_layer.grid.cell_center(&(node + vector![d, 0, 0])).x;
-                    cy[t] = my_layer.grid.cell_center(&(node + vector![0, d, 0])).y;
-                    cz[t] = my_layer.grid.cell_center(&(node + vector![0, 0, d])).z;
-                }
+                let [cx, cy, cz] = my_layer.grid.centers_around::<5>(node);
 
-                for si in -1..=1 {
-                    for sj in -1..=1 {
-                        for sk in -1..=1 {
-                            let adj = node + vector![si, sj, sk];
-                            let Some(pt_ids) = my_layer.grid.cell(&adj) else {
-                                continue;
-                            };
-                            for pid in pt_ids {
-                                // Use get to ignore the sentinel.
-                                let Some(pt) = points.get(*pid) else {
-                                    continue;
-                                };
-                                let mut bx = [0.0; 5];
-                                let mut by = [0.0; 5];
-                                let mut bz = [0.0; 5];
-                                for t in 0..5 {
-                                    bx[t] = polynomial::eval_bspline(pt.x, cx[t], cell_width);
-                                    by[t] = polynomial::eval_bspline(pt.y, cy[t], cell_width);
-                                    bz[t] = polynomial::eval_bspline(pt.z, cz[t], cell_width);
-                                }
-                                let at_node = bx[2] * by[2] * bz[2];
-                                // Zero here zeroes every product this point appears in.
-                                if at_node != 0.0 {
-                                    screen_stencil.push(ScreenPoint { at_node, bx, by, bz });
-                                }
-                            }
+                my_layer.samples_around(node, nodes, |pid| {
+                    let pt = &points[pid];
+                    let mut bx = [0.0; 5];
+                    let mut by = [0.0; 5];
+                    let mut bz = [0.0; 5];
+                    for t in 0..5 {
+                        bx[t] = polynomial::eval_bspline(pt.x, cx[t], cell_width);
+                        by[t] = polynomial::eval_bspline(pt.y, cy[t], cell_width);
+                        bz[t] = polynomial::eval_bspline(pt.z, cz[t], cell_width);
+                    }
+                    let at_node = bx[2] * by[2] * bz[2];
+                    // Zero here zeroes every product this point appears in.
+                    if at_node != 0.0 {
+                        screen_stencil.push(ScreenPoint { at_node, bx, by, bz });
+                        if coarse_screened {
+                            *coarse += at_node * coarse_at_points[pid];
                         }
                     }
-                }
+                });
             }
 
             // The screening sums of all 125 stencil entries in one pass over the points
@@ -340,26 +341,31 @@ impl PoissonLayer {
             // An entry no point touched took +0.0 terms before, which turn a −0.0 into
             // +0.0; keep that.
             let touched = !screen_stencil.is_empty();
-            for i in -2..=2 {
-                for j in -2..=2 {
-                    for k in -2..=2 {
-                        let other_node = node + vector![i, j, k];
-
-                        if let Some(other_nid) = my_layer.grid_node_idx.get(&other_node) {
-                            let (ii, jj, kk) = ((i + 2) as usize, (j + 2) as usize, (k + 2) as usize);
-                            let v = entry[ii][jj][kk];
-                            row.push((*other_nid, if touched && v == 0.0 { 0.0 } else { v }));
-                        }
-                    }
+            // The node ids of the stencil with their places in it, which sort as one
+            // number each.
+            let mut found = [0u64; 125];
+            let mut count = 0;
+            nodes.cube::<5>(&(node - vector![2, 2, 2]), |i, j, k, other_nid| {
+                if other_nid != NONE {
+                    found[count] = u64::from(other_nid) << 8 | (25 * i + 5 * j + k) as u64;
+                    count += 1;
                 }
-            }
-            row.sort_unstable_by_key(|e| e.0);
+            });
+            found[..count].sort_unstable();
+            let entry = entry.as_flattened().as_flattened();
+            row.extend(found[..count].iter().map(|&f| {
+                let v = entry[(f & 0xff) as usize];
+                ((f >> 8) as usize, if touched && v == 0.0 { 0.0 } else { v })
+            }));
         };
         par::in_order(
             num_nodes,
-            || Vec::with_capacity(125),
-            |nid, row| stencils.with(|stencil| assemble(nid, row, stencil)),
-            |_, row| {
+            || (Vec::with_capacity(125), 0.0),
+            |nid, (row, coarse)| scratch.with(|(stencil, nodes)| assemble(nid, row, coarse, stencil, nodes)),
+            |_, (row, coarse)| {
+                if coarse_screened {
+                    coarse_screen.push(*coarse);
+                }
                 for &(j, v) in row.iter() {
                     row_indices.push(j);
                     values.push(v);
@@ -405,48 +411,22 @@ impl PoissonLayer {
                 }
             }
 
+            let cursors = par::PerThread::new(|| prolonged.cursor());
             par::for_each_mut(rhs.as_mut_slice(), |rhs_id, value| {
                 let node_key = my_layer.ordered_nodes[rhs_id];
-                let node_center = my_layer.grid.cell_center(&node_key);
 
                 if screening != 0.0 {
-                    let mut screen = 0.0;
-                    for si in -1..=1 {
-                        for sj in -1..=1 {
-                            for sk in -1..=1 {
-                                let adj = node_key + vector![si, sj, sk];
-                                let Some(pt_ids) = my_layer.grid.cell(&adj) else {
-                                    continue;
-                                };
-                                for pid in pt_ids {
-                                    // Use get to ignore the sentinel.
-                                    let Some(pt) = points.get(*pid) else {
-                                        continue;
-                                    };
-                                    let at_node =
-                                        polynomial::eval_bspline(pt.x, node_center.x, my_width)
-                                            * polynomial::eval_bspline(pt.y, node_center.y, my_width)
-                                            * polynomial::eval_bspline(pt.z, node_center.z, my_width);
-                                    screen += at_node * coarse_at_points[*pid];
-                                }
-                            }
-                        }
-                    }
-                    *value -= screen_factor * screen;
+                    *value -= screen_factor * coarse_screen[rhs_id];
                 }
 
-                let mut grad = 0.0;
-                for (i, plane) in stencil.iter().enumerate() {
-                    for (j, line) in plane.iter().enumerate() {
-                        for (k, s) in line.iter().enumerate() {
-                            let key = node_key + vector![i as i64 - 2, j as i64 - 2, k as i64 - 2];
-                            if let Some(f) = prolonged.get(&key) {
-                                grad += s * f;
-                            }
-                        }
-                    }
-                }
-                *value -= grad;
+                cursors.with(|prolonged| {
+                    let mut grad = 0.0;
+                    prolonged.cube::<5>(&(node_key - vector![2, 2, 2]), |i, j, k, f| {
+                        // Zero where nothing is: such a term leaves the sum as it is.
+                        grad += stencil[i][j][k] * f;
+                    });
+                    *value -= grad;
+                });
             });
         }
 
@@ -474,60 +454,70 @@ impl PoissonLayer {
     pub(crate) fn prolong(
         fine: &Self,
         coarse: &Self,
-        coarse_prolonged: &FastMap<Point3<i64>, Real>,
-    ) -> FastMap<Point3<i64>, Real> {
+        coarse_prolonged: &Blocks<Real>,
+    ) -> Blocks<Real> {
         const R: [Real; 4] = [0.125, 0.375, 0.375, 0.125];
-        let q = |k: &Point3<i64>| {
-            coarse_prolonged.get(k).copied().unwrap_or(0.0)
-                + coarse.grid_node_idx.get(k).map_or(0.0, |&id| coarse.node_weights[id])
-        };
-        // Per axis: the two coarse parents of fine index k and their refinement weights.
-        let parents = |k: i64| {
-            let hi = (k + 1).div_euclid(2);
-            let t = (k - 2 * hi + 1) as usize; // 0 or 1; the lower parent has t + 2
-            [(hi, R[t]), (hi - 1, R[t + 2])]
-        };
-        let mut out: FastMap<Point3<i64>, Real> = FastMap::default();
-        out.reserve(fine.ordered_nodes.len() * 2);
+        // Per axis, of the fine cell `l` of a block: its two coarse parents, counted from the
+        // first parent of the block's cells, and their refinement weights.
+        let parents: [[(usize, Real); 2]; 4] = std::array::from_fn(|l| {
+            let hi = l.div_ceil(2);
+            let t = l + 1 - 2 * hi; // 0 or 1; the lower parent has t + 2
+            [(hi + 1, R[t]), (hi, R[t + 2])]
+        });
+        // The blocks with a cell within ±2 of a node. Their other cells are filled too; no
+        // one reads them.
+        let mut out: Blocks<Real> = Blocks::new(0.0);
+        let mut writer = out.writer();
         for node in &fine.ordered_nodes {
-            for i in -2..=2 {
-                for j in -2..=2 {
-                    for k in -2..=2 {
-                        let key = node + vector![i, j, k];
-                        if out.contains_key(&key) {
-                            continue;
-                        }
-                        let (px, py, pz) = (parents(key.x), parents(key.y), parents(key.z));
-                        let mut v = 0.0;
-                        for &(kx, rx) in &px {
-                            for &(ky, ry) in &py {
-                                for &(kz, rz) in &pz {
-                                    v += rx * ry * rz * q(&Point3::new(kx, ky, kz));
-                                }
-                            }
-                        }
-                        out.insert(key, v);
+            let (low, high) = (node - vector![2, 2, 2], node + vector![2, 2, 2]);
+            for corner in 0..8 {
+                let cell = Point3::from(Vector3::from_fn(|axis, _| {
+                    if corner >> axis & 1 == 0 { low[axis] } else { high[axis] }
+                }));
+                writer.block(crate::blocks::split(&cell).0);
+            }
+        }
+        out.fill(|first, values| {
+            let (mut weights, mut before) = (coarse.nodes.cursor(), coarse_prolonged.cursor());
+            // The coarser solution at the 4 × 4 × 4 parents of the block's cells.
+            let base = first.map(|c| (c >> 1) - 1);
+            let mut q = [[[0.0; 4]; 4]; 4];
+            for (i, plane) in q.iter_mut().enumerate() {
+                for (j, line) in plane.iter_mut().enumerate() {
+                    for (k, q) in line.iter_mut().enumerate() {
+                        let key = base + vector![i as i64, j as i64, k as i64];
+                        let id = weights.get(&key);
+                        let own = if id == NONE { 0.0 } else { coarse.node_weights[id as usize] };
+                        *q = before.get(&key) + own;
                     }
                 }
             }
-        }
+            for (l, value) in values.iter_mut().enumerate() {
+                let (px, py, pz) = (parents[l >> 4], parents[l >> 2 & 3], parents[l & 3]);
+                let mut v = 0.0;
+                for &(kx, rx) in &px {
+                    for &(ky, ry) in &py {
+                        for &(kz, rz) in &pz {
+                            v += rx * ry * rz * q[kx][ky][kz];
+                        }
+                    }
+                }
+                *value = v;
+            }
+        });
         out
     }
 
-    pub fn eval_triquadratic(&self, pt: &Point3<Real>) -> Real {
-        poisson::eval_triquadratic(
-            pt,
-            &self.grid,
-            &self.grid_node_idx,
-            self.node_weights.as_slice(),
-        )
+    /// For reading this layer at points that follow one another. (Vendored patch.)
+    pub fn around(&self) -> Around<'_> {
+        Around::new(self.grid, &self.nodes)
     }
 
     pub fn eval_triquadratic_gradient(&self, pt: &Point3<Real>) -> Vector3<Real> {
         poisson::eval_triquadratic_gradient(
             pt,
             &self.grid,
-            &self.grid_node_idx,
+            &mut self.nodes.cursor(),
             self.node_weights.as_slice(),
         )
     }

@@ -113,6 +113,8 @@ pub struct OverlapTable {
     offset: i64,
     // Per-axis (∫B₁B₂, ∫B₁'B₂') by d + offset; (0, 0) where the supports are disjoint.
     axis: Vec<(Real, Real)>,
+    // The first and last d + offset whose entry is other than (0, 0); none: first > last.
+    some: (i64, i64),
 }
 
 impl OverlapTable {
@@ -123,13 +125,29 @@ impl OverlapTable {
         let shift = 0.5 * (sb - sa) as Real;
         // |dc| < 1.5(wa + wb) ⇒ |d + shift| < 1.5(sa + sb).
         let offset = (1.5 * (sa + sb) as Real + shift.abs()).ceil() as i64 + 1;
-        let axis = (-offset..=offset)
+        let axis: Vec<_> = (-offset..=offset)
             .map(|d| {
                 let dc = (d as Real + shift) * u;
                 overlap_1d(dc, wa, wb, diff1, diff2).unwrap_or((0.0, 0.0))
             })
             .collect();
-        Self { sa, sb, offset, axis }
+        let other = |&(int, diff): &(Real, Real)| int != 0.0 || diff != 0.0;
+        let some = match (axis.iter().position(other), axis.iter().rposition(other)) {
+            (Some(low), Some(high)) => (low as i64, high as i64),
+            _ => (1, 0),
+        };
+        Self { sa, sb, offset, axis, some }
+    }
+
+    /// The node keys of `wb` along one axis whose coefficient with node key `ka` of `wa`
+    /// can be other than zero, first and last.
+    pub fn reach(&self, ka: i64) -> (i64, i64) {
+        // d = kb·sb − ka·sa + offset lies in `some`.
+        let from = ka * self.sa - self.offset;
+        (
+            -(-(from + self.some.0)).div_euclid(self.sb),
+            (from + self.some.1).div_euclid(self.sb),
+        )
     }
 
     #[inline]

@@ -4,6 +4,11 @@
 // a solve's is the matrix of the finest level: two arrays, made at their size. Where they fall
 // depends on where a few MB of other blocks lie, so two octrees with the same counts can
 // differ. The replay tries several such arrangements, and the plan takes the largest.
+//
+// The figure is an upper bound with room to spare. Per node the replay counts tables and a
+// search tree, and the solver keeps its nodes in blocks, which take less: its heap is 0.4 to
+// 0.75 of the figure. It stays at that because tiles are cut by it (meshTiles.js
+// planMeshTiles): a smaller one would cut other tiles, which make another mesh.
 
 const pow2 = (n) => 2 ** Math.ceil(Math.log2(n))
 
@@ -74,7 +79,8 @@ class Heap {
 }
 
 /** The heap of one solve in one arrangement (`samples`, `levels`: meshMemory.js octreeLoad).
- *  The bytes are those of the structures of crates/mesh, in its order. */
+ *  The bytes are those of the matrices and vectors of crates/mesh, in its order, and for the
+ *  nodes those of a table per node, which is more than its blocks take. */
 function replay({ samples, levels }, bits, open, { gridFirst, pinned = 0, beside = 0, halved = false, full = false }) {
   const word = bits / 8
   const heap = new Heap(2 ** 20)
@@ -198,10 +204,11 @@ const ARRANGEMENTS = [false, true].flatMap((gridFirst) => [
   { gridFirst, halved: true },
   { gridFirst, full: true },
 ])
-// For what no arrangement has. 195 solves in Chrome 159, in both builds: three aerial scenes and
-// an object at two qualities, parts of their clouds, surfaces that nothing ends, three made
-// clouds and 72 random ones, from 17 thousand to 4.3 million nodes. None
-// passed the figure with it; the scenes and their parts peaked at 0.92 to 0.98 of it.
+// For what no arrangement has. 195 solves of the former solver, which kept its nodes in
+// tables, in Chrome 159, in both builds: three aerial scenes and an object at two qualities,
+// parts of their clouds, surfaces that nothing ends, three made clouds and 72 random ones, from
+// 17 thousand to 4.3 million nodes. None passed the figure with it; the scenes and their parts
+// peaked at 0.92 to 0.98 of it.
 const MARGIN = 1.02
 
 /** Whether the surface of a solve with these arguments goes on past the samples: the support

@@ -1,7 +1,7 @@
-use crate::poisson_layer::PoissonLayer;
+use crate::poisson_layer::{PoissonLayer, NONE};
 use crate::polynomial::OverlapTable;
 use crate::par;
-use crate::{poisson, Real};
+use crate::Real;
 use itertools::multizip;
 use na::{vector, DVector, Point3, Vector3};
 use parry::bounding_volume::Aabb;
@@ -57,6 +57,7 @@ impl PoissonVectorField {
         let mut densities = vec![1.0; points.len()];
         let density_layer = &layers[density_estimation_depth];
         let mut splat_values = vec![0.0; density_layer.ordered_nodes.len()];
+        let mut nodes = density_layer.nodes.cursor();
 
         for pt in points {
             let half_width = Vector3::repeat(density_layer.cell_width() / 2.0);
@@ -70,18 +71,15 @@ impl PoissonVectorField {
 
             for (corner_shift, coeff) in CORNERS.iter().zip(coeffs.iter()) {
                 let node = ref_node + corner_shift;
-                let id = density_layer.grid_node_idx[&node];
+                // Every corner around a sample holds a node: NONE would not index.
+                let id = nodes.get(&node) as usize;
                 splat_values[id] += *coeff;
             }
         }
 
+        let around = par::PerThread::new(|| density_layer.around());
         par::for_each_mut(&mut densities, |i, weight| {
-            *weight = poisson::eval_triquadratic(
-                &points[i],
-                &density_layer.grid,
-                &density_layer.grid_node_idx,
-                &splat_values,
-            );
+            *weight = around.with(|a| a.eval_triquadratic(&points[i], &splat_values));
         });
 
         let avg_density = densities.iter().copied().sum::<Real>() / (points.len() as Real);
@@ -100,6 +98,7 @@ impl PoissonVectorField {
         for (layer_id, layer) in layers.iter().enumerate() {
             // Splat the normals into the grid.
             let mut grid_normals = vec![Vector3::zeros(); layer.ordered_nodes.len()];
+            let mut nodes = layer.nodes.cursor();
 
             for (pt, n, w, depth) in multizip((points, normals, &densities, &samples_depths)) {
                 if *depth == layer_id {
@@ -113,7 +112,7 @@ impl PoissonVectorField {
 
                     for (corner_shift, coeff) in CORNERS.iter().zip(coeffs.iter()) {
                         let node = ref_node + corner_shift;
-                        let id = layer.grid_node_idx[&node];
+                        let id = nodes.get(&node) as usize;
                         grid_normals[id] += *n * *coeff / *w;
                     }
                 }
@@ -145,7 +144,7 @@ impl PoissonVectorField {
     ///
     /// **Vendored patch — scatter, not gather.** The original walked, for every node of
     /// `curr_layer` and every other layer, the cells of an AABB in that layer's grid.
-    /// [`HGrid::cells_intersecting_aabb`] iterates every *integer cell in the coordinate
+    /// The upstream grid's walk of a box iterated every *integer cell in the coordinate
     /// range* and only filters to occupied cells afterwards, so its cost is the box
     /// VOLUME, not the occupancy. With a coarse `curr_layer` against the finest layer
     /// that box spans `3·2^max_depth + 3` cells per axis — 771³ ≈ 4.6e8 hash probes per
@@ -188,14 +187,24 @@ impl PoissonVectorField {
                 let center = other_layer.grid.cell_center(&other_node);
                 let aabb = Aabb::from_half_extents(center, reach);
                 if curr_layer.range_is_cheaper_than_scan(&aabb.mins, &aabb.maxs) {
-                    let first = curr_layer.grid.key(&aabb.mins);
-                    let size = (curr_layer.grid.key(&aabb.maxs) - first).map(|e| e as usize + 1);
+                    // Of the box, the cells whose coefficient is not zero on every axis:
+                    // the others add nothing.
+                    let mut first = curr_layer.grid.key(&aabb.mins);
+                    let mut last = curr_layer.grid.key(&aabb.maxs);
+                    for axis in 0..3 {
+                        let (low, high) = table.reach(other_node[axis]);
+                        first[axis] = first[axis].max(low);
+                        last[axis] = last[axis].min(high);
+                    }
+                    let size = (last - first).map(|e| (e + 1).max(0) as usize);
                     let count = size.x * size.y * size.z;
                     (Some((first, size)), count)
                 } else {
                     (None, curr_layer.ordered_nodes.len())
                 }
             };
+            // Sources that follow one another lie close together, as do their targets.
+            let cursors = par::PerThread::new(|| curr_layer.nodes.cursor());
             // `add(rhs_id, term)` for every node that candidates `from..to` of a source
             // overlap.
             let visit = |source: usize, from: usize, to: usize, add: &mut dyn FnMut(usize, Real)| {
@@ -209,15 +218,18 @@ impl PoissonVectorField {
                 };
 
                 if let (Some((first, size)), _) = reach_of(source) {
-                    // x fastest, then y, then z.
-                    for at in from..to {
-                        let offset = vector![at % size.x, at / size.x % size.y, at / (size.x * size.y)];
-                        let curr_node = first + offset.map(|e| e as i64);
-                        // A grid cell is not necessarily a node, so look up rather than index.
-                        if let Some(&rhs_id) = curr_layer.grid_node_idx.get(&curr_node) {
-                            accumulate(&curr_node, rhs_id);
+                    cursors.with(|nodes| {
+                        // x fastest, then y, then z.
+                        for at in from..to {
+                            let offset = vector![at % size.x, at / size.x % size.y, at / (size.x * size.y)];
+                            let curr_node = first + offset.map(|e| e as i64);
+                            // A grid cell is not necessarily a node, so look up rather than index.
+                            let rhs_id = nodes.get(&curr_node);
+                            if rhs_id != NONE {
+                                accumulate(&curr_node, rhs_id as usize);
+                            }
                         }
-                    }
+                    });
                 } else {
                     for rhs_id in from..to {
                         let curr_node = &curr_layer.ordered_nodes[rhs_id];

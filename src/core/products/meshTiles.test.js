@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
@@ -50,6 +51,25 @@ const solve = (input, grid) => {
   const bytes = m.finish(0, 0.1, 0.05, 0, 0, 0, new Float64Array(0))
   m.free()
   return parseMeshBuffer(bytes)
+}
+
+// A saddle with its normals, made by arithmetic and square roots alone: the same cloud on
+// every computer.
+function saddle(n = 3000, seed = 5) {
+  let s = seed
+  const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32
+  const pos = new Float32Array(3 * n),
+    nrm = new Float32Array(3 * n)
+  for (let i = 0; i < n; i++) {
+    const x = rnd() * 40 - 20,
+      y = rnd() * 30 - 15
+    const gx = x / 50,
+      gy = -y / 40
+    const m = Math.sqrt(gx * gx + gy * gy + 1)
+    pos.set([x, y, (x * x) / 100 - (y * y) / 80], 3 * i)
+    nrm.set([-gx / m, -gy / m, 1 / m], 3 * i)
+  }
+  return { pos, nrm }
 }
 
 // Nearest-vertex distance from each of `a`'s vertices to `b` (brute force on a grid).
@@ -181,13 +201,34 @@ describe('the plan of the tiles', () => {
   })
 })
 
-// meshHeap.js replays what the crate allocates: a change of one is a change of the other.
+// Points with normals straight up, `at(i, rnd)` each.
+function scattered(n, seed, at) {
+  let s = seed
+  const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32
+  const pos = new Float32Array(3 * n),
+    nrm = new Float32Array(3 * n)
+  for (let i = 0; i < n; i++) {
+    pos.set(at(i, rnd), 3 * i)
+    nrm[3 * i + 2] = 1
+  }
+  return { pos, nrm }
+}
+
+// meshHeap.js replays what the crate allocates and counts more per node than the crate takes
+// (see there): the plan must hold every solve. Measured here: 0.39 to 0.73 of it.
 describe('the heap of a real solve', () => {
   const few = terrain()
   const specks = terrain(2400, 3)
   for (let i = 0; i < 400; i++) specks.pos[3 * i + 2] = (i * 7919) % 31
   const crowded = terrain(40000, 5)
   for (let i = 0; i < 90000; i++) if (i % 3 < 2 && i % 2) crowded.pos[i] = 10 + crowded.pos[i] / 20
+  // What fills the blocks of the solver's nodes worst: points far from one another, a
+  // strip a few leaves wide, and a dense patch in a box that a few far points make large.
+  const lone = scattered(600, 11, (_, rnd) => [rnd() * 40, rnd() * 40, rnd() * 40])
+  const strip = scattered(40000, 13, (_, rnd) => [rnd() * 100, rnd(), rnd() / 20])
+  const outliers = scattered(40300, 17, (i, rnd) =>
+    i < 40000 ? [rnd() * 10, rnd() * 10, rnd() / 10] : [rnd() * 200 - 100, rnd() * 200 - 100, rnd() * 200 - 100],
+  )
 
   it.each([
     ['a terrain', few, 7, 0.1],
@@ -195,7 +236,10 @@ describe('the heap of a real solve', () => {
     ['a crowded corner', crowded, 7, 0.1],
     ['a surface that nothing trims', few, 5, 0],
     ['a crowded corner whose thinly covered ground is kept', crowded, 7, 0.1, 4],
-  ])('is what the replay plans for %s, or a little less', async (name, { pos, nrm }, depth, densityRatio, near = 0) => {
+    ['lone points far apart', lone, 8, 0.1],
+    ['a thin strip', strip, 11, 0.1],
+    ['a dense patch with far outliers', outliers, 10, 0.1],
+  ])('stays within what the replay plans for %s', async (name, { pos, nrm }, depth, densityRatio, near = 0) => {
     // A module of its own: a heap keeps its largest size.
     vi.resetModules()
     const fresh = await import('../../wasm/mesh/mesh.js')
@@ -205,12 +249,28 @@ describe('the heap of a real solve', () => {
     mesher.finish(0, densityRatio, 0.05, 0.01, 0, near, Float64Array.of(0, 0, 1))
     const planned = poissonHeapBytes(octreeLoad(pos, poissonGrid(pos, depth), depth), 32, { open: !densityRatio })
     const share = memory.buffer.byteLength / planned
-    expect(share).toBeLessThanOrEqual(1)
-    expect(share).toBeGreaterThan(0.7)
+    // Above: the solver takes more than it did, towards what the plan holds. Far below:
+    // the replay no longer follows the crate.
+    expect(share).toBeLessThan(0.8)
+    expect(share).toBeGreaterThan(0.35)
   })
 })
 
 describe('tiled Poisson', () => {
+  // The order in which the solver makes its nodes is the order of the vertices, so a change
+  // of it changes these bytes, and so does a change of what it sums that moves a vertex.
+  it('gives for the same cloud the bytes it has always given', () => {
+    const { pos, nrm } = saddle()
+    const mesher = PoissonMesher.build(pos, nrm, new Float32Array(0), DEPTH, 4)
+    while (mesher.solve_step());
+    const bytes = mesher.finish(0, 0.1, 0.05, 0.01, 0, 0, new Float64Array(0))
+    mesher.free()
+    expect(parseMeshBuffer(bytes).nTris).toBeGreaterThan(1000)
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(
+      '7cb849be6824469541df630bba75993a01887fd850196b32c33066949a124cd8',
+    )
+  })
+
   it('the grid is the one the crate builds for the samples itself', () => {
     const sub = terrain(3000)
     const grid = poissonGrid(sub.pos, DEPTH)

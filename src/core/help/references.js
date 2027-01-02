@@ -524,6 +524,13 @@ export const REFERENCES = {
     venue: 'IEEE Transactions on Pattern Analysis and Machine Intelligence 30(2), 328–341',
     doi: '10.1109/TPAMI.2007.1166',
   },
+  lee1980: {
+    authors: ['Jong-Sen Lee'],
+    year: 1980,
+    title: 'Digital image enhancement and noise filtering by use of local statistics',
+    venue: 'IEEE Transactions on Pattern Analysis and Machine Intelligence PAMI-2(2), 165–168',
+    doi: '10.1109/TPAMI.1980.4766994',
+  },
   lee1983: {
     authors: ['Jong-Sen Lee'],
     year: 1983,

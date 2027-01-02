@@ -60,6 +60,48 @@ describe('releaseIdleWorkers', () => {
   })
 })
 
+describe('the spare worker', () => {
+  it('stands beside the pool for the calls that name it, until the pool is next released', () => {
+    const { pool, jobs } = poolWithJobs([{ worker: client.SPARE_WORKER }])
+    // The pool, and the spare after it, which has the job.
+    expect(pool.length).toBe(client.POOL_SIZE + 1)
+    const spare = pool[client.POOL_SIZE]
+    expect(spare.sent.length).toBe(1)
+    reply(spare)
+    // Calls that name none take turns over the pool alone.
+    for (let k = 0; k <= client.POOL_SIZE; k++) client.buildLod({}).catch(() => {})
+    expect(spare.sent.length).toBe(1)
+    for (const w of pool) for (let k = 0; k < w.sent.length; k++) reply(w, k)
+    const n = made.length
+    expect(client.releaseIdleWorkers({ keep: [0] })).toBe(true)
+    expect(spare.dead).toBe(true)
+    expect(made.length).toBe(n + client.POOL_SIZE - 1)
+    return Promise.all(jobs)
+  })
+
+  it('is made fresh when recycled, and is gone once its job is cancelled', async () => {
+    const { pool, jobs } = poolWithJobs([{ worker: client.SPARE_WORKER }])
+    const first = pool[client.POOL_SIZE]
+    reply(first)
+    await Promise.all(jobs)
+    // A heap it grew must not stay from one solve to the next.
+    expect(client.recycleWorker(client.SPARE_WORKER)).toBe(true)
+    expect(first.dead).toBe(true)
+    const job = client.buildLod({}, { worker: client.SPARE_WORKER }).catch((e) => e)
+    const second = made.find((w) => !w.dead && w.sent.length)
+    expect(second).not.toBe(first)
+    const n = made.length
+    client.cancelRun()
+    await job
+    expect(second.dead).toBe(true)
+    expect(made.length).toBe(n)
+    // The empty place is no worker for the calls that name none.
+    for (let k = 0; k <= client.POOL_SIZE; k++) client.buildLod({}).catch(() => {})
+    expect(made.length).toBe(n)
+    client.terminateAll('reset for this test')
+  })
+})
+
 // The workers of a pool that has a job on the slots named (pinned calls), and no other.
 function poolWithJobs(slots) {
   client.terminateAll('reset for this test')

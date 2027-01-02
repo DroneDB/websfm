@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   filterDepthMap,
   filterDepthMapChunked,
@@ -699,6 +699,35 @@ describe('filterIsolated with a sample step (group)', () => {
     const kept = survivors(grouped)
     expect(kept.size).toBe(surface.length)
     expect(kept.has(`${lone.x.toFixed(3)},${lone.y.toFixed(3)}`)).toBe(false)
+  })
+
+  // Chrome leaves a Float64Array unfilled when one fill() covers 2^28 elements or more, and
+  // Node cannot show it. Here the limit is 16, for the browser and for fillArray's pieces. A
+  // fill past it throws: the probe loop over an unfilled table never ends and never yields,
+  // so no test could time it out.
+  it('fills its g-cell table, new and grown, in pieces the browser fills', async () => {
+    const LIMIT = 16
+    const realFill = Float64Array.prototype.fill
+    vi.resetModules()
+    vi.doMock('../bigArray.js', async (load) => {
+      const real = await load()
+      return { ...real, fillArray: (a, value, start, end) => real.fillArray(a, value, start, end, LIMIT) }
+    })
+    try {
+      const { createVoxelAccumulator: make } = await import('./voxelAccumulator.js')
+      Float64Array.prototype.fill = function (value, start = 0, end = this.length) {
+        if (end - start > LIMIT) throw new Error(`one fill() of ${end - start} elements`)
+        return realFill.call(this, value, start, end)
+      }
+      const pts = [...surface, lone] // a g-cell each: more than the table's first size takes
+      const acc = make(1.0, boundsOf(pts))
+      for (const p of pts) acc.add(p.x, p.y, p.z, 1, 1, 1)
+      expect(acc.filterIsolated({ radius: 1, minNeighbors: 2, maxSupport: 2, group: g })).toBe(1)
+    } finally {
+      delete Float64Array.prototype.fill // its own property: the inherited one is back
+      vi.doUnmock('../bigArray.js')
+      vi.resetModules()
+    }
   })
 
   it('group 1 is the plain test', () => {

@@ -10,6 +10,8 @@ import { hasNormals, isKeptInOctree } from '../../core/lod/streamed.js'
 import { regionContains } from '../../core/products/region.js'
 import {
   POOL_SIZE,
+  MAX_POOL_SIZE,
+  SPARE_WORKER,
   isAbort,
   releaseIdleWorkers,
   endIdleWorkers,
@@ -381,6 +383,16 @@ export function createMeshRun({
   // The bar's share of the join after the solves.
   const JOIN = 0.05
 
+  // The slots whose workers solve side by side: the pool's but worker 0, which holds the run.
+  // On a computer of 3 or 4 threads that leaves cores idle, so one more solves there, beside
+  // the pool (with fewer threads one worker makes the whole mesh). A pool the user made
+  // smaller stays as it is.
+  const solverSlots = () => {
+    const slots = Array.from({ length: POOL_SIZE - 1 }, (_, w) => 1 + w)
+    if (POOL_SIZE === MAX_POOL_SIZE && MAX_POOL_SIZE <= 3) slots.push(SPARE_WORKER)
+    return slots
+  }
+
   // The solves of a prepared mesh, side by side as far as the step's working memory holds them
   // (each a wasm heap that keeps its high-water mark, planned for its own tile), at least one,
   // never on worker 0, which holds the run. A solve that turns out to need more than was reserved for
@@ -393,7 +405,8 @@ export function createMeshRun({
     const working = Math.min(step.ramBytes, step.freeBytes)
     const room = Math.max(solveBytes, working - heldBytes)
     // Where the largest has no other beside it, one follows the other.
-    const most = room < 2 * solveBytes ? 1 : Math.min(POOL_SIZE - 1, n)
+    const slots = solverSlots()
+    const most = room < 2 * solveBytes ? 1 : Math.min(slots.length, n)
     // Of the smallest, which is how many there can be at once.
     const bySize = tiles.map((t) => t.bytes).sort((a, b) => a - b)
     let workers = 0
@@ -446,7 +459,7 @@ export function createMeshRun({
     const queue = tiles
       .map((t, i) => ({ i, bytes: t.bytes + threadBytes, bits: 32, threads: !share || alone }))
       .sort((a, b) => b.bytes - a.bytes)
-    const idle = Array.from({ length: workers }, (_, w) => 1 + w)
+    const idle = slots.slice(0, workers)
     const running = new Set()
     let used = 0,
       failed = null

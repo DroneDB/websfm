@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import SettingsStep from './SettingsStep.vue'
 import SettingsField from './SettingsField.vue'
 import FieldHelp from '../../guide/FieldHelp.vue'
@@ -19,6 +19,8 @@ const props = defineProps({
   defaultValue: { type: Boolean, default: false },
 })
 const replace = defineModel({ type: Boolean, default: false })
+// Four dialogs have this step, so its switch takes an id of its own in each.
+const switchId = useId()
 const result = computed(() => outputEffect(replace.value, props.plan, props.kind))
 </script>
 
@@ -29,14 +31,14 @@ const result = computed(() => outputEffect(replace.value, props.plan, props.kind
     :effect="{ short: result.short, long: result.effect }"
     :inactive="result.inactive"
   >
-    <SettingsField :hint="t('dialog.output.hint', { kind })">
+    <SettingsField :label-for="switchId" :hint="t('dialog.output.hint', { kind })">
       <template #label>
         <FieldHelp :op="op" param="replaceMain" :value="replace" :default-value="defaultValue">{{
           t('dialog.output.label', { kind })
         }}</FieldHelp>
       </template>
       <label class="checkbox-row"
-        ><input v-model="replace" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+        ><input :id="switchId" v-model="replace" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
       >
     </SettingsField>
   </SettingsStep>

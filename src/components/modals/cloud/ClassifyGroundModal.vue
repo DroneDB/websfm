@@ -217,7 +217,7 @@ provideStepLayout('classify-ground')
               class="field-input"
             />
           </SettingsField>
-          <SettingsField :hint="t('classifyGround.field.slopeSmoothing.hint')">
+          <SettingsField label-for="gnd-smoothing" :hint="t('classifyGround.field.slopeSmoothing.hint')">
             <template #label>
               <FieldHelp
                 op="classify-ground"
@@ -228,7 +228,7 @@ provideStepLayout('classify-ground')
               >
             </template>
             <label class="checkbox-row"
-              ><input v-model="settings.slopeSmoothing" type="checkbox" class="checkbox" />
+              ><input id="gnd-smoothing" v-model="settings.slopeSmoothing" type="checkbox" class="checkbox" />
               {{ t('common.enabled') }}</label
             >
           </SettingsField>
@@ -282,7 +282,7 @@ provideStepLayout('classify-ground')
         :inactive="noScale || !settings.buildings"
         :more="settings.buildings ? 2 : 0"
       >
-        <SettingsField :hint="t('classifyGround.field.buildings.hint')">
+        <SettingsField label-for="cls-buildings" :hint="t('classifyGround.field.buildings.hint')">
           <template #label>
             <FieldHelp
               op="classify-ground"
@@ -293,7 +293,8 @@ provideStepLayout('classify-ground')
             >
           </template>
           <label class="checkbox-row"
-            ><input v-model="settings.buildings" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+            ><input id="cls-buildings" v-model="settings.buildings" type="checkbox" class="checkbox" />
+            {{ t('common.enabled') }}</label
           >
         </SettingsField>
 
@@ -347,7 +348,7 @@ provideStepLayout('classify-ground')
         :inactive="noScale || !settings.vegetation"
         :more="settings.vegetation ? 2 : 0"
       >
-        <SettingsField :hint="t('classifyGround.field.vegetation.hint')">
+        <SettingsField label-for="cls-vegetation" :hint="t('classifyGround.field.vegetation.hint')">
           <template #label>
             <FieldHelp
               op="classify-ground"
@@ -358,7 +359,8 @@ provideStepLayout('classify-ground')
             >
           </template>
           <label class="checkbox-row"
-            ><input v-model="settings.vegetation" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+            ><input id="cls-vegetation" v-model="settings.vegetation" type="checkbox" class="checkbox" />
+            {{ t('common.enabled') }}</label
           >
         </SettingsField>
 

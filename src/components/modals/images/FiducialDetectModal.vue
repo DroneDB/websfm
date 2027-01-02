@@ -292,10 +292,11 @@ provideStepLayout('fiducial-detect')
     </SettingsStep>
     <SettingsStep step="3" :title="t('fiducialDetect.step.store')" :effect="effects.store" :more="2">
       <template #tuning>
-        <SettingsField>
+        <SettingsField label-for="fid-overwrite">
           <template #label>{{ t('fiducialDetect.field.overwrite') }}</template>
           <label :title="running ? t('fiducialDetect.disabled.running') : null" class="checkbox-row">
             <input
+              id="fid-overwrite"
               v-model="settings.overwrite"
               type="checkbox"
               class="checkbox"
@@ -305,10 +306,11 @@ provideStepLayout('fiducial-detect')
             {{ t('common.enabled') }}
           </label>
         </SettingsField>
-        <SettingsField :hint="t('fiducialDetect.field.masks.hint')">
+        <SettingsField label-for="fid-masks" :hint="t('fiducialDetect.field.masks.hint')">
           <template #label>{{ t('fiducialDetect.field.masks.label') }}</template>
           <label :title="running ? t('fiducialDetect.disabled.running') : null" class="checkbox-row">
             <input
+              id="fid-masks"
               v-model="settings.generateMasks"
               type="checkbox"
               class="checkbox"

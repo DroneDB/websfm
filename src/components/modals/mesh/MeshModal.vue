@@ -293,7 +293,7 @@ provideStepLayout('mesh')
     </SettingsStep>
 
     <SettingsStep step="3" :title="t('mesh.step.holes')" :effect="effects.holes" :inactive="settings.trim === 'off'">
-      <SettingsField v-if="settings.trim !== 'off'" :hint="t('mesh.field.fillHoles.hint')">
+      <SettingsField v-if="settings.trim !== 'off'" label-for="mesh-fillholes" :hint="t('mesh.field.fillHoles.hint')">
         <template #label
           ><FieldHelp
             op="mesh"
@@ -304,7 +304,8 @@ provideStepLayout('mesh')
           ></template
         >
         <label class="checkbox-row"
-          ><input v-model="settings.fillHoles" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+          ><input id="mesh-fillholes" v-model="settings.fillHoles" type="checkbox" class="checkbox" />
+          {{ t('common.enabled') }}</label
         >
       </SettingsField>
     </SettingsStep>
@@ -316,7 +317,7 @@ provideStepLayout('mesh')
       :inactive="!settings.removeFloaters"
       :more="settings.removeFloaters ? 1 : 0"
     >
-      <SettingsField :hint="t('mesh.field.removeFloaters.hint')">
+      <SettingsField label-for="mesh-floaters" :hint="t('mesh.field.removeFloaters.hint')">
         <template #label
           ><FieldHelp
             op="mesh"
@@ -327,7 +328,8 @@ provideStepLayout('mesh')
           ></template
         >
         <label class="checkbox-row"
-          ><input v-model="settings.removeFloaters" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+          ><input id="mesh-floaters" v-model="settings.removeFloaters" type="checkbox" class="checkbox" />
+          {{ t('common.enabled') }}</label
         >
       </SettingsField>
 
@@ -356,14 +358,15 @@ provideStepLayout('mesh')
       </template>
     </SettingsStep>
     <SettingsStep step="5" :title="t('mesh.step.colour')" :effect="effects.colour" :inactive="!settings.colorize">
-      <SettingsField :hint="t('mesh.field.colorize.hint')">
+      <SettingsField label-for="mesh-colorize" :hint="t('mesh.field.colorize.hint')">
         <template #label
           ><FieldHelp op="mesh" param="colorize" :value="settings.colorize" :default-value="MESH_DEFAULTS.colorize">{{
             t('mesh.field.colorize.label')
           }}</FieldHelp></template
         >
         <label class="checkbox-row"
-          ><input v-model="settings.colorize" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+          ><input id="mesh-colorize" v-model="settings.colorize" type="checkbox" class="checkbox" />
+          {{ t('common.enabled') }}</label
         >
       </SettingsField>
     </SettingsStep>
@@ -375,7 +378,7 @@ provideStepLayout('mesh')
       :inactive="!settings.texture || !cameraCount"
       :more="settings.texture ? 1 : 0"
     >
-      <SettingsField :hint="t('mesh.field.texture.hint')">
+      <SettingsField label-for="mesh-texture" :hint="t('mesh.field.texture.hint')">
         <template #label
           ><FieldHelp op="mesh" param="texture" :value="settings.texture" :default-value="MESH_DEFAULTS.texture">{{
             t('mesh.field.texture.label')
@@ -383,6 +386,7 @@ provideStepLayout('mesh')
         >
         <label class="checkbox-row" :title="cameraCount ? null : t('mesh.noCameras')"
           ><input
+            id="mesh-texture"
             v-model="settings.texture"
             type="checkbox"
             class="checkbox"

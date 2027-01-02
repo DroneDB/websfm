@@ -511,7 +511,7 @@ provideStepLayout('match-features')
             class="field-input"
           />
         </SettingsField>
-        <SettingsField :hint="t('matchFeatures.field.sequentialLoopClosure.hint')">
+        <SettingsField label-for="sequentialLoopClosure" :hint="t('matchFeatures.field.sequentialLoopClosure.hint')">
           <template #label
             ><FieldHelp
               op="match-features"
@@ -522,11 +522,16 @@ provideStepLayout('match-features')
             ></template
           >
           <label class="checkbox-row"
-            ><input v-model="settings.sequentialLoopClosure" type="checkbox" class="checkbox" />
+            ><input
+              id="sequentialLoopClosure"
+              v-model="settings.sequentialLoopClosure"
+              type="checkbox"
+              class="checkbox"
+            />
             {{ t('common.enabled') }}</label
           >
         </SettingsField>
-        <SettingsField :hint="t('matchFeatures.field.sequentialRevisits.hint')">
+        <SettingsField label-for="sequentialRevisits" :hint="t('matchFeatures.field.sequentialRevisits.hint')">
           <template #label
             ><FieldHelp
               op="match-features"
@@ -537,7 +542,7 @@ provideStepLayout('match-features')
             ></template
           >
           <label class="checkbox-row"
-            ><input v-model="settings.sequentialRevisits" type="checkbox" class="checkbox" />
+            ><input id="sequentialRevisits" v-model="settings.sequentialRevisits" type="checkbox" class="checkbox" />
             {{ t('common.enabled') }}</label
           >
         </SettingsField>
@@ -620,14 +625,19 @@ provideStepLayout('match-features')
         </SettingsField>
       </template>
 
-      <SettingsField v-if="props.matchedPairs > 0" :hint="t('matchFeatures.field.onlyNewPairs.hint')">
+      <SettingsField
+        v-if="props.matchedPairs > 0"
+        label-for="onlyNewPairs"
+        :hint="t('matchFeatures.field.onlyNewPairs.hint')"
+      >
         <template #label
           ><FieldHelp op="match-features" param="onlyNewPairs">{{
             t('matchFeatures.field.onlyNewPairs.label')
           }}</FieldHelp></template
         >
         <label class="checkbox-row"
-          ><input v-model="settings.onlyNewPairs" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+          ><input id="onlyNewPairs" v-model="settings.onlyNewPairs" type="checkbox" class="checkbox" />
+          {{ t('common.enabled') }}</label
         >
       </SettingsField>
     </SettingsStep>
@@ -739,7 +749,11 @@ provideStepLayout('match-features')
       </template>
 
       <template #tuning>
-        <SettingsField v-if="matcher === 'bruteforce'" :hint="t('matchFeatures.field.crossCheck.hint')">
+        <SettingsField
+          v-if="matcher === 'bruteforce'"
+          label-for="crossCheck"
+          :hint="t('matchFeatures.field.crossCheck.hint')"
+        >
           <template #label
             ><FieldHelp
               op="match-features"
@@ -750,11 +764,12 @@ provideStepLayout('match-features')
             ></template
           >
           <label class="checkbox-row"
-            ><input v-model="settings.crossCheck" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+            ><input id="crossCheck" v-model="settings.crossCheck" type="checkbox" class="checkbox" />
+            {{ t('common.enabled') }}</label
           >
         </SettingsField>
 
-        <SettingsField :hint="t('matchFeatures.field.filterStationary.hint')">
+        <SettingsField label-for="filterStationary" :hint="t('matchFeatures.field.filterStationary.hint')">
           <template #label
             ><FieldHelp
               op="match-features"
@@ -765,13 +780,13 @@ provideStepLayout('match-features')
             ></template
           >
           <label class="checkbox-row"
-            ><input v-model="settings.filterStationary" type="checkbox" class="checkbox" />
+            ><input id="filterStationary" v-model="settings.filterStationary" type="checkbox" class="checkbox" />
             {{ t('common.enabled') }}</label
           >
         </SettingsField>
 
         <template v-if="matcher === 'bruteforce'">
-          <SettingsField :hint="gateReason ?? t('matchFeatures.field.subsetGate.hint')">
+          <SettingsField label-for="subsetGate" :hint="gateReason ?? t('matchFeatures.field.subsetGate.hint')">
             <template #label
               ><FieldHelp
                 op="match-features"
@@ -783,6 +798,7 @@ provideStepLayout('match-features')
             >
             <label :title="gateReason" class="checkbox-row"
               ><input
+                id="subsetGate"
                 v-model="settings.subsetGate"
                 type="checkbox"
                 class="checkbox"
@@ -866,7 +882,7 @@ provideStepLayout('match-features')
       :inactive="!settings.geometricVerification"
       :more="3"
     >
-      <SettingsField :hint="t('matchFeatures.field.geometricVerification.hint')">
+      <SettingsField label-for="geometricVerification" :hint="t('matchFeatures.field.geometricVerification.hint')">
         <template #label
           ><FieldHelp
             op="match-features"
@@ -877,7 +893,12 @@ provideStepLayout('match-features')
           ></template
         >
         <label class="checkbox-row"
-          ><input v-model="settings.geometricVerification" type="checkbox" class="checkbox" />
+          ><input
+            id="geometricVerification"
+            v-model="settings.geometricVerification"
+            type="checkbox"
+            class="checkbox"
+          />
           {{ t('common.enabled') }}</label
         >
       </SettingsField>
@@ -1015,7 +1036,7 @@ provideStepLayout('match-features')
       :inactive="!settings.repairSplits"
       :more="2"
     >
-      <SettingsField :hint="t('matchFeatures.field.repairSplits.hint')">
+      <SettingsField label-for="repairSplits" :hint="t('matchFeatures.field.repairSplits.hint')">
         <template #label
           ><FieldHelp
             op="match-features"
@@ -1026,12 +1047,17 @@ provideStepLayout('match-features')
           ></template
         >
         <label class="checkbox-row"
-          ><input v-model="settings.repairSplits" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+          ><input id="repairSplits" v-model="settings.repairSplits" type="checkbox" class="checkbox" />
+          {{ t('common.enabled') }}</label
         >
       </SettingsField>
 
       <template #tuning>
-        <SettingsField v-if="settings.repairSplits" :hint="t('matchFeatures.field.gapRedetect.hint')">
+        <SettingsField
+          v-if="settings.repairSplits"
+          label-for="gapRedetect"
+          :hint="t('matchFeatures.field.gapRedetect.hint')"
+        >
           <template #label
             ><FieldHelp
               op="match-features"
@@ -1042,10 +1068,15 @@ provideStepLayout('match-features')
             ></template
           >
           <label class="checkbox-row"
-            ><input v-model="settings.gapRedetect" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+            ><input id="gapRedetect" v-model="settings.gapRedetect" type="checkbox" class="checkbox" />
+            {{ t('common.enabled') }}</label
           >
         </SettingsField>
-        <SettingsField v-if="!HUB_BUILD && settings.repairSplits" :hint="t('matchFeatures.field.turnSearch.hint')">
+        <SettingsField
+          v-if="!HUB_BUILD && settings.repairSplits"
+          label-for="turnSearch"
+          :hint="t('matchFeatures.field.turnSearch.hint')"
+        >
           <template #label
             ><FieldHelp
               op="match-features"
@@ -1056,7 +1087,8 @@ provideStepLayout('match-features')
             ></template
           >
           <label class="checkbox-row"
-            ><input v-model="settings.turnSearch" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+            ><input id="turnSearch" v-model="settings.turnSearch" type="checkbox" class="checkbox" />
+            {{ t('common.enabled') }}</label
           >
         </SettingsField>
       </template>

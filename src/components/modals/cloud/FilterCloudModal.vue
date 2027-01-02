@@ -175,7 +175,13 @@ provideStepLayout('filter-cloud')
 
       <SettingsStep step="1" :title="t('filterCloud.step.range')" :effect="effects.range" :inactive="!has('range')">
         <label class="checkbox-row"
-          ><input type="checkbox" class="checkbox" :checked="has('range')" @change="toggle('range')" />
+          ><input
+            type="checkbox"
+            class="checkbox"
+            :aria-label="t('filterCloud.step.range')"
+            :checked="has('range')"
+            @change="toggle('range')"
+          />
           {{ t('common.enabled') }}</label
         >
         <template v-if="has('range')">
@@ -240,7 +246,13 @@ provideStepLayout('filter-cloud')
         :more="(has('voxel') || has('isolated') || has('sor')) && has('voxel') ? 1 : 0"
       >
         <label class="checkbox-row"
-          ><input type="checkbox" class="checkbox" :checked="has('voxel')" @change="toggle('voxel')" />
+          ><input
+            type="checkbox"
+            class="checkbox"
+            :aria-label="t('filterCloud.step.voxel')"
+            :checked="has('voxel')"
+            @change="toggle('voxel')"
+          />
           {{ t('common.enabled') }}</label
         >
 
@@ -284,7 +296,13 @@ provideStepLayout('filter-cloud')
         :more="(has('voxel') || has('isolated') || has('sor')) && has('isolated') ? 3 : 0"
       >
         <label class="checkbox-row"
-          ><input type="checkbox" class="checkbox" :checked="has('isolated')" @change="toggle('isolated')" />
+          ><input
+            type="checkbox"
+            class="checkbox"
+            :aria-label="t('filterCloud.step.isolated')"
+            :checked="has('isolated')"
+            @change="toggle('isolated')"
+          />
           {{ t('common.enabled') }}</label
         >
 
@@ -368,7 +386,13 @@ provideStepLayout('filter-cloud')
         :more="(has('voxel') || has('isolated') || has('sor')) && has('sor') ? 2 : 0"
       >
         <label class="checkbox-row"
-          ><input type="checkbox" class="checkbox" :checked="has('sor')" @change="toggle('sor')" />
+          ><input
+            type="checkbox"
+            class="checkbox"
+            :aria-label="t('filterCloud.step.sor')"
+            :checked="has('sor')"
+            @change="toggle('sor')"
+          />
           {{ t('common.enabled') }}</label
         >
 

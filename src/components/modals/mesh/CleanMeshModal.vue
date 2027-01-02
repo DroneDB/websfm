@@ -124,7 +124,13 @@ provideStepLayout('clean-mesh')
 
       <SettingsStep step="1" :title="t('cleanMesh.step.weld')" :effect="effects.weld" :inactive="!has('weld')">
         <label class="checkbox-row"
-          ><input type="checkbox" class="checkbox" :checked="has('weld')" @change="toggle('weld')" />
+          ><input
+            type="checkbox"
+            class="checkbox"
+            :aria-label="t('cleanMesh.step.weld')"
+            :checked="has('weld')"
+            @change="toggle('weld')"
+          />
           {{ t('common.enabled') }}</label
         >
       </SettingsStep>
@@ -137,7 +143,13 @@ provideStepLayout('clean-mesh')
         :more="(has('components') || has('longEdges') || (has('holes') && !fillAll)) && has('components') ? 2 : 0"
       >
         <label class="checkbox-row"
-          ><input type="checkbox" class="checkbox" :checked="has('components')" @change="toggle('components')" />
+          ><input
+            type="checkbox"
+            class="checkbox"
+            :aria-label="t('cleanMesh.step.pieces')"
+            :checked="has('components')"
+            @change="toggle('components')"
+          />
           {{ t('common.enabled') }}</label
         >
 
@@ -191,7 +203,13 @@ provideStepLayout('clean-mesh')
         :more="(has('components') || has('longEdges') || (has('holes') && !fillAll)) && has('longEdges') ? 1 : 0"
       >
         <label class="checkbox-row"
-          ><input type="checkbox" class="checkbox" :checked="has('longEdges')" @change="toggle('longEdges')" />
+          ><input
+            type="checkbox"
+            class="checkbox"
+            :aria-label="t('cleanMesh.step.bridges')"
+            :checked="has('longEdges')"
+            @change="toggle('longEdges')"
+          />
           {{ t('common.enabled') }}</label
         >
 
@@ -233,7 +251,13 @@ provideStepLayout('clean-mesh')
         "
       >
         <label class="checkbox-row"
-          ><input type="checkbox" class="checkbox" :checked="has('holes')" @change="toggle('holes')" />
+          ><input
+            type="checkbox"
+            class="checkbox"
+            :aria-label="t('cleanMesh.step.holes')"
+            :checked="has('holes')"
+            @change="toggle('holes')"
+          />
           {{ t('common.enabled') }}</label
         >
         <template v-if="has('holes')">
@@ -273,7 +297,13 @@ provideStepLayout('clean-mesh')
 
       <SettingsStep step="5" :title="t('cleanMesh.step.compact')" :effect="effects.compact" :inactive="!has('compact')">
         <label class="checkbox-row"
-          ><input type="checkbox" class="checkbox" :checked="has('compact')" @change="toggle('compact')" />
+          ><input
+            type="checkbox"
+            class="checkbox"
+            :aria-label="t('cleanMesh.step.compact')"
+            :checked="has('compact')"
+            @change="toggle('compact')"
+          />
           {{ t('common.enabled') }}</label
         >
       </SettingsStep>

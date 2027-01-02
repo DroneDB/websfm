@@ -375,14 +375,15 @@ provideStepLayout('dem')
           />
         </SettingsField>
       </template>
-      <SettingsField v-if="!fillsArea" :hint="t('raster.dem.field.fillHoles.hint')">
+      <SettingsField label-for="dem-fillholes" v-if="!fillsArea" :hint="t('raster.dem.field.fillHoles.hint')">
         <template #label>
           <FieldHelp op="dem" param="fillHoles" :value="settings.fillHoles" :default-value="DEM_DEFAULTS.fillHoles">{{
             t('raster.dem.field.fillHoles.label')
           }}</FieldHelp>
         </template>
         <label class="checkbox-row"
-          ><input v-model="settings.fillHoles" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+          ><input id="dem-fillholes" v-model="settings.fillHoles" type="checkbox" class="checkbox" />
+          {{ t('common.enabled') }}</label
         >
       </SettingsField>
 

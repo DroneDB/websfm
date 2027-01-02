@@ -129,7 +129,7 @@ provideStepLayout('dense-cloud')
 
     <SettingsStep step="2" :title="t('dense.step.agree')" :effect="effects.agree" :more="5">
       <template #tuning>
-        <SettingsField :hint="t('dense.field.auto.hint')">
+        <SettingsField label-for="dense-auto" :hint="t('dense.field.auto.hint')">
           <template #label
             ><FieldHelp
               op="dense-cloud"
@@ -141,7 +141,8 @@ provideStepLayout('dense-cloud')
             {{ t('dense.field.auto.recommended') }}</template
           >
           <label class="checkbox-row"
-            ><input v-model="settings.auto" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+            ><input id="dense-auto" v-model="settings.auto" type="checkbox" class="checkbox" />
+            {{ t('common.enabled') }}</label
           >
         </SettingsField>
 
@@ -268,7 +269,7 @@ provideStepLayout('dense-cloud')
       :effect="effects.isolated"
       :inactive="!settings.removeIsolated"
     >
-      <SettingsField :hint="t('dense.field.removeIsolated.hint')">
+      <SettingsField label-for="dense-isolated" :hint="t('dense.field.removeIsolated.hint')">
         <template #label
           ><FieldHelp
             op="dense-cloud"
@@ -279,7 +280,8 @@ provideStepLayout('dense-cloud')
           ></template
         >
         <label class="checkbox-row"
-          ><input v-model="settings.removeIsolated" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+          ><input id="dense-isolated" v-model="settings.removeIsolated" type="checkbox" class="checkbox" />
+          {{ t('common.enabled') }}</label
         >
       </SettingsField>
     </SettingsStep>

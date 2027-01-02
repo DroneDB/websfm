@@ -27,7 +27,7 @@ publishes no license text, [`licenses/packages/`](licenses/packages/) or
 
 | Where | What | License | Text |
 | --- | --- | --- | --- |
-| `crates/mesh/vendor/poisson_reconstruction/` | The `poisson_reconstruction` crate 0.4.0 (Sébastien Crozet / Foresight Mining), changed: without rayon threads, with a patch to the surface level | MIT OR Apache-2.0 | `LICENSE-MIT`, `LICENSE-APACHE` in that folder |
+| `crates/mesh/vendor/poisson_reconstruction/` | The `poisson_reconstruction` crate 0.4.0 (Sébastien Crozet / Foresight Mining), changed: rayon only with the `threads` feature, a patch to the surface level, and the solve and its octree rebuilt in parts for memory and speed (marked `Vendored patch`) | MIT OR Apache-2.0 | `LICENSE-MIT`, `LICENSE-APACHE` in that folder |
 | `src/core/sfm/tags/tag36h11.js` | The AprilTag tag36h11 codes (University of Michigan) | BSD-2-Clause | [`licenses/code/AprilTag.txt`](licenses/code/AprilTag.txt) |
 | `src/core/sfm/tags/aruco.js` | OpenCV's ArUco dictionaries (`predefined_dictionaries.hpp`) | Apache-2.0 | [`licenses/code/OpenCV.txt`](licenses/code/OpenCV.txt) |
 | `src/core/radiometry/micasense.js` | A port of MicaSense's `imageprocessing` radiometric model | MIT | [`licenses/code/MicaSense.txt`](licenses/code/MicaSense.txt) |

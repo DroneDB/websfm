@@ -57,7 +57,7 @@ const meshOf = async ({ path, cloud }) => {
   await mod.default()
   const me = mod.PoissonMesher.build(cloud.pos, cloud.nrm, new Float32Array(0), 7, 4)
   for (let L = me.num_layers(), i = 0; i < L; i++) me.solve_step()
-  const bytes = me.finish(0, 0.1, 0.05, 0.01, 0, 10, Float64Array.of(0, 0, 1))
+  const bytes = me.finish(0, 0.1, 0.05, 0.01, 0, 10, Float64Array.of(0, 0, 1), new Float64Array(0))
   me.free()
   return bytes
 }

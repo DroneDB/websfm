@@ -757,6 +757,18 @@ describe('filterIsolated with a sample step (group)', () => {
     }
   })
 
+  it('keeps a full g-cell: a count stops at what decides the test, also past a byte', () => {
+    const pts = []
+    for (let x = 0; x < 8; x++)
+      for (let y = 0; y < 8; y++) for (let z = 0; z < 8; z++) pts.push({ x: x + 0.5, y: y + 0.5, z: z + 0.5 })
+    for (const minNeighbors of [2, 300]) {
+      const acc = createVoxelAccumulator(1.0, boundsOf(pts))
+      for (const p of pts) acc.add(p.x, p.y, p.z, 1, 1, 1)
+      expect(acc.filterIsolated({ radius: 1, minNeighbors, maxSupport: 2, group: 8 })).toBe(0)
+      expect(acc.count).toBe(512)
+    }
+  })
+
   it('group 1 is the plain test', () => {
     const block = []
     for (let x = 0; x < 3; x++) for (let y = 0; y < 3; y++) block.push({ x: x + 0.5, y: y + 0.5, z: 0.5 })

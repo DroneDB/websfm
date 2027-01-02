@@ -10,8 +10,9 @@
 // in a few cache lines, and most tests are answered by the cell's own g-cell.
 //
 // The test takes at most `DENSIFY_FILTER_CELL_BYTES` per cell of the accumulator's capacity
-// (memBudget.js, the plan counts them). A cloud so sparse that its blocks would take more is
-// counted and tested in ranges of blocks, one range at a time.
+// (memBudget.js, the plan counts them), except where one slice of blocks alone needs more. A
+// cloud so sparse that its blocks would take more is counted and tested in ranges of blocks,
+// one range at a time.
 
 import { localArray, localArrays } from '../bigArray.js'
 import { DENSIFY_FILTER_CELL_BYTES } from './memBudget.js'
@@ -92,8 +93,9 @@ export function isolatedGroupedCells(
   // minNeighbors besides itself.
   const need = minNeighbors + 1
   const Counts = need <= 255 ? Uint8Array : Uint16Array
-  // A block: its counts, its key and up to four entries of the index.
-  const blockBytes = PER_BLOCK * Counts.BYTES_PER_ELEMENT + 8 + 16
+  // A block: its counts, its key and up to six entries of the index, the old one and the new
+  // one while it doubles.
+  const blockBytes = PER_BLOCK * Counts.BYTES_PER_ELEMENT + 8 + 24
   let room = maxBlocks ?? Math.max(LEAST_BLOCKS, Math.floor((cap * DENSIFY_FILTER_CELL_BYTES) / blockBytes))
   let counts, keys
   // Untouched pages cost nothing, so the room is taken whole.
@@ -130,19 +132,31 @@ export function isolatedGroupedCells(
   // Blocks of neighbours a tested cell may reach past its own.
   const halo = Math.ceil(radius / SIDE)
 
+  // The first and last block along the axis that hold a cell (a cell outside the grid: the
+  // nearest block), found by a count over the whole scene.
+  let lowest = Infinity,
+    highest = -Infinity
+  const nearest = () => Math.max(0, Math.min(blocks[axis] - 1, along()))
+
   // Counts the cells of the blocks [from, to) along the axis; false when they have no room.
   const count = (from, to, report) => {
     counts.fill(0, 0, used * PER_BLOCK)
     index.fill(0)
     used = 0
     const all = from <= 0 && to >= blocks[axis]
-    let lastKey = -1,
+    let fits = true,
+      lastKey = -1,
       last = 0
     for (let s = 0; s < n; s++) {
       if (report && s % PROGRESS_SLOTS === 0) report((COUNT_SHARE * s) / n)
       if (cnt[s] === 0) continue
       decode(s)
-      if (!inG(x, y, z)) continue
+      if (all) {
+        const a = nearest()
+        if (a < lowest) lowest = a
+        if (a > highest) highest = a
+      }
+      if (!fits || !inG(x, y, z)) continue
       if (!all) {
         const a = along()
         if (a < from || a >= to) continue
@@ -151,7 +165,12 @@ export function isolatedGroupedCells(
       if (key !== lastKey) {
         let b = find(key)
         if (b < 0) {
-          if (used === room) return false
+          if (used === room) {
+            // Over the whole scene the walk goes on, for the blocks that hold a cell.
+            if (!all) return false
+            fits = false
+            continue
+          }
           index[-1 - b] = used + 1
           keys[used] = key
           b = used++
@@ -163,7 +182,7 @@ export function isolatedGroupedCells(
       const o = last * PER_BLOCK + ((((x & 3) << SHIFT) | (y & 3)) << SHIFT) + (z & 3)
       if (counts[o] < need) counts[o]++
     }
-    return true
+    return fits
   }
 
   // The counts of block b (at block coordinates X, Y, Z) that lie in the cube around (x, y, z).
@@ -233,27 +252,41 @@ export function isolatedGroupedCells(
       }
       if (!all) {
         // A cell outside the grid is tested with the range nearest to it.
-        const a = Math.max(0, Math.min(blocks[axis] - 1, along()))
+        const a = nearest()
         if (a < from || a >= to) continue
       }
       if (!keeps()) isolated.push(s)
     }
   }
 
+  // The blocks the ranges cover: the scene's, then those that hold cells, so that none of the
+  // halving is spent on empty space.
+  let start = 0,
+    end = blocks[axis]
   // Never backwards: a range cut in two is counted again.
   let shown = 0
   const run = (from, to) => {
-    const width = blocks[axis]
-    const report = onProgress && ((f) => onProgress((shown = Math.max(shown, (from + (to - from) * f) / width))))
-    if (count(from - halo, to + halo, report)) test(from, to, report)
-    else if (to - from > 1) {
+    const report =
+      onProgress && ((f) => onProgress((shown = Math.max(shown, (from - start + (to - from) * f) / (end - start)))))
+    if (!count(from - halo, to + halo, report)) cut(from, to)
+    // No block in the range or beside it, and no cell outside the grid: nothing to test.
+    else if (used || outside.size) test(from, to, report)
+  }
+  const cut = (from, to) => {
+    if (from === 0 && to === blocks[axis]) {
+      from = start = lowest
+      to = end = highest + 1
+    }
+    if (to - from > 1) {
       const mid = (from + to) >> 1
       run(from, mid)
       run(mid, to)
     } else {
-      // One slice of blocks with its halo is more than the room: it gets more.
+      // One slice of blocks with its halo is more than the room: it gets more. The arrays are
+      // let go before the larger ones are made.
       room *= 2
       used = 0
+      keys = counts = null
       allocate()
       run(from, to)
     }

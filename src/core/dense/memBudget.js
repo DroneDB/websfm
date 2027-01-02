@@ -351,7 +351,7 @@ export function workingPixels(width, height, maxDim) {
 // as a whole (voxelAccumulator finalizeCloud: wasm memories are few, core/bigArray.js).
 // Between the two, the isolated-cell test on grouped cells (isolatedCells.js) counts beside
 // the sums and the index, which is dropped only after it: at most
-// DENSIFY_FILTER_CELL_BYTES a cell, which it keeps to by construction.
+// DENSIFY_FILTER_CELL_BYTES a cell, except where one slice of blocks alone needs more.
 // So the peak is the larger of the two: 60 + 27 = 87 = 60 + 16 + 11 B a cell.
 export const DENSIFY_FILTER_CELL_BYTES = 11
 export const DENSIFY_CELL_BYTES = 60 + Math.max(27, 16 + DENSIFY_FILTER_CELL_BYTES)

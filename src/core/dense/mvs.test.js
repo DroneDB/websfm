@@ -1604,8 +1604,10 @@ describe('fuseDepthMaps progress emits', () => {
     })
     const maps = [mk('a'), mk('b'), mk('c')]
     const emits = []
-    fuseDepthMaps(maps, {}, () => {}, { onProgress: (d, t, l) => emits.push({ d, t, l }) })
+    fuseDepthMaps(maps, { minTriAngleDeg: 0 }, () => {}, { onProgress: (d, t, l) => emits.push({ d, t, l }) })
     expect(emits.length).toBeGreaterThan(0)
+    // The work after the last map is reported too.
+    expect(emits.map((e) => e.l?.key)).toContain('progress.label.isolatedPoints')
     let prev = -Infinity
     for (const e of emits) {
       expect(e.t).toBe(maps.length) // total is the map count

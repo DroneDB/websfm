@@ -14,7 +14,7 @@
   "crates/mesh/src/lib.rs": "50741edb64c2520aa631b8fae4b7e3f4f427247b17e1f2775dc1b7be620b6e6b",
   "crates/mesh/tests/bench_phases.rs": "37140dd0bbdfcfad19f9c681af0457b4f99af4ba97299c26f16e0eafd695a4ec",
   "crates/mesh/vendor/poisson_reconstruction/Cargo.toml": "e1987197bc9633497a8ed6d6c170bd68ee2bc734df5852026d10ccc91f6d9002",
-  "crates/mesh/vendor/poisson_reconstruction/src/blocks.rs": "178ae6f1aa2f3f38d57b855e37b88940de514277088c0e1120efb23caa2b3c2a",
+  "crates/mesh/vendor/poisson_reconstruction/src/blocks.rs": "4bab63e935835abe60cfb14f5cd544a48fbcbb47c19de052544c36dfc865effe",
   "crates/mesh/vendor/poisson_reconstruction/src/conjugate_gradient.rs": "096a15526494340bcf9c4e004bb3c77aedbc3f4a7ddade2d9f7eca4aa502f36c",
   "crates/mesh/vendor/poisson_reconstruction/src/fast_hash.rs": "ea307ec1875d548cf18c6535107554360dd213d4aeb526310499edb1a49fe5db",
   "crates/mesh/vendor/poisson_reconstruction/src/hgrid.rs": "a0af16d74203499154f04248078ce4135529a2d8931a4cc1e7e5c7b9c40efd5c",

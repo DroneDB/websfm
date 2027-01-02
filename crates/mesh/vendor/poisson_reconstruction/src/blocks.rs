@@ -166,3 +166,65 @@ impl<T: Copy> Writer<'_, T> {
         &mut self.of.blocks[self.found[slot] as usize]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use na::vector;
+    use std::collections::HashMap;
+
+    // A cube's values and the order it gives them in, as a map keyed by the cell has them.
+    fn check_cube<const N: usize>(cursor: &mut Cursor<'_, u32>, map: &HashMap<Point3<i64>, u32>, first: Point3<i64>) {
+        let mut expected = Vec::new();
+        for i in 0..N {
+            for j in 0..N {
+                for k in 0..N {
+                    let cell = first + vector![i as i64, j as i64, k as i64];
+                    expected.push((i, j, k, map.get(&cell).copied().unwrap_or(0)));
+                }
+            }
+        }
+        let mut read = Vec::new();
+        cursor.cube::<N>(&first, |i, j, k, value| read.push((i, j, k, value)));
+        assert_eq!(read, expected, "the cube of {N} from {first}");
+    }
+
+    #[test]
+    fn reads_are_those_of_a_map_keyed_by_the_cell() {
+        let mut blocks = Blocks::new(0u32);
+        let mut map = HashMap::new();
+        let mut writer = blocks.writer();
+        // Few cells on both sides of zero: a third of the blocks they span hold one.
+        let mut seed = 1u64;
+        let mut coordinate = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) % 24) as i64 - 12
+        };
+        for value in 1..=100 {
+            let cell = Point3::new(coordinate(), coordinate(), coordinate());
+            *writer.at(&cell) = value;
+            map.insert(cell, value);
+        }
+        assert!(map.keys().any(|c| c.x < 0) && blocks.blocks.len() < 216, "no block is missing");
+
+        // One cursor throughout, which remembers blocks from cube to cube. The cubes start
+        // at each of the 64 places of a block, among the cells and far from all of them.
+        let mut cursor = blocks.cursor();
+        for corner in [-12, -4, 0, 4, 400, -400] {
+            for at in 0..CELLS as i64 {
+                let first = Point3::new(corner + at / 16, corner + at / 4 % 4, corner + at % 4);
+                assert_eq!(cursor.get(&first), map.get(&first).copied().unwrap_or(0), "{first}");
+                check_cube::<3>(&mut cursor, &map, first);
+                check_cube::<5>(&mut cursor, &map, first);
+            }
+        }
+
+        // A block's first cell, as the fill of its values is told it.
+        blocks.fill(|first, values| {
+            for (l, &value) in values.iter().enumerate() {
+                let cell = first + vector![(l / 16) as i64, (l / 4 % 4) as i64, (l % 4) as i64];
+                assert_eq!(value, map.get(&cell).copied().unwrap_or(0), "{cell}");
+            }
+        });
+    }
+}

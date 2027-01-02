@@ -63,6 +63,7 @@ export default {
     startingDepth: 'Tiefenkarten werden gestartet…',
     planningFusion: 'Fusion wird geplant…',
     packing: 'Punkte werden gepackt…',
+    isolatedPoints: 'Isolierte Punkte werden entfernt… {f, number, ::percent}',
     joiningTiles: 'Kacheln werden zusammengefügt und vereinfacht…',
     simplifying: 'Oberfläche wird vereinfacht…',
     timingDepth: 'Die Geschwindigkeit von Grafikkarte und Prozessor wird gemessen…',

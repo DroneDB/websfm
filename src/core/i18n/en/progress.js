@@ -68,6 +68,7 @@ export default {
     startingDepth: 'Starting the depth maps…',
     planningFusion: 'Planning fusion…',
     packing: 'Packing points…',
+    isolatedPoints: 'Removing isolated points… {f, number, ::percent}',
     joiningTiles: 'Joining the tiles and simplifying…',
     simplifying: 'Simplifying the surface…',
     timingDepth: 'Timing the graphics card and the processor…',

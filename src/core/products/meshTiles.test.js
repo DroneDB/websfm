@@ -3,12 +3,14 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import initMesh, { PoissonMesher } from '../../wasm/mesh/mesh.js'
-import { generateMesh, parseMeshBuffer, prepareMesh } from './mesh.js'
+import { generateMesh, parseMeshBuffer, prepareMesh, solveMeshTile, stitchMeshTiles } from './mesh.js'
+import { joinOn } from '../../workers/ops/meshSolve.js'
+import * as solver from '../../wasm/mesh/mesh.js'
 import { poissonHeapBytes } from './meshHeap.js'
-import { octreeLoad } from './meshMemory.js'
+import { finishBytes, octreeLoad } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
-  cutToCore,
+  bandCount,
   dropSmallPieces,
   planMeshTiles,
   poissonGrid,
@@ -48,7 +50,7 @@ const solve = (input, grid) => {
     ? PoissonMesher.build_on_grid(input.pos, input.nrm, input.wgt ?? new Float32Array(0), DEPTH, 4, grid)
     : PoissonMesher.build(input.pos, input.nrm, new Float32Array(0), DEPTH, 4)
   for (let L = m.num_layers(), i = 0; i < L; i++) m.solve_step()
-  const bytes = m.finish(0, 0.1, 0.05, 0, 0, 0, new Float64Array(0))
+  const bytes = m.finish(0, 0.1, 0.05, 0, 0, 0, new Float64Array(0), new Float64Array(0))
   m.free()
   return parseMeshBuffer(bytes)
 }
@@ -246,7 +248,7 @@ describe('the heap of a real solve', () => {
     const { memory } = await fresh.default({ module_or_path: wasm })
     const mesher = fresh.PoissonMesher.build(pos, nrm, new Float32Array(pos.length / 3).fill(1), depth, 4)
     while (mesher.solve_step());
-    mesher.finish(0, densityRatio, 0.05, 0.01, 0, near, Float64Array.of(0, 0, 1))
+    mesher.finish(0, densityRatio, 0.05, 0.01, 0, near, Float64Array.of(0, 0, 1), new Float64Array(0))
     const planned = poissonHeapBytes(octreeLoad(pos, poissonGrid(pos, depth), depth), 32, { open: !densityRatio })
     const share = memory.buffer.byteLength / planned
     // Above: the solver takes more than it did, towards what the plan holds. Far below:
@@ -263,7 +265,7 @@ describe('tiled Poisson', () => {
     const { pos, nrm } = saddle()
     const mesher = PoissonMesher.build(pos, nrm, new Float32Array(0), DEPTH, 4)
     while (mesher.solve_step());
-    const bytes = mesher.finish(0, 0.1, 0.05, 0.01, 0, 0, new Float64Array(0))
+    const bytes = mesher.finish(0, 0.1, 0.05, 0.01, 0, 0, new Float64Array(0), new Float64Array(0))
     mesher.free()
     expect(parseMeshBuffer(bytes).nTris).toBeGreaterThan(1000)
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(
@@ -294,14 +296,25 @@ describe('tiled Poisson', () => {
     })
     expect(plan.tiles.length).toBeGreaterThanOrEqual(4)
     expect(plan.axes).toEqual([0, 1])
-    const parts = plan.tiles.map((t) => cutToCore(solve(tileInput(sub, plan, t, grid), g), plan, t, grid))
-    const tiled = stitchTiles(parts, plan, grid)
+    const solveArgs = { depth: DEPTH, screening: 4, trimDist: 0, densityRatio: 0.1, holeAreaRatio: 0.05 }
+    const share = {
+      sub,
+      grid,
+      tiling: plan,
+      solveArgs: { ...solveArgs, minComponentShare: 0 },
+      medianSupport: supportMedian(sub.pos, sub.wgt, grid.leaf * 2 ** TRIM_DENSITY_BACKOFF),
+    }
+    const results = plan.tiles.map((_, i) => solveMeshTile(share, i, poissonFn))
+    // What the join is planned to hold of the tiles' borders covers what they gave of them.
+    const given = results.reduce((s, { seam }) => s + seam.cells.byteLength + seam.values.byteLength, 0)
+    expect(given).toBeGreaterThan(0)
+    expect(finishBytes(0, 0, bandCount(sub.pos, plan, grid))).toBeGreaterThan(given)
+    const tiled = stitchMeshTiles(share, results, poissonFn.join)
     const whole = solve(sub, g)
     expect(mostUses(tiled.idx)).toBe(2)
-    expect(tiled.seamEdges).toBeGreaterThan(50)
     // Open edges along the seams, counted the same way in both meshes: the tiles add
     // next to none to what the one-piece solve has there (where the seams meet the
-    // scene's own edge). Measured: 28 vs 23 of ~3,340 band edges.
+    // scene's own edge).
     const [tiledOpen, tiledBand] = openInBand(tiled, plan, grid)
     const [wholeOpen] = openInBand(whole, plan, grid)
     expect(tiledBand).toBeGreaterThan(1000)
@@ -318,70 +331,72 @@ describe('tiled Poisson', () => {
     const sub = terrain(3000)
     const m = PoissonMesher.build(sub.pos, sub.nrm, new Float32Array(0), DEPTH, 4)
     for (let L = m.num_layers(), i = 0; i < L; i++) m.solve_step()
-    m.finish(0, 0.1, 0.05, 0, 0, 0, new Float64Array(0))
+    m.finish(0, 0.1, 0.05, 0, 0, 0, new Float64Array(0), new Float64Array(0))
     const st = m.stats()
     m.free()
     const js = supportMedian(sub.pos, null, st[10] * 2 ** TRIM_DENSITY_BACKOFF)
     expect(Math.abs(js - st[9]) / st[9]).toBeLessThan(1e-9)
   })
 
-  // Two tiles cut at x = 5, on a grid of unit leaves; `parts`: each tile's [vertices, triangles].
-  const joined = (parts) => {
-    const tiles = [
-      { core: { a0: -Infinity, a1: 5, b0: -Infinity, b1: Infinity } },
-      { core: { a0: 5, a1: Infinity, b0: -Infinity, b1: Infinity } },
-    ]
-    const out = stitchTiles(
-      parts.map(([v, t]) => ({ pos: Float32Array.from(v.flat()), idx: Uint32Array.from(t.flat()) })),
-      { axes: [0, 1], tiles },
-      { origin: [0, 0, 0], leaf: 1, hi: [10, 10, 10] },
-    )
-    const uses = new Map()
-    for (let t = 0; t < out.idx.length; t += 3)
-      for (let e = 0; e < 3; e++) {
-        const [a, b] = [out.idx[t + e], out.idx[t + ((e + 1) % 3)]]
-        const k = `${Math.min(a, b)},${Math.max(a, b)}`
-        uses.set(k, (uses.get(k) ?? 0) + 1)
-      }
-    return { triangles: out.idx.length / 3, most: Math.max(...uses.values()) }
-  }
-
-  // A triangle almost in the plane between two tiles can fall to both.
-  const corner = [
-    [5, 3, 3.5],
-    [5, 3.5, 3],
-    [5.001, 4, 4],
-  ]
+  // A 4 × 4 hole in a flat square, the marks of its 32 triangles in the order below:
+  // 1 left open by a tile, 2 filled by it, 3 of a band.
   it.each([
-    ['its corners welded', corner],
-    ['one of them apart', [corner[0], corner[1], [5.3, 4, 4]]],
-  ])('keeps one of a triangle that both tiles kept, with %s', (_name, again) => {
-    expect(
-      joined([
-        [corner, [[0, 1, 2]]],
-        [again, [[0, 1, 2]]],
-      ]),
-    ).toEqual({ triangles: 1, most: 1 })
+    ['is filled where only bands have it', [], 1],
+    ['is filled where the tiles filled most of it', [...Array(9).fill(2), ...Array(7).fill(1)], 1],
+    ['stays open where the tiles left most of it', [...Array(7).fill(2), ...Array(9).fill(1)], 0],
+  ])('a hole that crosses a border %s, whole', (_name, said, holes) => {
+    const side = 12
+    const pos = new Float32Array(3 * (side + 1) ** 2)
+    for (let y = 0; y <= side; y++) for (let x = 0; x <= side; x++) pos.set([x, y, 0], 3 * (y * (side + 1) + x))
+    const idx = [],
+      mark = []
+    let inHole = 0
+    for (let y = 0; y < side; y++)
+      for (let x = 0; x < side; x++) {
+        const at = y * (side + 1) + x
+        idx.push(at, at + 1, at + side + 2, at, at + side + 2, at + side + 1)
+        const hole = x >= 4 && x < 8 && y >= 4 && y < 8
+        for (let k = 0; k < 2; k++) mark.push(hole ? (said[inHole++] ?? 3) : 0)
+      }
+    const out = joinOn(() => solver).fill({ pos, idx: Uint32Array.from(idx), mark: Uint8Array.from(mark) }, 0.5)
+    expect(out.holes).toBe(holes)
+    expect(out.held.reduce((n, h) => n + h, 0)).toBe(mark.length - (holes ? 0 : 32))
   })
 
-  // Marching cubes puts several vertices at a lattice point that the surface passes.
-  it('welds no two vertices of one tile, however near each other', () => {
-    const vertices = [
-      [5, 3, 3],
-      [5, 3.00004, 3],
-      [5, 4, 3],
-      [4, 3, 3],
-      [6, 3, 3],
-      [4, 3, 4],
-      [6, 3, 4],
+  // Marching cubes can put the vertices of several lattice edges on one point, and two
+  // solves put the vertex of one edge a little apart.
+  it('welds the vertices of one lattice edge, at their mean, and no others', () => {
+    const part = (pos, edges) => ({
+      pos: Float32Array.from(pos.flat()),
+      idx: Uint32Array.of(0, 1, 2),
+      edges: Int32Array.from(edges.flat()),
+      mark: Uint8Array.of(0),
+    })
+    const shared = [
+      [5, 3, 3, 1],
+      [5, 3, 3, 2],
     ]
-    const triangles = [
-      [0, 2, 3],
-      [2, 0, 4],
-      [1, 2, 5],
-      [2, 1, 6],
-    ]
-    expect(joined([[vertices, triangles]])).toEqual({ triangles: 4, most: 2 })
+    const out = stitchTiles([
+      part(
+        [
+          [5, 3.25, 3],
+          [5, 3, 3.5],
+          [4, 3, 3],
+        ],
+        [...shared, [4, 3, 3, 1]],
+      ),
+      part(
+        [
+          [5, 3.75, 3],
+          [5, 3, 3.5],
+          [4, 3, 3],
+        ],
+        [...shared, [4, 3, 3, 2]],
+      ),
+    ])
+    expect(out.pos.length / 3).toBe(4)
+    expect(Array.from(out.idx)).toEqual([0, 1, 2, 0, 1, 3])
+    expect(Array.from(out.pos.subarray(0, 3))).toEqual([5, 3.5, 3])
   })
 
   it('drops a piece by the samples it explains, not by its area', () => {
@@ -413,6 +428,7 @@ const poissonFn = ({
   nearKeep = 0,
   up = null,
   grid,
+  seam,
 }) => {
   const w = wgt ?? new Float32Array(0)
   const m = grid
@@ -427,11 +443,13 @@ const poissonFn = ({
     medianSupport,
     nearKeep,
     Float64Array.from(up ?? []),
+    Float64Array.from(seam ?? []),
   )
   const stats = m.stats()
   m.free()
   return { bytes, stats }
 }
+poissonFn.join = joinOn(() => solver)
 
 // The most triangles at one edge.
 const mostUses = (idx) => {
@@ -443,10 +461,12 @@ const mostUses = (idx) => {
       const k = p < q ? `${p},${q}` : `${q},${p}`
       uses.set(k, (uses.get(k) ?? 0) + 1)
     }
-  return Math.max(...uses.values())
+  let most = 0
+  for (const c of uses.values()) most = Math.max(most, c)
+  return most
 }
 
-const openEdges = (idx) => {
+const openEdges = (idx, counts = () => true) => {
   const uses = new Map()
   for (let t = 0; t < idx.length; t += 3)
     for (let e = 0; e < 3; e++) {
@@ -456,7 +476,7 @@ const openEdges = (idx) => {
       uses.set(k, (uses.get(k) ?? 0) + 1)
     }
   let open = 0
-  for (const c of uses.values()) if (c === 1) open++
+  for (const [k, c] of uses) if (c === 1 && counts(parseInt(k, 10))) open++
   return open
 }
 
@@ -490,12 +510,79 @@ describe('the floating pieces of a large scene', () => {
 })
 
 describe('generateMesh in tiles', () => {
-  // Each tile trims and refills against the scene's median support. Moving the trim and
-  // refill after the stitch was tried (2026-10-24) and is worse on this scene: the untrimmed
-  // tiles disagree more where support is weak (221 open seam edges vs 77), so a hole that
-  // crosses a seam reads as open and is not refilled (2 of 3), triangles −0.9 % vs −0.17 %.
-  // Auto with a vertical also keeps thinly covered ground near its points, which closes
-  // these holes: a tile sees the points that far past its core, so both tell the same.
+  // A thick cloud over smooth ground, whose surface each tile places a little differently.
+  it('leaves no opening along the seams of a thick cloud', () => {
+    let s = 5
+    const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32
+    const { pos, nrm } = terrain(20000)
+    for (let i = 2; i < pos.length; i += 3) pos[i] += 3 * (rnd() - 0.5)
+    const dense = { count: pos.length / 3, pos, nrm }
+    const base = { depth: 7, colorize: false, removeFloaters: false }
+    const tiles = { oneSolveBytes: 1, tileHeapBytes: 100e6, tileMinCoreOverlaps: 1 }
+    const whole = generateMesh(dense, poissonFn, { ...base, tiles: 'off' })
+    const tiled = generateMesh(dense, poissonFn, { ...base, ...tiles })
+    expect(tiled.summary.tiles.count).toBeGreaterThanOrEqual(4)
+    expect(mostUses(tiled.idx)).toBe(2)
+    // Away from the terrain's own rim the one-piece surface has no open edge.
+    const inland =
+      ({ pos }) =>
+      (v) =>
+        pos[3 * v] > 3 && pos[3 * v] < 37 && pos[3 * v + 1] > 3 && pos[3 * v + 1] < 27
+    expect(openEdges(whole.idx, inland(whole))).toBe(0)
+    expect(openEdges(tiled.idx, inland(tiled))).toBe(0)
+  }, 120_000)
+  // The dense input of a terrain `{ pos, nrm }` without the samples `gap(x, y)` takes.
+  const without = ({ pos, nrm }, gap) => {
+    const keep = []
+    for (let i = 0; i < pos.length / 3; i++) if (!gap(pos[3 * i], pos[3 * i + 1])) keep.push(i)
+    const take = (from) => Float32Array.from(keep.flatMap((i) => [from[3 * i], from[3 * i + 1], from[3 * i + 2]]))
+    return { count: keep.length, pos: take(pos), nrm: take(nrm) }
+  }
+
+  // Where the tiles meet, the distance trim takes away what it takes from one solve, and no
+  // hole filling brings it back.
+  it('trims by distance across a seam as in one piece', () => {
+    const dense = without(terrain(20000), (x, y) => (x - 20) ** 2 + (y - 15) ** 2 < 16)
+    const base = { depth: 7, colorize: false, distanceTrim: 3 }
+    const tiles = { oneSolveBytes: 1, tileHeapBytes: 100e6, tileMinCoreOverlaps: 1 }
+    const whole = generateMesh(dense, poissonFn, { ...base, tiles: 'off' })
+    const tiled = generateMesh(dense, poissonFn, { ...base, ...tiles })
+    const inGap = ({ pos }) => {
+      let n = 0
+      for (let i = 0; i < pos.length; i += 3) if ((pos[i] - 20) ** 2 + (pos[i + 1] - 15) ** 2 < 4) n++
+      return n
+    }
+    expect(tiled.summary.tiles.count).toBeGreaterThanOrEqual(4)
+    expect(inGap(whole)).toBe(0)
+    expect(inGap(tiled)).toBe(0)
+  })
+
+  // Nothing bounds the extraction then; a surface that one tile alone has must still end
+  // on the other's values. Near the samples: far from them the tiles extrapolate as each
+  // will.
+  it('leaves no opening along the seams with the trim off', () => {
+    let s = 5
+    const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32
+    const { pos, nrm } = terrain(6000)
+    for (let i = 2; i < pos.length; i += 3) pos[i] += 3 * (rnd() - 0.5)
+    const dense = { count: pos.length / 3, pos, nrm }
+    const base = { depth: 6, trim: 'off', colorize: false, removeFloaters: false }
+    // The plan counts an open surface as large in every tile as in the whole scene.
+    const tiles = { oneSolveBytes: 1, tileHeapBytes: 1e12, tileMinCoreOverlaps: 1, memory64: true }
+    const whole = generateMesh(dense, poissonFn, { ...base, tiles: 'off' })
+    const tiled = generateMesh(dense, poissonFn, { ...base, ...tiles })
+    const inland =
+      ({ pos }) =>
+      (v) =>
+        pos[3 * v] > 3 && pos[3 * v] < 37 && pos[3 * v + 1] > 3 && pos[3 * v + 1] < 27 && Math.abs(pos[3 * v + 2]) < 8
+    expect(tiled.summary.tiles.count).toBeGreaterThanOrEqual(2)
+    expect(openEdges(tiled.idx, inland(tiled))).toBe(openEdges(whole.idx, inland(whole)))
+  }, 120_000)
+
+  // Each tile trims against the scene's median support, and the holes are filled over the
+  // joined surface, so one that crosses a seam is judged whole. Auto with a vertical also
+  // keeps thinly covered ground near its points, which closes these holes: a tile sees the
+  // points that far past its core, so both tell the same.
   it.each([
     ['a depth set by hand', { depth: 7 }],
     ['Auto with a vertical', { planOctree: { depth: 7, leafScale: 1 }, up: [0, 0, 1] }],

@@ -253,6 +253,7 @@ impl PoissonReconstruction {
             }
         }
 
+        result.keep_corners(corners);
         result
     }
 }

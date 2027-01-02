@@ -40,7 +40,7 @@ export class PoissonMesher {
      * argument ≤ 0 disables its stage) and encode the mesh to the little-endian wire
      * buffer described on [`poisson_mesh`]. Consumes the internal builder — call once.
      */
-    finish(trim_dist: number, density_ratio: number, hole_area_ratio: number, min_component_share: number, median_support: number, near_keep: number, up: Float64Array): Uint8Array;
+    finish(trim_dist: number, density_ratio: number, hole_area_ratio: number, min_component_share: number, median_support: number, near_keep: number, up: Float64Array, seam: Float64Array): Uint8Array;
     /**
      * Number of multigrid layers to solve (`== max_depth + 1`, or 0 for a degenerate
      * build). Drives the caller's progress denominator.
@@ -58,9 +58,31 @@ export class PoissonMesher {
 }
 
 /**
+ * The trim's hole filling over a surface joined from several solves: of the triangles with a
+ * `mark` (without support: as a tile left or filled them, or of a band), those that fill a
+ * hole of that surface are kept, as in one solve's [`PoissonMesher::finish`]. A hole is
+ * filled whole or not at all, also where two tiles judged it differently: a tile does not
+ * see a large hole whole, and what it left open of one stays open where that is most of
+ * what the tiles saw of it. Returns `[u32 holes filled]` and one byte a triangle, 1 where
+ * it stays.
+ */
+export function fill_holes(pos: Float32Array, idx: Uint32Array, mark: Uint8Array, ratio: number): Uint8Array;
+
+/**
  * Why the solver last panicked ("" if it never did), for the error the caller reports.
  */
 export function last_panic(): string;
+
+/**
+ * The surface through leaf cells of the grid `[ox, oy, oz, leaf]` from the values at their
+ * corners: `cells` three indices a cell, `values` eight a cell. Each triangle is judged by the
+ * trim of [`PoissonMesher::finish`] against the samples around the cells (`pos`, `nrm`, `wgt`),
+ * with `trim = [trimDist, densityRatio, medianSupport, nearKeep, upX, upY, upZ]`. Returns the
+ * mesh, less what the distance trim drops, as [`poisson_mesh`] encodes it, followed by the
+ * grid edge of each vertex (four i32)
+ * and, of each triangle, its mark for [`fill_holes`] (u8).
+ */
+export function march_cells(cells: Int32Array, values: Float64Array, grid: Float64Array, pos: Float32Array, nrm: Float32Array, wgt: Float32Array, trim: Float64Array): Uint8Array;
 
 /**
  * Screened Poisson mesh from oriented points, distance trim only. `pos`/`nrm` are flat
@@ -94,11 +116,13 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly __wbg_poissonmesher_free: (a: number, b: number) => void;
+    readonly fill_holes: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly last_panic: () => [number, number];
+    readonly march_cells: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number];
     readonly poisson_mesh: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly poissonmesher_build: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
     readonly poissonmesher_build_on_grid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => number;
-    readonly poissonmesher_finish: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly poissonmesher_finish: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
     readonly poissonmesher_num_layers: (a: number) => number;
     readonly poissonmesher_solve_step: (a: number) => number;
     readonly poissonmesher_stats: (a: number) => [number, number];
@@ -107,8 +131,8 @@ export interface InitOutput {
     readonly pool_thread: () => void;
     readonly memory: WebAssembly.Memory;
     readonly __wbindgen_externrefs: WebAssembly.Table;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_thread_destroy: (a?: number, b?: number, c?: number) => void;
     readonly __wbindgen_start: (a: number) => void;
 }

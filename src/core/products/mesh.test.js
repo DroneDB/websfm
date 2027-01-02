@@ -606,6 +606,7 @@ describe('the octree that the plan of a mesh counted', () => {
   ])('%s', (_name, tiles) => {
     const solves = []
     const stub = (args) => (solves.push(structuredClone(args)), { bytes: new Uint8Array(8), stats: null })
+    stub.join = { march: () => new Uint8Array(8), fill: () => ({ holes: 0, held: new Uint8Array(0) }) }
     generateMesh(dense, stub, { depth: 6, mergeCell: 1, ...tiles }, () => {})
     expect(solves.length > 1).toBe('oneSolveBytes' in tiles)
     for (const { pos, depth, load, tile } of solves) {

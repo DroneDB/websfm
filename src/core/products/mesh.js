@@ -8,7 +8,6 @@ import { MESH_DEFAULTS } from '../defaults.user.js'
 import { MESH_TUNING } from '../tuning.js'
 import { createCellIndex } from './cellIndex.js'
 import { decimateMesh } from './meshDecimate.js'
-import { closeSeamSlits } from './meshSeams.js'
 import { pluralize } from '../textFormat.js'
 import { maxOf } from '../stats.js'
 import { localArray } from '../bigArray.js'
@@ -16,10 +15,14 @@ import { isOpen, poissonHeapBytes } from './meshHeap.js'
 import { finishBytes, HEAP32_BYTES, octreeLoad, solverFor } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
-  cutToCore,
+  bandCount,
+  bandSamples,
   dropSmallPieces,
+  joinSeams,
+  someTriangles,
   planMeshTiles,
   poissonGrid,
+  seamArgs,
   stitchTiles,
   supportMedian,
   tileInput,
@@ -650,10 +653,10 @@ const fmt = (v) => (Math.abs(v) >= 1e-2 && Math.abs(v) < 1e4 ? v.toFixed(3) : v.
 // workers (workers/ops/mesh.js meshPrepare / meshTile / meshFinish): tileShare (what a tile
 // worker needs: the samples, the grid and the plan, the solve's arguments and the scene's
 // median support), solveMeshTile (one tile on the scene's grid, floaters kept — a piece a
-// border cuts is none — cut to its core), stitchMeshTiles (the tiles welded along their
-// seams and the small pieces dropped over the whole). The result is the mesh in
-// parseMeshBuffer's shape plus summed stats and { count, seamEdges, openSeamEdges,
-// medianSupport } as `summary`.
+// border cuts is none — with its own triangles and what it gives of its borders),
+// stitchMeshTiles (the surface of the bands between the tiles made, the parts joined and
+// the small pieces dropped over the whole). The result is the mesh in parseMeshBuffer's
+// shape plus summed stats and { count, medianSupport } as `summary`.
 export function tileShare(ctx, onLog = () => {}) {
   const { sub, grid, tiling, solveArgs } = ctx
   onLog(
@@ -709,68 +712,133 @@ export const tileArgs = ({ index, input, grid, tiling, solveArgs, medianSupport 
   minComponentShare: 0,
   medianSupport,
   grid: gridArg(grid),
+  seam: seamArgs(tiling, tiling.tiles[index], grid),
   tile: { index, count: tiling.tiles.length },
 })
 
-// A task solved: { part: its cut mesh, stats: the solver's stats }, or { solved } for the
-// whole (parseMeshBuffer's shape with the stats).
+// Reads the arrays that follow a mesh in the solver's buffer (crates/mesh), in order:
+// `take(Type, length)`, and `count()` for a u32 that says how long the next ones are.
+function after(bytes, { nVerts, nTris }) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  let at = 8 + 12 * (nVerts + nTris)
+  const take = (Type, length) => {
+    const size = length * Type.BYTES_PER_ELEMENT
+    const from = u8.byteOffset + at
+    at += size
+    return new Type(u8.buffer.slice(from, from + size))
+  }
+  const count = () => (at < u8.byteLength ? take(Uint32Array, 1)[0] : 0)
+  return { take, count }
+}
+
+// A tile's buffer: its own triangles with the lattice edge of each vertex and the mark of
+// each triangle for the hole filling, and what it gives of its borders (crates/mesh `Seam`),
+// as the join takes them.
+function tileResult(bytes) {
+  const mesh = parseMeshBuffer(bytes)
+  const { take, count } = after(bytes, mesh)
+  const edges = take(Int32Array, 4 * mesh.nVerts)
+  const mark = take(Uint8Array, mesh.nTris)
+  const cells = count()
+  return {
+    part: { pos: mesh.pos, idx: mesh.idx, edges, mark },
+    seam: { cells: take(Int32Array, 3 * cells), values: take(Float32Array, 8 * cells) },
+  }
+}
+
+// The join's marching cubes of one slab (`marchFn`: crates/mesh `march_cells`) with the
+// trim of the tiles, against the samples about it; its buffer read.
+const marchOf = (marchFn, { sub, grid, tiling, solveArgs, medianSupport }) => {
+  const { trimDist, densityRatio, nearKeep = 0, up } = solveArgs
+  const samplesAbout = bandSamples(sub, tiling, grid)
+  return ({ from, to, ...args }) => {
+    const bytes = marchFn({
+      ...args,
+      ...samplesAbout(from, to),
+      trim: [trimDist, densityRatio, medianSupport, nearKeep, ...(up ?? [0, 0, 0])],
+    })
+    const mesh = parseMeshBuffer(bytes)
+    const { take } = after(bytes, mesh)
+    return { ...mesh, edges: take(Int32Array, 4 * mesh.nVerts), mark: take(Uint8Array, mesh.nTris) }
+  }
+}
+
+// A task solved: { part: the tile's own triangles, seam: what it gives of its borders,
+// stats: the solver's stats }, or { solved } for the whole (parseMeshBuffer's shape with
+// the stats).
 export function solveTask(task, poissonFn) {
   if (task.whole) {
     const out = poissonFn(wholeArgs(task))
     return { solved: { ...parseMeshBuffer(out?.bytes ?? out), stats: parseMeshStats(out?.stats) } }
   }
-  const { index: i, grid, tiling } = task
-  const tile = tiling.tiles[i]
   const out = poissonFn(tileArgs(task))
-  return { part: cutToCore(parseMeshBuffer(out?.bytes ?? out), tiling, tile, grid), stats: parseMeshStats(out?.stats) }
+  return { ...tileResult(out?.bytes ?? out), stats: parseMeshStats(out?.stats) }
 }
 
-// Tile `i` of `share`: { part: its cut mesh, stats: the solver's stats }.
+// Tile `i` of `share`, as solveTask gives it.
 export function solveMeshTile(share, i, poissonFn) {
   return solveTask(tileTask(share, i), poissonFn)
 }
 
-// The tiles' results, in tile order, joined into one mesh.
-export function stitchMeshTiles(share, results, onLog = () => {}) {
+// The tiles' results, in tile order, joined into one mesh. `join`: { march, fill }, the
+// crate's part of it, and `failed(err)` → the error to throw where the join stops.
+export function stitchMeshTiles(share, results, join, onLog = () => {}) {
+  try {
+    return joinedMesh(share, results, join, onLog)
+  } catch (err) {
+    throw join.failed?.(err) ?? err
+  }
+}
+
+function joinedMesh(share, results, join, onLog) {
   const { sub, grid, tiling, solveArgs, medianSupport } = share
   const nT = tiling.tiles.length
-  const sum = { extractedTris: 0, distanceRemovedTris: 0, densityRemovedTris: 0, holesFilled: 0, holeTris: 0 }
+  const sum = { extractedTris: 0, distanceRemovedTris: 0 }
   for (const { stats: st } of results) if (st) for (const k of Object.keys(sum)) sum[k] += st[k]
-  const stitched = stitchTiles(
-    results.map((r) => r.part),
+  const between = joinSeams(
+    results.map((r) => r.seam),
     tiling,
     grid,
+    marchOf(join.march, share),
   )
+  // The tiles' arrays are let go once they are read: together they are the largest thing
+  // the join holds.
+  for (const r of results) r.seam = null
+  const joined = stitchTiles([...results.map((r) => r.part), ...between])
+  for (const r of results) r.part = null
+  // The holes the trim opened are filled on the whole surface, as in one solve.
+  const { holes, held } = join.fill(joined, solveArgs.holeAreaRatio)
+  let holeTris = 0,
+    trimmed = 0
+  for (let t = 0; t < held.length; t++)
+    if (joined.mark[t]) {
+      if (held[t]) holeTris++
+      else trimmed++
+    }
+  const filled = someTriangles(joined.pos, joined.idx, held)
   // Two leaves, as the crate: a sample on the surface is within a leaf of a vertex.
   const minShare = solveArgs.minComponentShare
   const pieces =
     minShare > 0
-      ? dropSmallPieces(stitched.pos, stitched.idx, minShare, {
+      ? dropSmallPieces(filled.pos, filled.idx, minShare, {
           samples: sub.pos,
           weights: sub.wgt,
           reach: 2 * grid.leaf,
         })
       : null
-  const pos = pieces ? pieces.pos : stitched.pos
-  // The openings the tiles left along their seams (meshSeams.js).
-  const seams = closeSeamSlits(pos, pieces ? pieces.idx : stitched.idx, tiling, grid, {
-    fillHoles: solveArgs.holeAreaRatio > 0,
-  })
-  const idx = seams.idx
-  const openShare = seams.seamEdges ? seams.openSeamEdges / seams.seamEdges : 0
+  const { pos, idx } = pieces ?? filled
   onLog(
-    `Mesh: ${nT} tiles stitched — closed ${pluralize(seams.closed, 'opening')} along the seams with ` +
-      `${seams.added.toLocaleString('en')} triangles` +
-      (seams.left ? ` (${seams.left.toLocaleString('en')} left open, which only a fold would close)` : '') +
-      `; ${seams.openSeamEdges.toLocaleString('en')} of ${seams.seamEdges.toLocaleString('en')} seam edges open ` +
-      `(${(100 * openShare).toFixed(2)} %: borders and holes of the surface where they cross a seam, and ` +
-      'openings no triangle closes without a fold)' +
+    `Mesh: ${nT} tiles joined, ${between.reduce((s, m) => s + m.idx.length / 3, 0).toLocaleString('en')} triangles of them in the bands ` +
+      'between them, made from both sides' +
       (medianSupport ? `; trimmed against the scene's median support ${fmt(medianSupport)}` : ''),
     'info',
     'Products',
   )
   const stats = {
     ...sum,
+    densityRemovedTris: trimmed,
+    holesFilled: holes,
+    holeTris,
     components: pieces?.pieces ?? 0,
     componentsDropped: pieces?.dropped ?? 0,
     componentDroppedTris: pieces?.droppedTris ?? 0,
@@ -784,21 +852,22 @@ export function stitchMeshTiles(share, results, onLog = () => {}) {
     pos,
     idx,
     stats,
-    summary: { count: nT, seamEdges: seams.seamEdges, openSeamEdges: seams.openSeamEdges, medianSupport },
+    summary: { count: nT, medianSupport },
   }
 }
 
 // All tiles in this worker, one after another.
-function solveTiled(ctx, poissonFn, onLog) {
+function solveTiled(ctx, poissonFn, join, onLog) {
   const share = tileShare(ctx, onLog)
   const results = share.tiling.tiles.map((_, i) => solveMeshTile(share, i, poissonFn))
-  return stitchMeshTiles(share, results, onLog)
+  return stitchMeshTiles(share, results, join, onLog)
 }
 
 // Generate a triangle mesh from a flat dense cloud via screened Poisson. `poissonFn` is
 // the injected solver: `poissonFn({ pos, nrm, wgt, depth, screening, trimDist,
 // densityRatio, holeAreaRatio, minComponentShare }) → { bytes, stats }` (the worker wires
-// the staged wasm `PoissonMesher`; tests pass a stub). `dense` is { count, pos (Float32 or
+// the staged wasm `PoissonMesher`; tests pass a stub), with `poissonFn.join` for a solve in
+// tiles (stitchMeshTiles' `join`). `dense` is { count, pos (Float32 or
 // Float64, 3N), col?, nrm (3N) }. `settings.mergeCell` is the fusion merge cell — the
 // cloud's sample spacing — when the cloud has one; otherwise it is estimated.
 //
@@ -823,7 +892,9 @@ export function generateMesh(dense, poissonFn, settings = {}, onLog = () => {}) 
 // generateMesh after prepareMesh: the solve (tiled where the plan says) and the mesh.
 export function solveMesh(dense, ctx, poissonFn, onLog = () => {}) {
   const tSolve = now()
-  const solved = ctx.tiling ? solveTiled(ctx, poissonFn, onLog) : solveTask(wholeTask(ctx), poissonFn).solved
+  const solved = ctx.tiling
+    ? solveTiled(ctx, poissonFn, poissonFn.join, onLog)
+    : solveTask(wholeTask(ctx), poissonFn).solved
   return completeMesh(dense, ctx, solved, now() - tSolve, onLog)
 }
 
@@ -1052,7 +1123,8 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const heldBytes = (cfg.inputBytes ?? 0) + 2 * (sub.pos.byteLength + sub.nrm.byteLength + sub.wgt.byteLength)
   // Over a pool the solver's heaps are given up before that, with one worker they are not:
   // the plan takes both at once, as the tiles it cuts must not depend on the workers.
-  const finish = finishBytes(triangles * cfg.solvedTrianglesMargin, simplifyTo)
+  const after = (banded = 0) => finishBytes(triangles * cfg.solvedTrianglesMargin, simplifyTo, banded)
+  const finish = after()
   const stepRoom = (cfg.stepBytes ?? Infinity) - heldBytes
   const roomBytes = Math.max(1, stepRoom - finish)
   const trims = { open: isOpen(solveArgs) }
@@ -1082,9 +1154,14 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
           })
     const fits = !!tiling || oneBytes <= oneSolveBytes
     const largest = tiling ? maxOf(tiling.tiles.map((t) => t.bytes)) : oneBytes
-    return { oneSolveBytes, tiling, fits, largest }
+    return { oneSolveBytes, tiling, fits, largest, finish: tiling ? after(bandCount(sub.pos, tiling, grid)) : finish }
   }
-  const { oneSolveBytes, tiling, fits, largest } = solvesWithin(roomBytes)
+  let solves = solvesWithin(roomBytes)
+  // The join of the tiles holds what grows with their borders: tiles that leave no room for
+  // that are planned for as much less.
+  const borders = solves.finish - finish
+  if (borders && solves.largest > roomBytes - borders) solves = solvesWithin(Math.max(1, roomBytes - borders))
+  const { oneSolveBytes, tiling, fits, largest } = solves
   // Whether it is only what follows the solves that the step does not hold.
   const without = !fits && solvesWithin(Math.max(1, stepRoom))
   // What the threaded solver takes beside the heap of a solve over the whole cloud
@@ -1130,9 +1207,9 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     heldBytes,
     roomBytes,
     // After the solves: the join, the simplification, the colours.
-    finishBytes: finish,
+    finishBytes: solves.finish,
     // Where only that does not fit: what the step would have to hold with it. Else 0.
-    finishShortBytes: without?.fits ? heldBytes + without.largest + finish : 0,
+    finishShortBytes: without?.fits ? heldBytes + without.largest + without.finish : 0,
   }
 }
 

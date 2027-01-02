@@ -11,7 +11,7 @@ import {
   wholeTask,
   withLargerLeaves,
 } from '../../core/products/mesh.js'
-import { stagedPoisson } from './meshSolve.js'
+import { joinOn, stagedPoisson } from './meshSolve.js'
 import { THREADS_BYTES, solveOnThreads, threadCount } from './meshThreads.js'
 import { isOpen, poissonHeapBytes } from '../../core/products/meshHeap.js'
 import { HEAP32_BYTES, HEAP64_BYTES, MOST64_BYTES, octreeLoad, solverFor } from '../../core/products/meshMemory.js'
@@ -24,6 +24,8 @@ import { MESH_TUNING } from '../../core/tuning.js'
 
 const STOPPED_32 = 'the 32-bit solver stopped, most likely out of its 4 GB heap: solving again on the 64-bit one'
 const outOfMemory = (err, wasm) => err instanceof WebAssembly.RuntimeError && solverOutOfMemory(wasm.last_panic())
+// An array or a table that JavaScript does not give, as each engine words it.
+const arrayRefused = (err) => /allocation (failed|size)|array length|size exceeded|out of memory/i.test(err?.message)
 
 // Mesh op (screened Poisson). Owns the mesh wasm modules (lazy init, like
 // reconstruction.js gates its own wasm). Pure meshing lives in core/products/mesh.js;
@@ -148,6 +150,21 @@ export function makeMeshOps() {
     }
   }
 
+  // The crate's part of the join of a solve in tiles, on a build that still works when it is
+  // called: a 32-bit one that a solve stopped stays unusable (ensureSolvers has run). A join
+  // that does not get its memory is said as such a solve is; what the tiles made is lost
+  // with it, and smaller tiles would not help: its memory grows with their borders.
+  function joinSolver(wasm64, { depth, heldBytes, finishBytes }) {
+    const wasm = () => (broken32 ? wasm64 : mesh32)
+    return {
+      ...joinOn(wasm),
+      failed: (err) =>
+        arrayRefused(err) || outOfMemory(err, wasm())
+          ? markSolveMemory(err, { depth, needBytes: heldBytes + finishBytes })
+          : err,
+    }
+  }
+
   // The mesh prepared so that the memory free for the step (`settings.stepBytes`) holds its
   // solves, in one solve or in tiles: at the octree asked, else at a coarser one. Auto's
   // solves may also follow one another at most MESH_TUNING.maxSolveTurns times, as
@@ -245,7 +262,11 @@ export function makeMeshOps() {
           roomBytes: ctx.roomBytes,
           lock: input.lock,
         })
-    const solver = solved ? () => solved : poissonFor(emit, wasm64, { roomBytes: ctx.roomBytes, reserveHere })
+    const solver = solved
+      ? () => solved
+      : Object.assign(poissonFor(emit, wasm64, { roomBytes: ctx.roomBytes, reserveHere }), {
+          join: joinSolver(wasm64, ctx),
+        })
     reserveHere(ctx.solveBytes + ctx.finishBytes)
     const mesh = solveMesh(dense, ctx, solver, (m, l, c) => emit('log', [m, l, c]))
     emit('log', [
@@ -313,9 +334,11 @@ export function makeMeshOps() {
     const solve = threaded?.solved ? () => threaded.solved : poissonFor(emit, wasm64, { roomBytes, bits })
     const r = solveTask(task, solve)
     const { pos, idx } = r.part ?? r.solved
-    return { result: { ...r, solveMs: performance.now() - t }, transfer: [pos.buffer, idx.buffer] }
+    const beside = r.seam ? [r.part.edges, r.part.mark, r.seam.cells, r.seam.values] : []
+    return { result: { ...r, solveMs: performance.now() - t }, transfer: [pos, idx, ...beside].map((a) => a.buffer) }
   }
   async function meshFinish([{ runId, results }], { emit }) {
+    const wasm64 = await ensureSolvers()
     const run = runs.get(runId)
     if (!run) throw new Error('meshFinish: this worker holds no such mesh run')
     runs.delete(runId)
@@ -323,7 +346,7 @@ export function makeMeshOps() {
     const seconds = (from) => ((performance.now() - from) / 1000).toFixed(1)
     const t = performance.now()
     const tiled = !!run.share
-    const solved = tiled ? stitchMeshTiles(run.share, results, log) : results[0].solved
+    const solved = tiled ? stitchMeshTiles(run.share, results, joinSolver(wasm64, run.ctx), log) : results[0].solved
     const solveMs = tiled ? performance.now() - run.t0 : results[0].solveMs
     const mesh = completeMesh(run.dense, run.ctx, solved, solveMs, log)
     log(

@@ -28,8 +28,10 @@
 // exposed by this library; its closest quality lever is the *screening* weight.
 
 use nalgebra::{Point3, Vector3};
+use poisson_reconstruction::marching_cubes::{march_cell, Corners, MeshBuffers};
 use poisson_reconstruction::{PoissonBuilder, PoissonReconstruction};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use wasm_bindgen::prelude::*;
 
 // The threaded build's pool (feature `threads`). JS gives each thread a worker that shares
@@ -139,6 +141,291 @@ pub struct MeshOptions {
     /// The scene's vertical, of unit length, for `near_keep` (zero = none, and nothing is
     /// kept).
     pub up: Vector3<f64>,
+    /// The borders of a tile of a larger scene: the surface is then followed by the solve's
+    /// values beside them ([`Seam`]).
+    pub seam: Option<Seam>,
+}
+
+/// The borders of a tile to its neighbours. Each tile of a scene solves its own surface, and
+/// where two meet they differ by a little. So a tile gives its triangles only of the cells
+/// farther than `width` inside its core; beside a border it gives the values its solve has at
+/// the corners of the leaf cells, and the join brings the tiles' values to one and makes the
+/// surface there ([`march_cells`], core/products/meshTiles.js). What the trim removes is
+/// given too, with a mark: holes are filled over the joined surface ([`fill_holes`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Seam {
+    /// The origin of the scene's leaf grid.
+    pub origin: [f64; 3],
+    /// The two axes the tiles are cut across.
+    pub axes: [usize; 2],
+    /// The tile's cells along each of them, from the first to past the last (infinite where
+    /// it has no neighbour).
+    pub core: [[f64; 2]; 2],
+    /// The cells on each side of a border that the join makes.
+    pub width: f64,
+    /// Of those, the values are given of the ones within this many cells of the tile's own
+    /// surface.
+    pub reach: i32,
+}
+
+// The corners of a cell, in the order of the marching cubes tables.
+const CORNERS: [[i32; 3]; 8] =
+    [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+
+fn write_ints<'a>(out: &mut Vec<u8>, values: impl IntoIterator<Item = &'a i32>) {
+    for v in values {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+impl Seam {
+    /// `[originX, originY, originZ, axisA, axisB, a0, a1, b0, b1, width, reach]`, or None for
+    /// any other length.
+    fn from_slice(v: &[f64]) -> Option<Self> {
+        match *v {
+            [x, y, z, a, b, a0, a1, b0, b1, width, reach] => Some(Self {
+                origin: [x, y, z],
+                axes: [a as usize, b as usize],
+                core: [[a0, a1], [b0, b1]],
+                width,
+                reach: reach as i32,
+            }),
+            _ => None,
+        }
+    }
+
+    /// How many cells inside the tile's core a cell lies (negative: outside it).
+    fn inside(&self, cell: [i32; 3]) -> f64 {
+        let mut least = f64::INFINITY;
+        for (k, [from, to]) in self.core.into_iter().enumerate() {
+            let c = f64::from(cell[self.axes[k]]);
+            least = least.min(c - from).min(to - 1.0 - c);
+        }
+        least
+    }
+
+    /// Whether the join makes the surface of a cell.
+    fn beside(&self, cell: [i32; 3]) -> bool {
+        let d = self.inside(cell);
+        d >= -self.width && d < self.width
+    }
+
+    /// The cells of the bands that stand against the tile's own cells and that the extraction
+    /// may enter: those `within` reach of the samples.
+    fn face(&self, cells: &mut Vec<[i32; 3]>, leaf: f64, points: &[Point3<f64>], within: &PointProximity) {
+        let cell_of = |v: f64, k: usize| ((v - self.origin[k]) / leaf).floor() as i32;
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for p in points {
+            for k in 0..3 {
+                lo[k] = lo[k].min(cell_of(p[k], k));
+                hi[k] = hi[k].max(cell_of(p[k], k));
+            }
+        }
+        let margin = (within.radius2.sqrt() / leaf).ceil() as i32;
+        for (side, across) in self.axes.into_iter().enumerate() {
+            let [from, to] = self.core[side];
+            for at in [from + self.width - 1.0, to - self.width] {
+                if !at.is_finite() {
+                    continue;
+                }
+                let (u, v) = ((across + 1) % 3, (across + 2) % 3);
+                for i in lo[u] - margin..=hi[u] + margin {
+                    for j in lo[v] - margin..=hi[v] + margin {
+                        let mut cell = [0; 3];
+                        (cell[across], cell[u], cell[v]) = (at as i32, i, j);
+                        if self.inside(cell) != self.width - 1.0 {
+                            continue;
+                        }
+                        let [x, y, z] =
+                            [0, 1, 2].map(|k| self.origin[k] + (f64::from(cell[k]) + 0.5) * leaf);
+                        if within.near(x, y, z) {
+                            cells.push(cell);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// What follows the tile's mesh, the grid edge of each of its vertices and the trim's mark
+    /// on each triangle: `[u32 cells] [i32 x,y,z of each] [f32 the 8 values of each]`, the cells
+    /// in the order of x, with the implicit function less `iso` at their corners. The cells are those beside a border within
+    /// `reach` of the surface as extracted, before any trim; and of the ones against the tile's
+    /// own cells all that the extraction may enter (`within` of `points`; where nothing bounds
+    /// the extraction, as with no trim, those as near them as the density trim would reach),
+    /// whether or not this solve has a surface there: a neighbour's surface must meet these
+    /// values at that face.
+    fn append(
+        &self,
+        out: &mut Vec<u8>,
+        poisson: &PoissonReconstruction,
+        iso: f64,
+        buffers: &MeshBuffers,
+        corners: Option<&Corners>,
+        points: &[Point3<f64>],
+        within: Option<&PointProximity>,
+    ) {
+        let leaf = poisson.leaf_cell_width();
+        let reach = f64::from(self.reach);
+        let mut cells: Vec<[i32; 3]> = buffers.cells().to_vec();
+        cells.retain(|&cell| {
+            let d = self.inside(cell);
+            d >= -self.width - reach && d < self.width + reach
+        });
+        cells.sort_unstable();
+        cells.dedup();
+        // The cells within `reach` of those, an axis at a time.
+        for axis in 0..3 {
+            for i in 0..cells.len() {
+                for step in 1..=self.reach {
+                    for to in [-step, step] {
+                        let mut cell = cells[i];
+                        cell[axis] += to;
+                        cells.push(cell);
+                    }
+                }
+            }
+            cells.sort_unstable();
+            cells.dedup();
+        }
+        cells.retain(|&cell| self.beside(cell));
+        let unbounded;
+        let within = match within {
+            Some(within) => within,
+            None => {
+                let support = 2.0 * leaf * 2f64.powi(TRIM_DENSITY_BACKOFF) * 3f64.sqrt();
+                unbounded = PointProximity::new(points, support + leaf * 3f64.sqrt() / 2.0);
+                &unbounded
+            }
+        };
+        self.face(&mut cells, leaf, points, within);
+        cells.sort_unstable();
+        cells.dedup();
+        out.extend_from_slice(&(cells.len() as u32).to_le_bytes());
+        write_ints(out, cells.iter().flatten());
+        // The extraction has most of the corners worked out already.
+        let mut known = corners.map(Corners::reader);
+        let mut at: HashMap<[i32; 3], f32, Quick> = HashMap::default();
+        for cell in &cells {
+            for corner in CORNERS {
+                let key = [0, 1, 2].map(|k| cell[k] + corner[k]);
+                let value = match known.as_mut().and_then(|read| read(key)) {
+                    Some(value) => (value - iso) as f32,
+                    None => *at.entry(key).or_insert_with(|| {
+                        let p = [0, 1, 2].map(|k| self.origin[k] + f64::from(key[k]) * leaf);
+                        (poisson.eval(&Point3::from(p)) - iso) as f32
+                    }),
+                };
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+}
+
+/// The surface through leaf cells of the grid `[ox, oy, oz, leaf]` from the values at their
+/// corners: `cells` three indices a cell, `values` eight a cell. Each triangle is judged by the
+/// trim of [`PoissonMesher::finish`] against the samples around the cells (`pos`, `nrm`, `wgt`),
+/// with `trim = [trimDist, densityRatio, medianSupport, nearKeep, upX, upY, upZ]`. Returns the
+/// mesh, less what the distance trim drops, as [`poisson_mesh`] encodes it, followed by the
+/// grid edge of each vertex (four i32)
+/// and, of each triangle, its mark for [`fill_holes`] (u8).
+#[wasm_bindgen]
+pub fn march_cells(
+    cells: &[i32],
+    values: &[f64],
+    grid: &[f64],
+    pos: &[f32],
+    nrm: &[f32],
+    wgt: &[f32],
+    trim: &[f64],
+) -> Vec<u8> {
+    keep_panic_messages();
+    let leaf = grid[3];
+    let mut buffers = MeshBuffers::default();
+    for (c, v) in cells.as_chunks::<3>().0.iter().zip(values.as_chunks::<8>().0) {
+        let mins = Point3::from([0, 1, 2].map(|k| grid[k] + f64::from(c[k]) * leaf));
+        march_cell(mins, leaf, *c, v, &mut buffers);
+    }
+    let verts: Vec<[f64; 3]> = buffers.vertices().iter().map(|p| [p.x, p.y, p.z]).collect();
+    let tris = buffers.indices();
+    let opts = MeshOptions {
+        trim_dist: trim[0],
+        density_ratio: trim[1],
+        median_support: trim[2],
+        near_keep: trim[3],
+        up: Vector3::new(trim[4], trim[5], trim[6]),
+        ..MeshOptions::default()
+    };
+    let (points, normals) = to_nalgebra(pos, nrm);
+    let weights = to_weights(wgt, pos.len() / 3);
+    let support = (opts.density_ratio > 0.0)
+        .then(|| SupportDensity::new(&points, &weights, leaf * 2f64.powi(TRIM_DENSITY_BACKOFF)));
+    let mut class = vec![KEEP; tris.len() / 3];
+    judge(
+        &verts, tris, &mut class, support.as_ref(), &points, &normals, &opts, opts.median_support,
+        &mut MeshStats::default(),
+    );
+    // What the distance trim drops is gone, as from a solve: a mark would let the hole filling
+    // bring it back.
+    let mut edges = buffers.edges();
+    let (mut verts, mut tris) = (verts, tris.to_vec());
+    if class.contains(&FAR) {
+        let near = |ti: usize| class[ti] != FAR;
+        edges = compact(&edges, &tris, near).0;
+        (verts, tris) = compact(&verts, &tris, near);
+        class.retain(|&c| c != FAR);
+    }
+    let mut out = encode_mesh(&verts, &tris);
+    write_ints(&mut out, edges.iter().flatten());
+    out.extend(class.iter().map(|&c| if c == KEEP { 0 } else { MARK_BAND }));
+    out
+}
+
+/// The trim's hole filling over a surface joined from several solves: of the triangles with a
+/// `mark` (without support: as a tile left or filled them, or of a band), those that fill a
+/// hole of that surface are kept, as in one solve's [`PoissonMesher::finish`]. A hole is
+/// filled whole or not at all, also where two tiles judged it differently: a tile does not
+/// see a large hole whole, and what it left open of one stays open where that is most of
+/// what the tiles saw of it. Returns `[u32 holes filled]` and one byte a triangle, 1 where
+/// it stays.
+#[wasm_bindgen]
+pub fn fill_holes(pos: &[f32], idx: &[u32], mark: &[u8], ratio: f64) -> Vec<u8> {
+    keep_panic_messages();
+    let verts: Vec<[f64; 3]> =
+        pos.as_chunks::<3>().0.iter().map(|p| p.map(f64::from)).collect();
+    let mut class: Vec<u8> = mark.iter().map(|&m| if m != 0 { LOW } else { KEEP }).collect();
+    if ratio > 0.0 {
+        refill_holes(&verts, idx, &mut class, ratio, &mut MeshStats::default());
+    }
+    let tris = idx.as_chunks::<3>().0;
+    let mut holes = UnionFind::new(verts.len());
+    let filled = |ti: usize, class: &[u8]| mark[ti] != 0 && class[ti] == KEEP;
+    for (ti, t) in tris.iter().enumerate() {
+        if filled(ti, &class) {
+            holes.union(t[0], t[1]);
+            holes.union(t[1], t[2]);
+        }
+    }
+    // Of each hole, the triangles the tiles filled less those they left.
+    let mut said: HashMap<u32, i64, Quick> = HashMap::default();
+    for (ti, t) in tris.iter().enumerate() {
+        if filled(ti, &class) {
+            *said.entry(holes.find(t[0])).or_insert(0) += match mark[ti] {
+                MARK_FILLED => 1,
+                MARK_LEFT => -1,
+                _ => 0,
+            };
+        }
+    }
+    for (ti, t) in tris.iter().enumerate() {
+        if filled(ti, &class) && said[&holes.find(t[0])] < 0 {
+            class[ti] = LOW;
+        }
+    }
+    let n = said.values().filter(|&&v| v >= 0).count();
+    let mut out = (n as u32).to_le_bytes().to_vec();
+    out.extend(class.iter().map(|&c| u8::from(c == KEEP)));
+    out
 }
 
 /// What each cleanup stage did, for the caller's log and run record. Exposed to JS as a
@@ -279,10 +566,78 @@ pub fn poisson_mesh_with(
     finalize_mesh(&poisson, &points, &normals, &weights, iso, opts)
 }
 
+// What a triangle of a solve in tiles carries to the join's hole filling (0: nothing, it is
+// surface): without support, as its tile saw it with its holes filled or not, or from a
+// band, which no tile's hole filling has seen.
+const MARK_LEFT: u8 = 1;
+const MARK_FILLED: u8 = 2;
+const MARK_BAND: u8 = 3;
+
 const KEEP: u8 = 0;
 const FAR: u8 = 1; // distance-trimmed — final
 const LOW: u8 = 2; // density-trimmed — may come back as a hole
 const SMALL: u8 = 3; // dropped with a small component
+
+/// Marks in `class` what the trim removes of a surface: the triangles far from every sample
+/// (`FAR`), and those without support among the samples (`LOW`), less the thinly covered
+/// ground that `near_keep` holds. `median` is what the support is relative to.
+fn judge(
+    verts: &[[f64; 3]],
+    tris: &[u32],
+    class: &mut [u8],
+    support: Option<&SupportDensity>,
+    points: &[Point3<f64>],
+    normals: &[Vector3<f64>],
+    opts: &MeshOptions,
+    median: f64,
+    stats: &mut MeshStats,
+) {
+    // Distance trim: drop any triangle all of whose vertices lie farther than
+    // `trim_dist` from every input point.
+    if opts.trim_dist > 0.0 {
+        let near = PointProximity::new(points, opts.trim_dist);
+        let vert_near: Vec<bool> = verts.iter().map(|v| near.near(v[0], v[1], v[2])).collect();
+        for (ti, t) in tris.as_chunks::<3>().0.iter().enumerate() {
+            if t.iter().all(|&v| !vert_near[v as usize]) {
+                class[ti] = FAR;
+                stats.distance_removed_tris += 1;
+            }
+        }
+    }
+
+    let Some(s) = support else { return };
+    let thr = opts.density_ratio * median;
+    let vs: Vec<f64> = verts.iter().map(|v| s.eval(v[0], v[1], v[2])).collect();
+    for (ti, t) in tris.as_chunks::<3>().0.iter().enumerate() {
+        if class[ti] != KEEP {
+            continue;
+        }
+        let mean = (vs[t[0] as usize] + vs[t[1] as usize] + vs[t[2] as usize]) / 3.0;
+        if mean < thr {
+            class[ti] = LOW;
+            stats.density_removed_tris += 1;
+        }
+    }
+    if opts.near_keep > 0.0 && opts.up != Vector3::zeros() {
+        let near = PointProximity::new(points, opts.near_keep);
+        let cell = opts.near_keep / FOOTPRINT_CELLS as f64;
+        let outline = Footprint::new(points, &opts.up, cell, FOOTPRINT_CELLS);
+        for (ti, t) in tris.as_chunks::<3>().0.iter().enumerate() {
+            if class[ti] != LOW {
+                continue;
+            }
+            let facing = face_normal(verts, t);
+            let c = [0, 1, 2].map(|k| t.iter().map(|&v| verts[v as usize][k]).sum::<f64>() / 3.0);
+            if facing.dot(&opts.up) >= SAME_WAY
+                && outline.holds(c)
+                && t.iter().all(|&v| near.facing(verts[v as usize], &facing, normals))
+            {
+                class[ti] = KEEP;
+                stats.density_removed_tris -= 1;
+            }
+        }
+    }
+}
 
 /// Extract, clean up, and encode a mesh from a solved reconstruction. Shared by the
 /// one-shot entry points and the staged [`PoissonMesher::finish`].
@@ -322,12 +677,19 @@ fn finalize_mesh(
     if let Some(s) = &support {
         reach = reach.min(s.support_radius() + half_diag);
     }
-    let buffers = if reach.is_finite() {
-        let reach_near = PointProximity::new(points, reach);
-        poisson.reconstruct_mesh_buffers_iso_within(iso, &|c| reach_near.near(c.x, c.y, c.z))
-    } else {
-        poisson.reconstruct_mesh_buffers_iso(iso)
+    let reach_near = reach.is_finite().then(|| PointProximity::new(points, reach));
+    let mut buffers = match &reach_near {
+        Some(near) => poisson.reconstruct_mesh_buffers_iso_within(iso, &|c| near.near(c.x, c.y, c.z)),
+        None => poisson.reconstruct_mesh_buffers_iso(iso),
     };
+    // What a tile gives of the bands, while the extraction's corner values are there; the
+    // rest of the work does without them.
+    let corners = buffers.take_corners();
+    let mut band = Vec::new();
+    if let Some(seam) = opts.seam {
+        seam.append(&mut band, poisson, iso, &buffers, corners.as_ref(), points, reach_near.as_ref());
+    }
+    drop(corners);
     let verts: Vec<[f64; 3]> = buffers.vertices().iter().map(|p| [p.x, p.y, p.z]).collect();
     let tris: Vec<u32> = buffers.indices().to_vec();
     stats.extracted_tris = tris.len() / 3;
@@ -336,58 +698,18 @@ fn finalize_mesh(
     }
 
     let mut class = vec![KEEP; tris.len() / 3];
-
-    // Distance trim: drop any triangle all of whose vertices lie farther than
-    // `trim_dist` from every input point.
-    if trimming {
-        let near = PointProximity::new(points, opts.trim_dist);
-        let vert_near: Vec<bool> = verts.iter().map(|v| near.near(v[0], v[1], v[2])).collect();
-        for (ti, t) in tris.as_chunks::<3>().0.iter().enumerate() {
-            if t.iter().all(|&v| !vert_near[v as usize]) {
-                class[ti] = FAR;
-                stats.distance_removed_tris += 1;
-            }
-        }
-    }
-
-    // Density trim, then refill the holes it opened.
     if let Some(s) = &support {
-        let median = if opts.median_support > 0.0 { opts.median_support } else { s.median_at(points) };
-        stats.median_support = median;
-        let thr = opts.density_ratio * median;
-        let vs: Vec<f64> = verts.iter().map(|v| s.eval(v[0], v[1], v[2])).collect();
-        for (ti, t) in tris.as_chunks::<3>().0.iter().enumerate() {
-            if class[ti] != KEEP {
-                continue;
-            }
-            let mean = (vs[t[0] as usize] + vs[t[1] as usize] + vs[t[2] as usize]) / 3.0;
-            if mean < thr {
-                class[ti] = LOW;
-                stats.density_removed_tris += 1;
-            }
-        }
-        if opts.near_keep > 0.0 && opts.up != Vector3::zeros() {
-            let near = PointProximity::new(points, opts.near_keep);
-            let cell = opts.near_keep / FOOTPRINT_CELLS as f64;
-            let outline = Footprint::new(points, &opts.up, cell, FOOTPRINT_CELLS);
-            for (ti, t) in tris.as_chunks::<3>().0.iter().enumerate() {
-                if class[ti] != LOW {
-                    continue;
-                }
-                let facing = face_normal(&verts, t);
-                let c = [0, 1, 2].map(|k| t.iter().map(|&v| verts[v as usize][k]).sum::<f64>() / 3.0);
-                if facing.dot(&opts.up) >= SAME_WAY
-                    && outline.holds(c)
-                    && t.iter().all(|&v| near.facing(verts[v as usize], &facing, normals))
-                {
-                    class[ti] = KEEP;
-                    stats.density_removed_tris -= 1;
-                }
-            }
-        }
-        if opts.hole_area_ratio > 0.0 {
-            refill_holes(&verts, &tris, &mut class, opts.hole_area_ratio, &mut stats);
-        }
+        stats.median_support =
+            if opts.median_support > 0.0 { opts.median_support } else { s.median_at(points) };
+    }
+    judge(
+        &verts, &tris, &mut class, support.as_ref(), points, normals, opts, stats.median_support,
+        &mut stats,
+    );
+    // A tile's join reads what its hole filling put back.
+    let trimmed = opts.seam.map(|_| class.clone());
+    if support.is_some() && opts.hole_area_ratio > 0.0 {
+        refill_holes(&verts, &tris, &mut class, opts.hole_area_ratio, &mut stats);
     }
 
     if opts.min_component_share > 0.0 {
@@ -398,12 +720,32 @@ fn finalize_mesh(
         );
     }
 
-    let (verts, tris) = compact(&verts, &tris, |ti| class[ti] == KEEP);
-    stats.kept_tris = tris.len() / 3;
-    if verts.is_empty() || tris.len() < 3 {
-        return (empty_mesh(), stats);
+    // A tile gives the triangles of the cells that are its alone, the join makes the rest;
+    // those without support too, with their marks, for the join's hole filling.
+    let own = |ti: usize| match opts.seam {
+        Some(seam) => class[ti] != FAR && seam.inside(buffers.cells()[ti]) >= seam.width,
+        None => class[ti] == KEEP,
+    };
+    let mark = |ti: usize| match trimmed.as_deref().map(|t| (t[ti], class[ti])) {
+        Some((LOW, KEEP)) => MARK_FILLED,
+        Some((LOW, _)) => MARK_LEFT,
+        _ => 0,
+    };
+    let (out_verts, out_tris) = compact(&verts, &tris, &own);
+    stats.kept_tris = out_tris.len() / 3;
+    let mut bytes = if out_verts.is_empty() || out_tris.len() < 3 {
+        empty_mesh()
+    } else {
+        encode_mesh(&out_verts, &out_tris)
+    };
+    if opts.seam.is_some() {
+        if bytes.len() > 8 {
+            write_ints(&mut bytes, compact(&buffers.edges(), &tris, &own).0.iter().flatten());
+            bytes.extend((0..class.len()).filter(|&ti| own(ti)).map(mark));
+        }
+        bytes.append(&mut band);
     }
-    (encode_mesh(&verts, &tris), stats)
+    (bytes, stats)
 }
 
 // The message of the last panic. The release build aborts on panic, which reaches JS as a
@@ -516,6 +858,7 @@ impl PoissonMesher {
         median_support: f64,
         near_keep: f64,
         up: &[f64],
+        seam: &[f64],
     ) -> Vec<u8> {
         let Some(mut builder) = self.builder.take() else {
             return empty_mesh();
@@ -531,6 +874,7 @@ impl PoissonMesher {
                 &[x, y, z] => Vector3::new(x, y, z).try_normalize(0.0).unwrap_or_else(Vector3::zeros),
                 _ => Vector3::zeros(),
             },
+            seam: Seam::from_slice(seam),
         };
         let (bytes, stats) = on_pool(|| {
             let normals = if opts.near_keep > 0.0 { builder.take_normals() } else { Vec::new() };
@@ -570,13 +914,13 @@ fn encode_mesh(verts: &[[f64; 3]], tris: &[u32]) -> Vec<u8> {
 }
 
 /// Keep the triangles `keep(ti)` accepts and renumber their vertices densely.
-fn compact(
-    verts: &[[f64; 3]],
+fn compact<T: Copy>(
+    verts: &[T],
     tris: &[u32],
     keep: impl Fn(usize) -> bool,
-) -> (Vec<[f64; 3]>, Vec<u32>) {
+) -> (Vec<T>, Vec<u32>) {
     let mut remap = vec![u32::MAX; verts.len()];
-    let mut out_verts: Vec<[f64; 3]> = Vec::new();
+    let mut out_verts: Vec<T> = Vec::new();
     let mut out_tris: Vec<u32> = Vec::with_capacity(tris.len());
     for (ti, t) in tris.as_chunks::<3>().0.iter().enumerate() {
         if !keep(ti) {
@@ -637,6 +981,29 @@ impl UnionFind {
     }
 }
 
+// A quick hash for the tables of the hole filling, whose keys are vertex numbers: the
+// standard one, made to withstand chosen keys, took most of the join of a solve in tiles.
+#[derive(Default)]
+struct Mix(u64);
+
+impl Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(u32::from(b));
+        }
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.0 = (self.0.rotate_left(26) ^ u64::from(v)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type Quick = BuildHasherDefault<Mix>;
+
 /// Re-add density-trimmed (`LOW`) regions that are holes the solve bridged: connected
 /// (through shared vertices), **closed** — every edge shared by two non-distance-trimmed
 /// triangles, so the region is not cut by the extraction bound or a distance trim — and
@@ -655,7 +1022,15 @@ fn refill_holes(
     ratio: f64,
     stats: &mut MeshStats,
 ) {
-    let mut edge_uses: HashMap<(u32, u32), u8> = HashMap::with_capacity(tris.len());
+    // Only the edges of the regions are asked about.
+    let mut edge_uses: HashMap<(u32, u32), u8, Quick> = HashMap::default();
+    for (ti, t) in tris.as_chunks::<3>().0.iter().enumerate() {
+        if class[ti] == LOW {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                edge_uses.insert((a.min(b), a.max(b)), 0);
+            }
+        }
+    }
     let mut low = UnionFind::new(verts.len());
     let mut kept = UnionFind::new(verts.len());
     let mut on_kept = vec![false; verts.len()];
@@ -664,8 +1039,9 @@ fn refill_holes(
             continue;
         }
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            let e = edge_uses.entry((a.min(b), a.max(b))).or_insert(0);
-            *e = e.saturating_add(1);
+            if let Some(n) = edge_uses.get_mut(&(a.min(b), a.max(b))) {
+                *n = n.saturating_add(1);
+            }
         }
         let uf = match class[ti] {
             KEEP => {
@@ -680,7 +1056,7 @@ fn refill_holes(
         uf.union(t[0], t[1]);
         uf.union(t[1], t[2]);
     }
-    let mut kept_area: HashMap<u32, f64> = HashMap::new();
+    let mut kept_area: HashMap<u32, f64, Quick> = HashMap::default();
     for (ti, t) in tris.as_chunks::<3>().0.iter().enumerate() {
         if class[ti] == KEEP {
             *kept_area.entry(kept.find(t[0])).or_insert(0.0) += tri_area(verts, t);
@@ -693,7 +1069,7 @@ fn refill_holes(
         open: bool,
         border_area: f64, // largest kept piece this region touches
     }
-    let mut regions: HashMap<u32, Region> = HashMap::new();
+    let mut regions: HashMap<u32, Region, Quick> = HashMap::default();
     for (ti, t) in tris.as_chunks::<3>().0.iter().enumerate() {
         if class[ti] != LOW {
             continue;
@@ -1162,7 +1538,7 @@ mod tests {
             for _ in 0..m.num_layers() {
                 m.solve_step();
             }
-            decode(&m.finish(0.0, 0.1, 0.05, 0.01, 0.0, 0.0, &[]))
+            decode(&m.finish(0.0, 0.1, 0.05, 0.01, 0.0, 0.0, &[], &[]))
         };
         let a = run(&mut PoissonMesher::build(&pos, &nrm, &[], depth, 4.0));
         let b = run(&mut PoissonMesher::build_on_grid(&pos, &nrm, &[], depth, 4.0, &grid));

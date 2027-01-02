@@ -91,15 +91,18 @@ export class PoissonMesher {
      * @param {number} median_support
      * @param {number} near_keep
      * @param {Float64Array} up
+     * @param {Float64Array} seam
      * @returns {Uint8Array}
      */
-    finish(trim_dist, density_ratio, hole_area_ratio, min_component_share, median_support, near_keep, up) {
+    finish(trim_dist, density_ratio, hole_area_ratio, min_component_share, median_support, near_keep, up, seam) {
         const ptr0 = passArrayF64ToWasm0(up, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.poissonmesher_finish(this.__wbg_ptr, trim_dist, density_ratio, hole_area_ratio, min_component_share, median_support, near_keep, ptr0, len0);
-        var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        const ptr1 = passArrayF64ToWasm0(seam, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.poissonmesher_finish(this.__wbg_ptr, trim_dist, density_ratio, hole_area_ratio, min_component_share, median_support, near_keep, ptr0, len0, ptr1, len1);
+        var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v2;
+        return v3;
     }
     /**
      * Number of multigrid layers to solve (`== max_depth + 1`, or 0 for a degenerate
@@ -133,6 +136,33 @@ export class PoissonMesher {
 if (Symbol.dispose) PoissonMesher.prototype[Symbol.dispose] = PoissonMesher.prototype.free;
 
 /**
+ * The trim's hole filling over a surface joined from several solves: of the triangles with a
+ * `mark` (without support: as a tile left or filled them, or of a band), those that fill a
+ * hole of that surface are kept, as in one solve's [`PoissonMesher::finish`]. A hole is
+ * filled whole or not at all, also where two tiles judged it differently: a tile does not
+ * see a large hole whole, and what it left open of one stays open where that is most of
+ * what the tiles saw of it. Returns `[u32 holes filled]` and one byte a triangle, 1 where
+ * it stays.
+ * @param {Float32Array} pos
+ * @param {Uint32Array} idx
+ * @param {Uint8Array} mark
+ * @param {number} ratio
+ * @returns {Uint8Array}
+ */
+export function fill_holes(pos, idx, mark, ratio) {
+    const ptr0 = passArrayF32ToWasm0(pos, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArray32ToWasm0(idx, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passArray8ToWasm0(mark, wasm.__wbindgen_malloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ret = wasm.fill_holes(ptr0, len0, ptr1, len1, ptr2, len2, ratio);
+    var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v4;
+}
+
+/**
  * Why the solver last panicked ("" if it never did), for the error the caller reports.
  * @returns {string}
  */
@@ -147,6 +177,44 @@ export function last_panic() {
     } finally {
         wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
     }
+}
+
+/**
+ * The surface through leaf cells of the grid `[ox, oy, oz, leaf]` from the values at their
+ * corners: `cells` three indices a cell, `values` eight a cell. Each triangle is judged by the
+ * trim of [`PoissonMesher::finish`] against the samples around the cells (`pos`, `nrm`, `wgt`),
+ * with `trim = [trimDist, densityRatio, medianSupport, nearKeep, upX, upY, upZ]`. Returns the
+ * mesh, less what the distance trim drops, as [`poisson_mesh`] encodes it, followed by the
+ * grid edge of each vertex (four i32)
+ * and, of each triangle, its mark for [`fill_holes`] (u8).
+ * @param {Int32Array} cells
+ * @param {Float64Array} values
+ * @param {Float64Array} grid
+ * @param {Float32Array} pos
+ * @param {Float32Array} nrm
+ * @param {Float32Array} wgt
+ * @param {Float64Array} trim
+ * @returns {Uint8Array}
+ */
+export function march_cells(cells, values, grid, pos, nrm, wgt, trim) {
+    const ptr0 = passArray32ToWasm0(cells, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArrayF64ToWasm0(values, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passArrayF64ToWasm0(grid, wasm.__wbindgen_malloc);
+    const len2 = WASM_VECTOR_LEN;
+    const ptr3 = passArrayF32ToWasm0(pos, wasm.__wbindgen_malloc);
+    const len3 = WASM_VECTOR_LEN;
+    const ptr4 = passArrayF32ToWasm0(nrm, wasm.__wbindgen_malloc);
+    const len4 = WASM_VECTOR_LEN;
+    const ptr5 = passArrayF32ToWasm0(wgt, wasm.__wbindgen_malloc);
+    const len5 = WASM_VECTOR_LEN;
+    const ptr6 = passArrayF64ToWasm0(trim, wasm.__wbindgen_malloc);
+    const len6 = WASM_VECTOR_LEN;
+    const ret = wasm.march_cells(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6);
+    var v8 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v8;
 }
 
 /**
@@ -232,12 +300,34 @@ function getStringFromWasm0(ptr, len) {
     return decodeText(ptr >>> 0, len);
 }
 
+let cachedUint32ArrayMemory0 = null;
+function getUint32ArrayMemory0() {
+    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
+        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
+    }
+    return cachedUint32ArrayMemory0;
+}
+
 let cachedUint8ArrayMemory0 = null;
 function getUint8ArrayMemory0() {
     if (cachedUint8ArrayMemory0 === null || cachedUint8ArrayMemory0.byteLength === 0) {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+function passArray32ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 4, 4) >>> 0;
+    getUint32ArrayMemory0().set(arg, ptr / 4);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function passArray8ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 1, 1) >>> 0;
+    getUint8ArrayMemory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
 }
 
 function passArrayF32ToWasm0(arg, malloc) {
@@ -277,6 +367,7 @@ function __wbg_finalize_init(instance, module) {
     wasmModule = module;
     cachedFloat32ArrayMemory0 = null;
     cachedFloat64ArrayMemory0 = null;
+    cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
     return wasm;

@@ -12,14 +12,26 @@ const solvers = vi.hoisted(() => {
         build: () => {
           state.calls++
           if (state.panic !== undefined) throw new WebAssembly.RuntimeError('unreachable')
-          // A mesh whose vertex count names the build.
-          const finish = () => new Uint8Array(new Uint32Array([bits, 0, ...new Array(3 * bits).fill(0)]).buffer)
+          // A mesh whose vertex count names the build; a tile's is empty (its ninth argument
+          // names its borders).
+          const finish = (...args) => {
+            const n = args[8]?.length ? 0 : bits
+            return new Uint8Array(new Uint32Array([n, 0, ...new Array(3 * n).fill(0)]).buffer)
+          }
           return { num_layers: () => 0, finish, stats: () => null, free: () => {} }
         },
       },
     }
     // A tile's is built the same way.
     api.PoissonMesher.build_on_grid = api.PoissonMesher.build
+    // The join of the tiles, which this build takes unless a solve stopped it.
+    const joins = (bytes) => () => {
+      if (state.panic !== undefined) throw new WebAssembly.RuntimeError('unreachable')
+      state.joins = (state.joins ?? 0) + 1
+      return new Uint8Array(bytes)
+    }
+    api.march_cells = joins(8)
+    api.fill_holes = joins(4)
     return { state, api }
   }
   return { b32: build(32), b64: build(64), memory64: true }
@@ -250,6 +262,41 @@ describe('a 32-bit mesh solver that runs out of memory', () => {
     expect(solvers.b64.state.calls).toBe(solves)
     if (!solves) expect(result.bits).toBe(0)
     else expect(reserved.at(-1)).toBeGreaterThan(HEAP32_BYTES + poissonHeapBytes(load, 64))
+  })
+
+  // A mesh solved in tiles by the only worker.
+  const tiledMesh = () => {
+    // A rough plain of points: too large for one solve, each tile small enough for the 32-bit build.
+    let seed = 1
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    const pos = Float32Array.from({ length: 3 * 4000 }, (_, i) => random() * (i % 3 === 2 ? 0.2 : 12))
+    const dense = { count: 4000, pos, nrm: Float32Array.from(pos, (_, i) => (i % 3 === 2 ? 1 : 0)) }
+    Object.assign(load, LARGE, { axes: [0, 1], loadIn: () => SMALL })
+    // The plan counts the whole cloud; from the first tile on, each solve counts itself.
+    const emit = (_, [line]) => typeof line === 'string' && line.includes('solving in') && Object.assign(load, SMALL)
+    const tiles = { depth: 7, mergeCell: 0.001, stepBytes: 64 * GiB, tileMinCoreOverlaps: 1 }
+    return makeMeshOps().meshify([{ dense, settings: tiles }], { emit })
+  }
+
+  it('joins the tiles on the 64-bit one in the only worker', async () => {
+    solvers.b32.state.panic = ''
+    await tiledMesh()
+    expect(solvers.b64.state.calls).toBeGreaterThan(1)
+    expect([solvers.b32.state.joins, solvers.b64.state.joins]).toEqual([undefined, 1])
+  })
+
+  it.each([
+    ['an array JavaScript does not give', new RangeError('Array buffer allocation failed'), true],
+    ['a fault of the join', new TypeError('cells is undefined'), false],
+  ])('says %s in the join of the tiles', async (_name, thrown, short) => {
+    const fill = solvers.b32.api.fill_holes
+    solvers.b32.api.fill_holes = () => {
+      throw thrown
+    }
+    const { result } = await tiledMesh().catch((err) => ({ result: err }))
+    solvers.b32.api.fill_holes = fill
+    expect(result).toBe(thrown)
+    expect(!!solveMemoryNeed(result)).toBe(short)
   })
 
   it('does not repeat another panic on the 64-bit one', async () => {

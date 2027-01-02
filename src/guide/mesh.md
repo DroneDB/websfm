@@ -60,10 +60,9 @@ reproduces noise, too little rounds edges.
 ## Tiles
 <!-- param: tiles default: Auto -->
 A scene too large to solve at once, or for the free memory, is solved in overlapping
-tiles and welded at the seams, without cracks in continuous surface. Where a hole
-crosses a seam, short open edges can remain; small openings along the seams are closed, and
-the log counts them. With **Fill small holes** off only the slits the seams leave are. **Off** always solves
-in one piece, with larger octree leaves where the memory asks for it.
+tiles and joined: where two tiles meet, the surface passes from one to the other, without
+openings or steps along the border, and small holes are filled on the joined surface. **Off**
+always solves in one piece, with larger octree leaves where the memory asks for it.
 
 ## Surface trimming
 <!-- param: trim default: Gentle -->

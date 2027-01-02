@@ -12,6 +12,19 @@ const LAYER_GROWTH = 3
 const BUILD_SHARE = 0.15 // × the finest layer's cost
 const EXTRACT_SHARE = 0.4 // × the finest layer's cost
 
+// What the join of a solve in tiles takes of the crate (core/products/mesh.js
+// stitchMeshTiles): the marching cubes of the bands between the tiles with the trim's
+// judgement (its buffer, read there), and the hole filling over the joined surface.
+// `wasm()`: the module that takes the next call.
+export const joinOn = (wasm) => ({
+  march: ({ cells, values, grid, pos, nrm, wgt, trim }) =>
+    wasm().march_cells(cells, values, Float64Array.from(grid), pos, nrm, wgt, Float64Array.from(trim)),
+  fill: ({ pos, idx, mark }, ratio) => {
+    const out = wasm().fill_holes(pos, idx, mark, ratio)
+    return { holes: new DataView(out.buffer, out.byteOffset, 4).getUint32(0, true), held: out.subarray(4) }
+  },
+})
+
 // Drive the staged Poisson solve, emitting progress between multigrid layers. Injected
 // into core `generateMesh` as its `poissonFn`. Runs synchronously — the worker thread
 // blocks here, but each `emit` posts a message that the MAIN thread paints as it
@@ -41,6 +54,7 @@ export function stagedPoisson(emit, wasm) {
     nearKeep = 0,
     up = null,
     grid,
+    seam,
     tile,
   }) => {
     const of = tile ? (f) => (tile.index + f) / tile.count : (f) => f
@@ -76,6 +90,7 @@ export function stagedPoisson(emit, wasm) {
         medianSupport,
         nearKeep,
         Float64Array.from(up ?? []),
+        Float64Array.from(seam ?? []),
       )
       const stats = mesher.stats()
       progress(n + 1, n + 1, msg('progress.label.surfaceExtracted'), 1)

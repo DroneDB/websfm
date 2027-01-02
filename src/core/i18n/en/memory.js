@@ -41,7 +41,7 @@ export default {
     demSurvey: 'The DEM fills only the gaps its points surround, not the area the photos survey',
     demPoints: 'Only part of the points of the cloud are read',
     demSurface: 'The orthophoto reads a coarser copy of the DEM',
-    meshTiles: 'The mesh is solved in {n, number} tiles, which can leave short open edges where they meet',
+    meshTiles: 'The mesh is solved in {n, number} tiles, so it differs a little from one solved in one piece',
     meshDepth: 'The mesh is built at a lower quality, octree depth {depth, number} instead of {asked, number}',
     meshFinish:
       'The mesh is built at a lower quality, octree depth {depth, number} instead of {asked, number}: joining and simplifying it would need more memory than there is',

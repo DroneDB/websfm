@@ -3,13 +3,20 @@
 //
 // Every tile is solved on the scene's own leaf grid (crates/mesh `build_on_grid`, the
 // grid the untiled solve would use: poissonGrid), so marching cubes puts each tile's
-// vertices on the same lattice edges. A tile solves its core plus an overlap and keeps
-// the triangles whose centroid's cell lies in its core: every lattice cell belongs to
-// one tile. Across a seam, the two tiles' vertices on a shared lattice edge are the same
-// edge, found exactly from the position (two coordinates on the lattice), and are welded
-// into one (their positions averaged). The overlap keeps both tiles' implicit functions
-// alike near the seam: it is wider than the support field's reach (2√3 leaves), so the
-// trim near a seam sees the same samples in both tiles.
+// vertices on the same lattice edges. A tile solves its core plus an overlap. Its
+// implicit function is close to its neighbour's there, not the same: each solves the
+// coarse levels from its own samples alone, and where the cloud is thick a small
+// difference moves the surface by a good part of a leaf. So two surfaces cut apart at a
+// border do not meet. A tile gives its triangles only of the cells at least SEAM_BLEND
+// inside its core; in the band around a border it gives the values at the cells' corners
+// (crates/mesh `Seam`), and the join brings them to one at each corner, passing from one
+// tile's to the other's, and marches those cells itself (joinSeams). One value at each
+// corner makes one surface, with no opening and no step, and the vertices at the band's
+// edge are on the lattice edges of the tile beside it (stitchTiles). The overlap is wider
+// than the band and the support field's reach (2√3 leaves), so the trim near a seam sees
+// the same samples in both tiles. What the trim removes stays beside the surface, marked,
+// until the holes are filled on the joined surface (crates/mesh `fill_holes`): a hole is
+// judged whole, and a tile alone does not see one that crosses its border.
 //
 // Tiles are cut on a 2-D grid over the scene's two longest axes (an aerial scene's ground
 // plane, a facade's face), by sample count, so each tile's solve fits `heapTarget`.
@@ -207,13 +214,17 @@ export function tileInput(sub, plan, tile, grid) {
     ov = plan.overlap
   const { a0, a1, b0, b1 } = tile.core
   const { origin, leaf } = grid
-  const n = sub.pos.length / 3
   const keep = []
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < sub.pos.length / 3; i++) {
     const ia = cellOf(sub.pos[3 * i + a], origin[a], leaf),
       ib = cellOf(sub.pos[3 * i + b], origin[b], leaf)
     if (ia >= a0 - ov && ia < a1 + ov && ib >= b0 - ov && ib < b1 + ov) keep.push(i)
   }
+  return samplesAt(sub, keep)
+}
+
+// The samples of `sub` at the places `keep`, as the solver takes them.
+function samplesAt(sub, keep) {
   const pos = new Float32Array(keep.length * 3),
     nrm = new Float32Array(keep.length * 3),
     wgt = new Float32Array(keep.length)
@@ -227,151 +238,288 @@ export function tileInput(sub, plan, tile, grid) {
   return { pos, nrm, wgt }
 }
 
-// The triangles of one tile's mesh ({ pos, idx }, relative coordinates) whose centroid's
-// cell lies in the tile's core, with their vertices renumbered.
-export function cutToCore(mesh, plan, tile, grid) {
-  const [a, b] = plan.axes
-  const { a0, a1, b0, b1 } = tile.core
-  const { origin, leaf } = grid
-  const { pos, idx } = mesh
-  const remap = new Int32Array(pos.length / 3).fill(-1)
-  const outIdx = []
-  let nv = 0
-  for (let t = 0; t < idx.length; t += 3) {
-    const [p, q, r] = [idx[t], idx[t + 1], idx[t + 2]]
-    const ca = cellOf((pos[3 * p + a] + pos[3 * q + a] + pos[3 * r + a]) / 3, origin[a], leaf)
-    const cb = cellOf((pos[3 * p + b] + pos[3 * q + b] + pos[3 * r + b]) / 3, origin[b], leaf)
-    if (ca < a0 || ca >= a1 || cb < b0 || cb >= b1) continue
-    for (const v of [p, q, r]) {
-      if (remap[v] < 0) remap[v] = nv++
-      outIdx.push(remap[v])
-    }
+// The leaf cells on each side of a border between tiles over which their implicit
+// functions pass from one to the other.
+export const SEAM_BLEND = 8
+// Of those, a tile gives the values of the ones this near its own surface: as far as the
+// other tile's can be from it, and the blend between them.
+const SEAM_REACH = 2
+// The corners of a cell, in the order of the marching cubes tables (crates/mesh).
+const CORNERS = [
+  [0, 0, 0],
+  [1, 0, 0],
+  [1, 1, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+  [1, 0, 1],
+  [1, 1, 1],
+  [0, 1, 1],
+]
+
+/** What the solver is told of a tile's borders (crates/mesh `Seam`). */
+export const seamArgs = (plan, { core: { a0, a1, b0, b1 } }, grid) => [
+  ...grid.origin,
+  ...plan.axes,
+  a0,
+  a1,
+  b0,
+  b1,
+  SEAM_BLEND,
+  SEAM_REACH,
+]
+
+// A cell, a corner or an edge of the leaf lattice as one number. The solve reaches a
+// little past the samples' box, on either side.
+const LATTICE_OFF = 2 ** 10,
+  LATTICE_DIM = 2 ** 15
+const latticeKey = (x, y, z) => ((x + LATTICE_OFF) * LATTICE_DIM + y + LATTICE_OFF) * LATTICE_DIM + z + LATTICE_OFF
+
+// How many leaves a lattice point lies inside a tile's core along its axes (negative:
+// outside), `ca`, `cb` its lattice coordinates there.
+const depthIn = ({ a0, a1, b0, b1 }, ca, cb) => Math.min(ca - a0, a1 - ca, cb - b0, b1 - cb)
+
+// The first of `n` items in ascending order of `value(i)` that is not below `least`.
+function firstFrom(n, value, least) {
+  let lo = 0,
+    hi = n
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (value(mid) < least) lo = mid + 1
+    else hi = mid
   }
-  const outPos = new Float32Array(nv * 3)
-  for (let v = 0; v < remap.length; v++)
-    if (remap[v] >= 0) for (let k = 0; k < 3; k++) outPos[3 * remap[v] + k] = pos[3 * v + k]
-  return { pos: outPos, idx: Uint32Array.from(outIdx) }
+  return lo
 }
 
-// The lattice edge (or corner) a marching-cubes vertex lies on, as a number, or -1 when
-// the position is on no lattice edge. Two coordinates sit on the lattice (to `tol` of a
-// leaf; the positions are f32), the third between two lattice values. `dims` bounds the
-// indices for the packing.
-function edgeKey(x, y, z, grid, dims) {
+// The samples that the trim of the bands reads, those within the tiles' overlap of one,
+// which is as far as the trim of a tile looks beside its core, as (from, to) => those as
+// far about the cells [from, to) along x: a slab of the join takes its own.
+export function bandSamples(sub, plan, grid) {
+  const [a, b] = plan.axes
   const { origin, leaf } = grid
-  const f = [(x - origin[0]) / leaf, (y - origin[1]) / leaf, (z - origin[2]) / leaf]
-  const tol = 1e-3
-  let off = -1,
-    offs = 0
-  const ix = [0, 0, 0]
-  for (let k = 0; k < 3; k++) {
-    const r = Math.round(f[k])
-    if (Math.abs(f[k] - r) < tol) ix[k] = r
-    else {
-      off = k
-      offs++
-      ix[k] = Math.floor(f[k])
+  const reach = SEAM_BLEND + plan.overlap
+  const x = (i) => cellOf(sub.pos[3 * i], origin[0], leaf)
+  const beside = []
+  for (let i = 0; i < sub.pos.length / 3; i++) {
+    const ca = cellOf(sub.pos[3 * i + a], origin[a], leaf) + 0.5,
+      cb = cellOf(sub.pos[3 * i + b], origin[b], leaf) + 0.5
+    if (plan.tiles.some((t) => Math.abs(depthIn(t.core, ca, cb)) <= reach)) beside.push(i)
+  }
+  beside.sort((p, q) => x(p) - x(q) || p - q)
+  const all = samplesAt(sub, beside)
+  const column = (j) => x(beside[j])
+  return (from, to) => {
+    const lo = firstFrom(beside.length, column, from - plan.overlap),
+      hi = firstFrom(beside.length, column, to + plan.overlap)
+    return {
+      pos: all.pos.subarray(3 * lo, 3 * hi),
+      nrm: all.nrm.subarray(3 * lo, 3 * hi),
+      wgt: all.wgt.subarray(lo, hi),
     }
   }
-  if (offs > 1) return -1
-  const axis = off < 0 ? 3 : off
-  return ((axis * dims + ix[0] + 1) * dims + ix[1] + 1) * dims + ix[2] + 1
+}
+
+// The samples (`pos`, three each) in the bands between the tiles of `plan`: by these what
+// the join holds is planned (meshMemory.js finishBytes).
+export function bandCount(pos, plan, grid) {
+  const [a, b] = plan.axes
+  let n = 0
+  for (let i = 0; i < pos.length; i += 3) {
+    const ca = cellOf(pos[i + a], grid.origin[a], grid.leaf) + 0.5,
+      cb = cellOf(pos[i + b], grid.origin[b], grid.leaf) + 0.5
+    if (!plan.tiles.some((t) => depthIn(t.core, ca, cb) >= SEAM_BLEND)) n++
+  }
+  return n
+}
+
+// The most cells of the tiles' bands that the join takes at once: what it holds of them,
+// of their corners and of the samples about them, is that of one slab.
+export const SLAB_CELLS = 1 << 18
+
+// The slabs of x the join takes one after another, as [from, to) of cells: each of the
+// next columns until they have `most` of the cells the tiles gave.
+function slabsOf(seams, most) {
+  const columns = new Map()
+  for (const { cells } of seams)
+    for (let i = 0; i < cells.length; i += 3) columns.set(cells[i], (columns.get(cells[i]) ?? 0) + 1)
+  const slabs = []
+  let held = Infinity
+  for (const x of [...columns.keys()].sort((p, q) => p - q)) {
+    if (held >= most) {
+      slabs.push([x, x + 1])
+      held = 0
+    }
+    slabs.at(-1)[1] = x + 1
+    held += columns.get(x)
+  }
+  return slabs
+}
+
+// The cells of the slab [from, to) that the surface of the bands crosses, each once, with
+// one value at each corner: those of the tiles that have it, each weighted by how far
+// inside its core the corner lies, from nothing SEAM_BLEND leaves outside to all of it that
+// far inside, and where every weight is nothing, that of the tile it lies deepest in. A
+// corner at a face of the slab takes the values of the cells beside the slab too, so that
+// both slabs give it the same. → { cells, values } as the march takes them.
+function slabCells(seams, plan, from, to) {
+  const [a, b] = plan.axes
+  // The cells of each tile that have a corner of the slab, which the crate gives in the
+  // order of x.
+  const ranges = seams.map(({ cells }) => {
+    const column = (i) => cells[3 * i]
+    return [firstFrom(cells.length / 3, column, from - 1), firstFrom(cells.length / 3, column, to + 1)]
+  })
+  const total = ranges.reduce((s, [lo, hi]) => s + hi - lo, 0)
+  const cellAt = createCellIndex(total)
+  const cells = new Int32Array(3 * total)
+  const cornerAt = createCellIndex(2 * total)
+  const ofCell = new Int32Array(8 * total)
+  let room = total + 8,
+    sum = new Float64Array(room),
+    weight = new Float64Array(room),
+    deepest = new Float64Array(room),
+    fallback = new Float64Array(room),
+    last = new Int32Array(room),
+    nCells = 0,
+    nCorners = 0
+  const grown = (array) => {
+    const out = new array.constructor(2 * array.length)
+    out.set(array)
+    return out
+  }
+  const cell = [0, 0, 0],
+    at = [0, 0, 0]
+  seams.forEach((seam, tile) => {
+    const { core } = plan.tiles[tile]
+    for (let i = ranges[tile][0]; i < ranges[tile][1]; i++) {
+      for (let k = 0; k < 3; k++) cell[k] = seam.cells[3 * i + k]
+      // A cell of the slab, and not one beside it that only lends its corners.
+      let c = -1
+      if (cell[0] >= from && cell[0] < to) {
+        const key = latticeKey(cell[0], cell[1], cell[2])
+        c = cellAt.get(key, -1)
+        if (c < 0) {
+          c = nCells++
+          cellAt.set(key, c)
+          cells.set(cell, 3 * c)
+        }
+      }
+      for (let j = 0; j < 8; j++) {
+        for (let k = 0; k < 3; k++) at[k] = cell[k] + CORNERS[j][k]
+        if (at[0] < from || at[0] > to) continue
+        const value = seam.values[8 * i + j]
+        const cornerKey = latticeKey(at[0], at[1], at[2])
+        let v = cornerAt.get(cornerKey, -1)
+        if (v < 0) {
+          if (nCorners === room) {
+            ;[sum, weight, deepest, fallback, last] = [sum, weight, deepest, fallback, last].map(grown)
+            room *= 2
+          }
+          v = nCorners++
+          cornerAt.set(cornerKey, v)
+          deepest[v] = -Infinity
+          last[v] = -1
+        }
+        if (c >= 0) ofCell[8 * c + j] = v
+        // A tile has one value at a corner, however many of its cells hold it.
+        if (last[v] === tile) continue
+        last[v] = tile
+        const depth = depthIn(core, at[a], at[b])
+        const w = Math.max(0, Math.min(1, 0.5 + depth / (2 * SEAM_BLEND)))
+        sum[v] += w * value
+        weight[v] += w
+        if (depth > deepest[v]) {
+          deepest[v] = depth
+          fallback[v] = value
+        }
+      }
+    }
+  })
+  const values = new Float64Array(8 * nCells)
+  let n = 0
+  for (let c = 0; c < nCells; c++) {
+    let below = 0
+    for (let j = 0; j < 8; j++) {
+      const v = ofCell[8 * c + j]
+      const value = weight[v] > 0 ? sum[v] / weight[v] : fallback[v]
+      values[8 * n + j] = value
+      if (value < 0) below++
+    }
+    // The march makes nothing of the others.
+    if (below === 0 || below === 8) continue
+    cells.copyWithin(3 * n, 3 * c, 3 * c + 3)
+    n++
+  }
+  return { cells: cells.slice(0, 3 * n), values: values.slice(0, 8 * n) }
 }
 
 /**
- * Join the tiles' cut meshes ([{ pos, idx }], relative coordinates) into one: vertices
- * within a cell of a tile's core border are welded by lattice edge across tiles (their
- * positions averaged), triangles that collapse are dropped, and so is one that would run an
- * edge at a seam the way an earlier one does (both tiles kept it). Returns { pos, idx,
- * seamEdges, openSeamEdges }: the edges between welded seam vertices, and how many of them
- * only one triangle uses (a crack along a seam; 0 when the tiles agree there).
+ * The surface in the bands between the tiles, from what each gave of them (`seams`, in
+ * tile order: { cells (three indices each, in the order of x), values (eight each, at the
+ * cells' corners) }), a slab of x at a time. `march({ cells, values, grid, from, to })`
+ * makes the surface of the cells of one (slabCells). → what it made, slab by slab.
  */
-export function stitchTiles(parts, plan, grid) {
-  const [a, b] = plan.axes
-  const { origin, leaf } = grid
-  const dims = Math.ceil(Math.max(...[0, 1, 2].map((k) => (grid.hi[k] - origin[k]) / leaf))) + 4
+export function joinSeams(seams, plan, grid, march) {
+  return slabsOf(seams, SLAB_CELLS).map(([from, to]) =>
+    march({ ...slabCells(seams, plan, from, to), grid: [...grid.origin, grid.leaf], from, to }),
+  )
+}
+
+/**
+ * Join the tiles' meshes and that of the bands between them (`parts`: [{ pos, idx, edges
+ * (the lattice edge of each vertex, four i32: its lower corner and axis), mark (a byte a
+ * triangle, 0 for surface: crates/mesh `fill_holes`) }], relative coordinates) into one:
+ * the vertices of one lattice edge become one, at the mean of their positions.
+ * → { pos, idx, mark }
+ */
+export function stitchTiles(parts) {
   const total = parts.reduce((s, p) => s + p.pos.length / 3, 0)
   const sum = new Float64Array(total * 3),
     cnt = new Uint32Array(total)
-  const seam = new Uint8Array(total)
-  // The welded vertices of each lattice edge, as lists, and the tile that last gave each.
-  const byKey = new Map()
-  const nextAt = new Int32Array(total),
-    givenBy = new Int32Array(total)
-  // The directed edges between seam vertices that a triangle runs.
-  const run = new Set()
-  const idxAll = []
-  let nv = 0
-  parts.forEach((part, pi) => {
-    const { a0, a1, b0, b1 } = plan.tiles[pi].core
-    // A vertex a tile shares with its neighbour lies on the face between their cells, at
-    // the border's lattice value; within one cell of it is the seam.
-    const near = (c, lo, hi) =>
-      (Number.isFinite(lo) && Math.abs(c - lo) <= 1) || (Number.isFinite(hi) && Math.abs(c - hi) <= 1)
-    const local = new Int32Array(part.pos.length / 3)
+  const onEdge = createCellIndex(total)
+  const nT = parts.reduce((s, p) => s + p.idx.length / 3, 0)
+  const idx = new Uint32Array(3 * nT),
+    mark = new Uint8Array(nT)
+  let nv = 0,
+    t = 0
+  for (const part of parts) {
+    const { pos, edges } = part
+    const local = new Int32Array(pos.length / 3)
     for (let v = 0; v < local.length; v++) {
-      const [x, y, z] = [part.pos[3 * v], part.pos[3 * v + 1], part.pos[3 * v + 2]]
-      const p = [x, y, z]
-      const ca = Math.round((p[a] - origin[a]) / leaf),
-        cb = Math.round((p[b] - origin[b]) / leaf)
-      const onSeam = near(ca, a0, a1) || near(cb, b0, b1)
-      const key = onSeam ? edgeKey(x, y, z, grid, dims) : -1
-      // The vertex another tile has on this lattice edge, the nearest that this tile has
-      // not taken: two of one tile stay two, however near, as its surface has both.
-      let g = -1,
-        least = Infinity
-      for (let w = key >= 0 ? (byKey.get(key) ?? -1) : -1; w >= 0; w = nextAt[w]) {
-        if (givenBy[w] === pi) continue
-        const d = Math.hypot(sum[3 * w] / cnt[w] - x, sum[3 * w + 1] / cnt[w] - y, sum[3 * w + 2] / cnt[w] - z)
-        if (d < least) {
-          least = d
-          g = w
-        }
-      }
+      const key = 3 * latticeKey(edges[4 * v], edges[4 * v + 1], edges[4 * v + 2]) + edges[4 * v + 3]
+      let g = onEdge.get(key, -1)
       if (g < 0) {
         g = nv++
-        if (key >= 0) {
-          nextAt[g] = byKey.get(key) ?? -1
-          byKey.set(key, g)
-        }
+        onEdge.set(key, g)
       }
-      givenBy[g] = pi
-      if (onSeam) seam[g] = 1
-      sum[3 * g] += x
-      sum[3 * g + 1] += y
-      sum[3 * g + 2] += z
+      for (let k = 0; k < 3; k++) sum[3 * g + k] += pos[3 * v + k]
       cnt[g]++
       local[v] = g
     }
-    for (let t = 0; t < part.idx.length; t += 3) {
-      const [p, q, r] = [local[part.idx[t]], local[part.idx[t + 1]], local[part.idx[t + 2]]]
-      if (p === q || q === r || p === r) continue
-      const edges = [
-        [p, q],
-        [q, r],
-        [r, p],
-      ].filter(([u, v]) => seam[u] && seam[v])
-      if (edges.some(([u, v]) => run.has(u * total + v))) continue
-      for (const [u, v] of edges) run.add(u * total + v)
-      idxAll.push(p, q, r)
-    }
-  })
+    mark.set(part.mark, t / 3)
+    for (const v of part.idx) idx[t++] = local[v]
+  }
   const pos = new Float32Array(nv * 3)
   for (let g = 0; g < nv; g++) for (let k = 0; k < 3; k++) pos[3 * g + k] = sum[3 * g + k] / cnt[g]
-  // Seam edges and the open ones among them.
-  const uses = new Map()
-  for (let t = 0; t < idxAll.length; t += 3) {
-    for (let e = 0; e < 3; e++) {
-      const p = idxAll[t + e],
-        q = idxAll[t + ((e + 1) % 3)]
-      if (!seam[p] || !seam[q]) continue
-      const k = p < q ? p * nv + q : q * nv + p
-      uses.set(k, (uses.get(k) ?? 0) + 1)
-    }
+  return { pos, idx, mark }
+}
+
+// The triangles of `idx` that `held` marks, over the vertices they use.
+export function someTriangles(pos, idx, held) {
+  const remap = new Int32Array(pos.length / 3).fill(-1)
+  let nv = 0,
+    n = 0
+  for (let t = 0; t < idx.length; t += 3) {
+    if (!held[t / 3]) continue
+    n++
+    for (let e = 0; e < 3; e++) if (remap[idx[t + e]] < 0) remap[idx[t + e]] = nv++
   }
-  let openSeamEdges = 0
-  for (const c of uses.values()) if (c === 1) openSeamEdges++
-  return { pos, idx: Uint32Array.from(idxAll), seamEdges: uses.size, openSeamEdges }
+  const outIdx = new Uint32Array(3 * n),
+    outPos = new Float32Array(3 * nv)
+  let o = 0
+  for (let t = 0; t < idx.length; t += 3) if (held[t / 3]) for (let e = 0; e < 3; e++) outIdx[o++] = remap[idx[t + e]]
+  for (let v = 0; v < remap.length; v++)
+    if (remap[v] >= 0) for (let k = 0; k < 3; k++) outPos[3 * remap[v] + k] = pos[3 * v + k]
+  return { pos: outPos, idx: outIdx }
 }
 
 /** Drop the connected pieces that explain less than `minShare` of the best-supported

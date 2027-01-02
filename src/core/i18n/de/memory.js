@@ -41,7 +41,8 @@ export default {
     demSurvey: 'Das DEM füllt nur die von den Punkten umschlossenen Lücken, nicht das von den Fotos vermessene Gebiet',
     demPoints: 'Nur ein Teil der Punkte der Wolke wird gelesen',
     demSurface: 'Das Orthofoto liest eine gröbere Fassung des DEM',
-    meshTiles: 'Das Mesh wird in {n, number} Kacheln berechnet, an deren Grenzen kurze offene Kanten bleiben können',
+    meshTiles:
+      'Das Mesh wird in {n, number} Kacheln berechnet und weicht daher etwas von einem Mesh ab, das in einem Stück berechnet wird',
     meshDepth: 'Das Mesh wird in geringerer Qualität gebaut, Octree-Tiefe {depth, number} statt {asked, number}',
     meshFinish:
       'Das Mesh wird in geringerer Qualität gebaut, Octree-Tiefe {depth, number} statt {asked, number}: Zusammenfügen und Vereinfachen bräuchten mehr Speicher als vorhanden',

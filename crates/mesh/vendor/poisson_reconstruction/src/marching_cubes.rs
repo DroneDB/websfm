@@ -5,23 +5,71 @@ use na::Point3;
 use parry::bounding_volume::Aabb;
 use parry::shape::{TriMesh, TriMeshFlags};
 use parry::utils::SortedPair;
+use crate::blocks::Blocks;
 use crate::fast_hash::FastMap;
 
 type MarchingCubesCellKey = [i32; 3];
+
+/// The corner values of an extraction ([`MeshBuffers::take_corners`]). (Vendored patch.)
+pub struct Corners(Blocks<Real>);
+
+impl Corners {
+    /// `read(corner)`: its value, or `None` where the extraction did not work it out.
+    pub fn reader(&self) -> impl FnMut([i32; 3]) -> Option<Real> + '_ {
+        let mut cursor = self.0.cursor();
+        move |[x, y, z]: [i32; 3]| {
+            let value = cursor.get(&Point3::new(x.into(), y.into(), z.into()));
+            (!value.is_nan()).then_some(value)
+        }
+    }
+}
 
 /// Represents an index and vertex buffer of a mesh for incremental construction.
 #[derive(Default)]
 pub struct MeshBuffers {
     vertices: Vec<Point3<f64>>,
     indices: Vec<u32>,
+    // (Vendored patch) the grid cell of each triangle, by its lowest corner.
+    cells: Vec<[i32; 3]>,
     // (Vendored patch) fast deterministic hasher — see fast_hash.rs.
     edge_to_index: FastMap<SortedPair<MarchingCubesCellKey>, u32>,
+    // (Vendored patch) the values the extraction worked out at the corners of the cells it
+    // looked at, by their place on the grid's lattice; NaN where it did not.
+    corners: Option<Blocks<Real>>,
 }
 
 impl MeshBuffers {
     /// The mesh’s index buffer.
     pub fn indices(&self) -> &[u32] {
         &self.indices
+    }
+
+    /// The grid cell each triangle was made in. (Vendored patch.)
+    pub fn cells(&self) -> &[[i32; 3]] {
+        &self.cells
+    }
+
+    /// The values of the implicit function the extraction worked out at lattice corners:
+    /// of a corner, its value where it has one. Reads of corners that lie close together are
+    /// quick. Gives them up: `None` once taken. (Vendored patch.)
+    pub fn take_corners(&mut self) -> Option<Corners> {
+        self.corners.take().map(Corners)
+    }
+
+    pub(crate) fn keep_corners(&mut self, corners: Blocks<Real>) {
+        self.corners = Some(corners);
+    }
+
+    /// The grid edge each vertex lies on: its lower corner and the axis it runs along.
+    /// (Vendored patch.)
+    pub fn edges(&self) -> Vec<[i32; 4]> {
+        let mut out = vec![[0; 4]; self.vertices.len()];
+        for (key, &vertex) in &self.edge_to_index {
+            let (a, b) = (key.0, key.1);
+            let axis = (0..3).find(|&k| a[k] != b[k]).unwrap_or(0);
+            out[vertex as usize] = [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2]), axis as i32];
+        }
+        out
     }
 
     /// The mesh’s vertex buffer.
@@ -84,6 +132,20 @@ impl MeshBuffers {
  *                         /
  *                        z
  */
+
+/// The triangles of the grid cell `cell`, whose lowest corner is at `mins`, from the values at
+/// its corners (surface at 0), added to `out`: cells that share an edge share its vertex.
+/// (Vendored patch.)
+pub fn march_cell(
+    mins: Point3<Real>,
+    width: Real,
+    cell: [i32; 3],
+    values: &[Real; 8],
+    out: &mut MeshBuffers,
+) {
+    let maxs = Point3::new(mins.x + width, mins.y + width, mins.z + width);
+    march_cube_idx(&Aabb::new(mins, maxs), values, cell, 0.0, out);
+}
 
 // The triangle table gives us the mapping from index to actual
 // triangles to return for this configuration
@@ -212,6 +274,7 @@ pub(crate) fn march_cube_idx(
     }
 
     out.indices[old_indices_len..].reverse();
+    out.cells.resize(out.indices.len() / 3, first_corner_cell_key);
 }
 
 /// Interpolates linearly between two weighted integer points.

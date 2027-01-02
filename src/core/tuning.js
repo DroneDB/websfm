@@ -1949,13 +1949,13 @@ export const MESH_TUNING = {
   colorSearchRadius: 1, // vertex-colour transfer: search ±N voxel cells (3³ nhood)
   // Tiled meshing (Tiles: Auto): a scene whose solve would pass what one solve holds is
   // solved in tiles of at most tileHeapBytes each, with at least tileOverlapCells leaves
-  // of overlap. More overlap leaves fewer open edges at the seams, at more time.
+  // of overlap.
   //
   // meshTiles.js; one solve holds the worker's `oneSolveBytes` (~16 GiB with Memory64, the
   // 32-bit heap otherwise), and the faster 32-bit build holds a tile. The density trim's
-  // support cell is 4 leaves and reaches 2 cells, plus a cell of lattice rounding. Where a trimmed border (a hole) crosses a seam, the tiles can still decide
-  // the refill differently and leave short open edges there (synthetic terrain with holes:
-  // +1.7 % open seam-band edges at 8 leaves, +0.6 % at 12; none without holes).
+  // support cell is 4 leaves and reaches 2 cells, plus a cell of lattice rounding. The join
+  // makes the surface of the cells near a border itself, from the values of both tiles
+  // (SEAM_BLEND there), which the overlap has to hold.
   tileHeapBytes: 3 * 2 ** 30,
   tileOverlapCells: 12,
   // The narrowest a tile may be without its overlap, in overlaps. Higher keeps the seams

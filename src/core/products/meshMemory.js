@@ -303,17 +303,23 @@ export function solverFor(load, memory64, trims) {
 }
 
 // What the join of the tiles, the simplification and the colouring of the mesh take, by the
-// triangle: of the solved surface (its tiles' parts, their join, the closing of their seams and
-// the simplification's structures) and of the mesh made (its arrays and colours). Measured
+// triangle: of the solved surface (its tiles' parts, their join and the simplification's
+// structures) and of the mesh made (its arrays and colours). Measured
 // on blocks of 77 to 250 photos at 2.7 to 3.1 M solved triangles: 740 to 760 MiB for a mesh
 // of 1 M, 1.36 to 1.43 GiB for one of 2.5 to 2.9 M; and on 9 M solved triangles kept
 // unsimplified: 5.4 GiB.
 const FINISH_SOLVED_BYTES = 180
 const FINISH_MESH_BYTES = 480
+// What the join of a solve in tiles holds beside that, by the sample in the bands between
+// them: the cells the tiles give of the bands, 44 bytes each (core/products/meshTiles.js).
+// Measured on four surveys of 460 k to 1.5 M samples in 4 to 16 tiles: 14 to 25 cells a
+// sample, and a finish that peaks 80 to 330 MB above that of the tiles' surfaces alone.
+const FINISH_BAND_BYTES = 1100
 
 /** The memory of the join, the simplification and the colouring of a mesh whose solve makes
- *  `solved` triangles and that is simplified to at most `target` (0: not simplified). */
-export function finishBytes(solved, target) {
+ *  `solved` triangles and that is simplified to at most `target` (0: not simplified).
+ *  `banded`: the samples in the bands between its tiles (0: one solve). */
+export function finishBytes(solved, target, banded = 0) {
   const made = target > 0 ? Math.min(target, solved) : solved
-  return Math.ceil(FINISH_SOLVED_BYTES * solved + FINISH_MESH_BYTES * made)
+  return Math.ceil(FINISH_SOLVED_BYTES * solved + FINISH_MESH_BYTES * made + FINISH_BAND_BYTES * banded)
 }

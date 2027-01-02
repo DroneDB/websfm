@@ -2843,7 +2843,7 @@ cleanup below is part of the method.
   size), so that two tiles find the same outline where they meet. The outline is seen along the
   vertical: where that leans from the axis across which the tiles are not cut, the overlap
   grows by the whole leaves of the height of the scene times the lean (at most to 52 leaves;
-  with a steeper lean or more relief, small steps can remain at a seam). Object captures,
+  with a steeper lean or more relief, the trim can differ a little at a seam). Object captures,
   imported clouds and a depth set by hand are trimmed as before.
 - **Hole refill** (`fillHoles`): a trimmed region that is closed (no open edge) and no
   larger than 5 % of the kept piece it borders is a hole the solve legitimately bridged,
@@ -2875,7 +2875,7 @@ cleanup below is part of the method.
   than the tables and the search tree per node that the replay counts, so a solve's heap is
   0.4 to 0.75 of the planned figure. The figure stays, as tiles are cut by it.
 - **Memory of what follows the solves** (`finishBytes`, `meshMemory.js`): joining the tiles,
-  closing their seams, simplifying and colouring take about 180 B per solved triangle and 480 B
+  simplifying and colouring take about 180 B per solved triangle and 480 B
   per triangle of the mesh (measured: 1.4 GiB for 2.9 M solved triangles kept as 2.9 M, 5.4 GiB
   for 9.0 M kept as 8.8 M). The solved triangles are planned from the octree
   (`solvedTriangles`, below), and nearly half as many more (`solvedTrianglesMargin`). The plan holds that beside a solve: over a pool the solver workers are ended first, a single
@@ -2890,19 +2890,23 @@ cleanup below is part of the method.
   is at least four overlaps wide without its own: where the memory asks for narrower ones, the
   leaves are larger instead. Every
   tile is solved on the scene's own leaf grid (`build_on_grid`), so neighbouring tiles put
-  vertices on the same lattice edges; a tile keeps the triangles whose centroid's cell is in
-  its core, and seam vertices are welded by lattice edge, across tiles only (marching cubes
-  can put several vertices of one tile at one lattice point, and welding those would pinch
-  its surface). A triangle that would run a seam edge the way an earlier one does is dropped:
-  one lying almost in the plane between two cores can fall to both. Tiles trim against the scene's
-  median support; floating pieces are judged on the stitched mesh. Each tile refills its own
-  holes, and where the surface passes close to a lattice point two tiles can disagree about
-  the edges of a cell, which leaves small openings along the seam: every boundary loop beside
-  a tile's own border and no wider than 16 leaves is then closed (with hole filling off, only
-  one whose corners are all within 2 leaves of a border; `meshSeams.js`) by the minimum-weight
-  triangulation of Liepa 2003, smallest largest dihedral angle first, then smallest area. It
-  adds no vertex and no edge the mesh already has, and leaves a loop open rather than fold
-  it. The tiles run on as many pool
+  vertices on the same lattice edges. Each solves the coarse levels from its own samples alone,
+  so two neighbours place the surface a little differently, by a good part of a leaf where the
+  cloud is thick: cut apart, their surfaces would not meet. So a tile gives its triangles only
+  of the cells at least 8 inside its core (`crates/mesh` `Seam`). In the band of 8 cells on
+  each side of a border it gives the values of its implicit function at the cell corners, less
+  its iso level: of the cells within two of its own surface, and of all those against its own
+  cells that the extraction may enter, so that a surface which only one tile has meets the
+  other's values there. The join gives every corner one value, the mean of the tiles' weighted
+  by how far inside its core the corner lies (nothing 8 leaves outside, all of it 8 inside),
+  and marches those cells itself (`march_cells`) with the trim of a solve. One value at each
+  corner makes one surface: no opening and no step. The parts are welded by lattice edge, which
+  the solver names (a vertex that marching cubes puts by a corner does not say by its position
+  on which edge it is). Tiles trim against the scene's median support, and what the trim
+  removes stays beside the surface, marked, until the holes are filled on the joined surface
+  (`fill_holes`), as in one solve. A hole is filled whole or not at all, and where most of what
+  the tiles saw of it they left open, it stays open: a tile's own solve can make a hanging
+  sheet that only the join closes. Floating pieces are judged on the joined mesh. The tiles run on as many pool
   workers as a step's working memory holds beside the input, each tile with the memory
   planned for its own octree, the largest that fits first, at least one; a tile that runs alone is solved on the threaded build, with the same mesh. The first worker holds the run and solves
   none; on a computer of three or four threads, with the automatic number of workers, one

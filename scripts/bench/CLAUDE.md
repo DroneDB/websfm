@@ -52,7 +52,8 @@ reaching the GPU*). The traps below each cost a run before they were written dow
 - Google Chrome leaves that scope: it moves itself into `app-com.google.Chrome-<pid>.scope`,
   so `MemoryMax` caps node and Vite but not the browser. Read the browser's memory there
   (`systemctl --user show <scope> -p MemoryCurrent -p MemoryPeak`) and keep the app's own
-  limit (`memBudgetGb`) under what the machine can spare.
+  limit (`memBudgetGb`) under what the machine can spare. Started without
+  `DBUS_SESSION_BUS_ADDRESS`, it stays in the scope and the cap holds: check the peak afterwards.
 - `systemd-run --scope` runs a bench outside the unit that started it: stopping that unit
   leaves the bench running; kill the bench's node process too. And never wait with
   `until ! pgrep -f "<pattern>"`: the waiting shell's own command line matches, so it never ends.
@@ -80,7 +81,7 @@ reaching the GPU*). The traps below each cost a run before they were written dow
 - A kept `profile` also keeps the machine profile (the measured speeds and GPU memory), and a
   fresh one measures again in the first run: about 3 s in the depth maps and 1 s in the
   matching on a fast GPU. Compare runs that both have it or both lack it.
-- Freeze a build into a new folder. A run that is under way serves the old one.
+- Freeze a build into a new folder. A run that is under way serves the old one, and breaks when it is built over.
 - `exportMesh` takes the newest textured mesh, which may not be the one just built.
 - The frozen inputs `zoo` and `wietrznia` are the real surveys. The synthetic surveys with a truth share only their names.
 - Scores of `lidar-score.mjs --config` made before 2027 do not compare with later ones: the accuracy of a cloud hung on the order of its points. Score both again.

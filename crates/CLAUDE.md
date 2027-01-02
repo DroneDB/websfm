@@ -27,3 +27,5 @@ Read [README.md](README.md) ▸ *The build ritual* before the first change here.
   pool that fails must trap, so that its worker can report it, and never wait.
 - Every kernel of `ortho` has a JavaScript twin that gives the same bits: change both
   (`src/core/products/orthoKernel.test.js` compares them).
+- `mesh`: the committed modules rebuild byte for byte only with the nightly toolchain installed under the
+  name `nightly`: the panic messages hold the name of its folder (crates/README.md).

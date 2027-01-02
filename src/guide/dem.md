@@ -70,7 +70,8 @@ about one point in each cell, up to 8,192 cells.
 How the points in a cell become its height. **Auto** takes Top surface, or Median for an
 object capture. **Top surface** takes the highest group of points, so crowns and roof
 edges show no pits, then closes looks through crowns and, except in an imported cloud,
-removes clumps of wrong points and noise. **Median** takes the middle height,
+removes clumps of wrong points and noise: on even ground, what a cell's own points
+cannot tell from their scatter goes, and what stands well clear of it stays. **Median** takes the middle height,
 **Mean** the average, **Max** and **Min** the extremes, wrong points included. A DTM and
 a grid of classes take the median for Top surface.
 

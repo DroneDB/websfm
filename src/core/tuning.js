@@ -2080,9 +2080,20 @@ export const DEM_SURFACE_TUNING = {
   // A cell within this many cells of the median of the 3×3 around it is noise, and takes
   // that median. More smooths larger bumps, and takes away small low things.
   noiseCells: 3,
-  // A cell whose height this many of its points agree on is not noise, and is left as it
-  // is. Fewer keeps more small things, and more of the scatter.
+  // A cell whose height this many of its points agree on is held against the scatter of
+  // those points, and keeps what stands out of it. Fewer keeps more small things, and more
+  // of the scatter.
   trustedPoints: 4,
+  // Such a cell is drawn to the cells around it twice. This share of the variance from the
+  // scatter of its points is taken to be left after the first time. More smooths more.
+  settledScatter: 1 / 3,
+  // …and keeps its height where it lies more than this many standard errors from that of the
+  // cells around it, the scatter of its points over their number. So do a few cells of even
+  // ground, whose points scatter less than they are off: with three, about one in a hundred
+  // stands more than a centimetre off in a survey from 80 m. Less keeps lower things, and
+  // more such cells. A neighbour rougher than a cell by more than this many errors, too, says
+  // nothing of the scatter of the cell.
+  clearErrors: 3,
   // The highest group that holds at least this share of the cell's points, and at least
   // `groupLeast` of them, gives the cell's height, so that one wrong point above the
   // surface does not. More ignores thin tops; less lets small clumps of wrong points win.

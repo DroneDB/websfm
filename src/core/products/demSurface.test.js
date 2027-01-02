@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { topHeight, repairSurface, surfaceCells } from './demSurface.js'
+import { topHeight, repairSurface, surfaceCells, takeSurface } from './demSurface.js'
 import { rasterizeDem, demGeometry, rasterizeDemBlocks, demHalo } from './dem.js'
 
 describe('topHeight', () => {
@@ -52,6 +52,80 @@ describe('repairSurface', () => {
     // From 0.2 on average; no cell of one level is moved towards the other.
     expect(off.reduce((a, v) => a + v, 0) / off.length).toBeLessThan(0.1)
     expect(Math.max(...off)).toBeLessThan(0.4)
+  })
+
+  // Ground of 40 × 40 cells that rises to `height` by the share `shape(x, y)`, measured by four
+  // points a cell that scatter evenly by `rough(x, y)` either way: what is left of the rise, as
+  // a share, between the cells `seen(x, y)` and those at 0; and of the scatter of these.
+  function measuredGround({ height = 0, shape = () => 0, seen = shape, rough = () => 1 }) {
+    let seed = 5
+    const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    const side = 40,
+      cells = surfaceCells(side * side),
+      place = (i) => [i % side, Math.floor(i / side)]
+    for (let i = 0; i < side * side; i++) {
+      const at = place(i)
+      const zs = Float64Array.from({ length: 4 }, () => height * shape(...at) + rough(...at) * (2 * next() - 1))
+      takeSurface(cells, i, zs.sort(), 0, 4, 10)
+    }
+    const meanOf = (data, take) => {
+      const own = [...data].filter((_, i) => take(...place(i)))
+      return own.reduce((a, z) => a + z, 0) / own.length
+    }
+    const flat = (x, y) => !shape(x, y)
+    const squares = (data) => data.map((z) => z * z)
+    const rise = (data) => meanOf(data, seen) - meanOf(data, flat)
+    const middle = cells.middle.slice()
+    repairSurface(cells, new Uint8Array(side * side).fill(1), side, side, 10)
+    return {
+      kept: rise(cells.data) / rise(middle),
+      scatter: Math.sqrt(meanOf(squares(cells.data), flat) / meanOf(squares(middle), flat)),
+    }
+  }
+
+  // Five standard errors of the middle half of four such points: 5 × √(1.2 × 1/3) / √4.
+  const CLEAR = 1.58
+  const column = (c) => (x) => x === c
+  it.each([
+    ['a cell', { shape: (x, y) => x % 8 === 4 && y % 8 === 4, height: CLEAR }, 0.9, 0.5],
+    ['a line of cells', { shape: (x) => x % 10 === 5, height: CLEAR }, 0.9, 0.5],
+    ['a ditch of a cell', { shape: (x) => x % 10 === 5, height: -CLEAR }, 0.9, 0.5],
+    ['the edge of a kerb', { shape: (x) => x >= 20, height: CLEAR, seen: column(20) }, 0.9, 0.5],
+    [
+      'a low kerb beside rough grass',
+      { shape: (x) => x >= 20, height: 2.9, seen: column(20), rough: (x) => (x > 20 ? 7.5 : 1) },
+      0.9,
+      0.5,
+    ],
+    [
+      'waves of eight cells',
+      { shape: (x) => (1 + Math.cos((Math.PI * x) / 4)) / 2, height: 1.25 * CLEAR, seen: (x) => x % 8 === 0 },
+      0.8,
+      1.1,
+    ],
+    ['nothing of even ground', {}, null, 0.35],
+  ])('keeps what stands clear of the scatter: %s', (_, ground, least, most) => {
+    const { kept, scatter } = measuredGround(ground)
+    if (least !== null) expect(kept).toBeGreaterThan(least)
+    expect(scatter).toBeLessThan(most)
+  })
+
+  it('leaves the height of cells whose points lie at several heights, as in leaves', () => {
+    const cells = surfaceCells(400)
+    for (let i = 0; i < 400; i++) {
+      const top = (i * 7) % 5
+      takeSurface(
+        cells,
+        i,
+        Float64Array.of(-8, -6, 0, 0.5, 1, 1.5, 2).map((z) => z + top),
+        0,
+        7,
+        2,
+      )
+    }
+    const before = cells.data.slice()
+    repairSurface(cells, new Uint8Array(400).fill(1), 20, 20, 2)
+    expect(cells.data).toEqual(before)
   })
 
   it('lowers no scattered surface with cells missing from it', () => {
@@ -244,7 +318,8 @@ function scene() {
     for (let x = 0; x < 200; x++) {
       if (x % 47 < 6 && y % 31 < 9) continue // unmeasured
       const crown = Math.hypot((x % 40) - 20, (y % 40) - 20) < 9
-      for (let i = 0; i < 3; i++) {
+      // Cells that their own points settle beside cells in doubt.
+      for (let i = 0; i < 3 + ((x + 2 * y) % 4); i++) {
         const top = crown && random() < 0.6 ? 25 : 0
         xyz.push(x + random(), y + random(), top + 0.05 * x + random())
       }

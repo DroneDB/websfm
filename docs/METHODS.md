@@ -2549,16 +2549,32 @@ on the grid.
   A measured cell that fewer than 4 of its own points agree on (within 2 cells of height)
   is in doubt: within 3 cells of height of the median of the measured cells of the 3 × 3
   around it, it takes that median; then it takes the mean of those of them within 2 cells
-  of its own (the sigma filter, Lee 1983). A cell its points agree on is left as it is, so
-  an object measured by several points a cell stays however small; at about a point a cell,
-  a bump of one or two cells lower than 3 cells of height goes.
+  of its own (the sigma filter, Lee 1983). At about a point a cell, a bump of one or two
+  cells lower than 3 cells of height goes. A cell that 4 or more of its points agree on, and
+  that has fewer points off its height than make a group of their own (a tenth of them, at
+  least two), takes the mean of their middle half and is held against their scatter
+  (`settleHeights`, the local statistics filter, Lee 1980). The scatter gives its height a
+  variance e: that of its points, pooled over 3 × 3 cells, less the slope's r²/12 for a rise
+  of r across a cell, times 1.2 (what the mean of the middle half scatters above that of
+  all), over their number. A cell of the 3 × 3 is not pooled where its points lie on two
+  surfaces, or where it is rougher by more than 3 standard errors, judged by the logarithm of
+  the variance, whose own variance is 2 / (points - 1). The height is drawn to the mean of
+  those in the 5 × 5 around it that lie within 2 cells and within 3 standard errors (√e) of
+  it, by the share min(1, ē / v): v their variance, ē the mean of e over those of them the
+  filter acts on. It stays as it is where it lies more than 3 standard errors from the mean of
+  all the cells around it within 2 cells of height. This is done twice, the second time with a
+  third of e. So even ground comes out even, and a single cell, a line of cells, a ditch or a
+  kerb stays where it stands well clear of the scatter; one of about 3 standard errors or less
+  can go with it, and low waves lose part of their height. A cell whose points lie at several
+  heights, as in many crowns and roof rims, stays as it is.
 
 An imported cloud keeps its patches and its heights: a scanner makes no wrong matches and
 scatters little, and at about a point a cell its crown tips, with the ground seen under
 them, look like clumps. A clump that stays is better than a tree that goes, so an imported
 photogrammetric cloud keeps its own.
 
-So a well-measured object stays however small. What can still go: a patch of at most 64
+So a well-measured object that stands well clear of the noise stays however small. What can
+still go: a patch of at most 64
 cells that is poorer in points than the ground around it, or under which half as much
 ground is seen as beside it (a crown that lets most shots through; a crown or post of one
 or two cells that lies across them), and a gap under 25 cells with higher cells on every
@@ -3380,6 +3396,7 @@ Report's *Methods and references*). A unit test keeps this section in step with 
 - Jégou, H., Douze, M., Schmid, C. & Pérez, P. (2010). Aggregating local descriptors into a compact image representation. IEEE Conference on Computer Vision and Pattern Recognition (CVPR), 3304–3311. https://doi.org/10.1109/CVPR.2010.5540039
 - Kannala, J. & Brandt, S. S. (2006). A generic camera model and calibration method for conventional, wide-angle, and fish-eye lenses. IEEE Transactions on Pattern Analysis and Machine Intelligence 28(8), 1335–1340. https://doi.org/10.1109/TPAMI.2006.153
 - Kazhdan, M. & Hoppe, H. (2013). Screened Poisson surface reconstruction. ACM Transactions on Graphics 32(3), 29. https://doi.org/10.1145/2487228.2487237
+- Lee, J.-S. (1980). Digital image enhancement and noise filtering by use of local statistics. IEEE Transactions on Pattern Analysis and Machine Intelligence PAMI-2(2), 165–168. https://doi.org/10.1109/TPAMI.1980.4766994
 - Lee, J.-S. (1983). Digital image smoothing and the sigma filter. Computer Vision, Graphics, and Image Processing 24(2), 255–269. https://doi.org/10.1016/0734-189X(83)90047-6
 - Liepa, P. (2003). Filling holes in meshes. Eurographics Symposium on Geometry Processing, 200–205.
 - Liao, M., Wan, Z., Yao, C., Chen, K. & Bai, X. (2020). Real-time scene text detection with differentiable binarization. AAAI Conference on Artificial Intelligence 34(07), 11474–11481. https://doi.org/10.1609/aaai.v34i07.6812

@@ -3,7 +3,7 @@ id: digital-elevation-model
 title: Digital Elevation Model
 aliases: DEM, elevation model, digital elevation models, height map
 summary: A raster grid of terrain heights — a top-down map where each cell stores the elevation of the ground at that location.
-refs: facciolo2017, lee1983
+refs: facciolo2017, lee1980, lee1983
 ---
 A **Digital Elevation Model (DEM)** is a regular grid laid over the survey area
 in which every cell stores a single height value. It is the map-form summary of
@@ -20,9 +20,11 @@ preview is rendered so relief is easy to read at a glance.
 A cell of a surface model can hold two surfaces, such as a roof edge and the wall
 under it. By default (except for an object capture) WebSfM takes the **top
 surface**: the median of the highest group of heights in the cell. In a cloud made
-from photos, a height that too few of the cell's points agree on is then smoothed
-with the neighbouring cells of the same surface (a sigma filter), which takes out
-noise without rounding off steps.
+from photos, noise is then taken out without rounding off steps. A height that too few
+of the cell's points agree on is smoothed with the neighbouring cells of the same
+surface (a sigma filter). One that several points measure gives up only what those
+points cannot tell from their own scatter (a local statistics filter), so even ground
+gets smooth and a kerb stays.
 
 ![A scattered dense cloud in plan view over a grid, one cell's three points shown side by side collapsing to one height, and the resulting DEM grid of one colour per cell, its single empty cell filled by interpolation from its neighbours.](assets/dem-binning.svg)
 
